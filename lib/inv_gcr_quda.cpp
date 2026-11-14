@@ -143,6 +143,17 @@ namespace quda {
       ColorSpinorParam csParam(x[0]);
       csParam.create = QUDA_NULL_FIELD_CREATE;
 
+      // Set domain decomposition block dimensions if using block Schwarz
+      if (param.do_block_schwarz()) {
+        bool local = true;
+        for (int i = 0; i < QUDA_MAX_DIM; i++) {
+          csParam.dd.block_dim[i] = param.schwarz_block[i];
+          local &= (x.full_dim(i) % csParam.dd.block_dim[i] == 0);
+        }
+        // Disable global reduction if blocks are local
+        if (param.global_reduction) param.global_reduction = !local;
+      }
+
       // create sloppy fields used for orthogonalization
       csParam.setPrecision(param.precision_sloppy);
       p.resize(n_krylov + 1);
@@ -164,6 +175,18 @@ namespace quda {
         create_alias(r_sloppy, r);
       } else {
         resize(r_sloppy, b.size(), csParam);
+      }
+
+      // Set DD block_dim for p and Ap fields too
+      if (param.do_block_schwarz()) {
+        for (auto &p_ : p) {
+          p_.DD(DD::reset);
+          for (int i = 0; i < QUDA_MAX_DIM; i++) p_.DD(DD::block_dim, i) = param.schwarz_block[i];
+        }
+        for (auto &ap : Ap) {
+          ap.DD(DD::reset);
+          for (int i = 0; i < QUDA_MAX_DIM; i++) ap.DD(DD::block_dim, i) = param.schwarz_block[i];
+        }
       }
 
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
@@ -201,6 +224,40 @@ namespace quda {
     create(x, b);
 
     getProfile().TPSTART(QUDA_PROFILE_INIT);
+
+    // Set domain decomposition flags for fields if using block Schwarz
+    if (param.do_block_schwarz()) {
+      commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
+      
+      if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
+        // For multiplicative Schwarz, set DD flags (alternating is handled in operator)
+        for (auto i = 0u; i < r.size(); i++) {
+          r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+          r_sloppy[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+        }
+      } else {
+        // For additive Schwarz, set DD flags based on schwarz_blocks
+        if (param.schwarz_blocks == 1) {
+          // Only red blocks active
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::no_block_hopping);
+            r_sloppy[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::no_block_hopping);
+          }
+        } else if (param.schwarz_blocks == 2) {
+          // Only black blocks active
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::black_active, DD::no_block_hopping);
+            r_sloppy[i].DD(DD::reset, DD::red_black_type, DD::black_active, DD::no_block_hopping);
+          }
+        } else {
+          // Both red and black active but no hopping (default)
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+            r_sloppy[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+          }
+        }
+      }
+    }
     if (param.deflate) {
       // Construct the eigensolver and deflation space if requested.
       if (param.eig_param.eig_type == QUDA_EIG_TR_LANCZOS || param.eig_param.eig_type == QUDA_EIG_BLK_TR_LANCZOS) {
@@ -406,6 +463,16 @@ namespace quda {
     }
 
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+
+    // Clean up domain decomposition flags
+    if (param.do_block_schwarz()) {
+      for (auto i = 0u; i < r.size(); i++) {
+        r[i].DD(DD::reset);
+        r_sloppy[i].DD(DD::reset);
+      }
+      commGlobalReductionPop(); // re-enable global reductions
+    }
+
     getProfile().TPSTART(QUDA_PROFILE_EPILOGUE);
 
     if (k >= param.maxiter) warningQuda("Exceeded maximum iterations %d", param.maxiter);

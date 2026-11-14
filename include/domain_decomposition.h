@@ -13,6 +13,14 @@ namespace quda
                red_active,       // if red blocks are active
                black_active,     // if black blocks are active
                no_block_hopping, // if hopping between red and black is allowed
+
+               time_type,        // Flags used by time-based DD
+               time_slices,      // number of time slices per block
+               no_spatial_hopping, // if spatial hopping is disabled
+               even_slices,      // if even time slices are active
+               odd_slices,       // if odd time slices are active
+               frozen_slices,    // if frozen time slices are active
+               even_odd_split,   // if even-odd splitting is enabled
   );
 
   // Params for domain decompation
@@ -41,6 +49,9 @@ namespace quda
         type = QUDA_DD_NO;
       } else if ((int)flag >= (int)DD::red_black_type) {
         type = QUDA_DD_RED_BLACK;
+      } else if ((int)flag >= (int)DD::time_type) {
+        // For time-based types, track the most specific type
+        if (type < QUDA_DD_TIME_BASIC) type = QUDA_DD_TIME_BASIC;
       }
     }
 
@@ -58,6 +69,14 @@ namespace quda
         return;
       }
       printfQuda("Printing DDParam\n");
+      const char* type_str = "unknown";
+      switch (type) {
+      case QUDA_DD_NO: type_str = "no"; break;
+      case QUDA_DD_RED_BLACK: type_str = "red_black"; break;
+      case QUDA_DD_TIME_BASIC: type_str = "time_basic"; break;
+      case QUDA_DD_TIME_EVEN_ODD: type_str = "time_even_odd"; break;
+      }
+      printfQuda("type = %d (%s)\n", type, type_str);
       for (int i = 0; i < (int)DD::size; i++)
         printfQuda("flags[DD::%s] = %s\n", to_string((DD)i).c_str(), flags[i] ? "true" : "false");
       for (int i = 0; i < QUDA_MAX_DIM; i++) printfQuda("block_dim[%d] = %d\n", i, static_cast<int>(block_dim[i]));
@@ -90,6 +109,27 @@ namespace quda
         if (block_dim[0] % 2) {
           if (verbose) printfQuda("block_dim[0] = %d must be even \n", block_dim[0]);
           return false;
+        }
+      } else if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) {
+        // For time-based DD:
+        // - Time dimension is decomposed into blocks
+        // - Spatial dimensions remain fully connected (block_dim[1,2,3] = 0)
+        if (block_dim[0] <= 0) {
+          if (verbose) printfQuda("block_dim[0] (time) = %d must be positive for time-based DD\n", block_dim[0]);
+          return false;
+        }
+        int global_t = comm_dim(0) * field.full_dim(0);
+        if (global_t % block_dim[0] != 0) {
+          if (verbose)
+            printfQuda("block_dim[0] = %d does not divide global time %d\n", block_dim[0], global_t);
+          return false;
+        }
+        // Spatial dimensions should be fully connected
+        for (int i = 1; i < field.Ndim(); i++) {
+          if (block_dim[i] > 0) {
+            if (verbose) printfQuda("block_dim[%d] = %d should be 0 for time-based DD (spatial fully connected)\n", i, block_dim[i]);
+            return false;
+          }
         }
       }
 

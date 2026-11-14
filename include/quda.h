@@ -355,6 +355,16 @@ extern "C" {
     /** The type of accelerator type to use for preconditioner */
     QudaAcceleratorType accelerator_type_precondition;
 
+    /** The size of a block per direction in the Schwarz procedure
+        (default = 0, i.e. local volume, old implementation) */
+    int schwarz_block[QUDA_MAX_DIM];
+
+    /** Which blocks to invert in Schwarz preconditioning:
+        - 0 (default): both red and black blocks (additive Schwarz)
+        - 1: only red blocks
+        - 2: only black blocks */
+    int schwarz_blocks;
+
     /**
      * The following parameters are the ones used to perform the adaptive MADWF in MSPCG
      * See section 3.3 of [arXiv:2104.05615]

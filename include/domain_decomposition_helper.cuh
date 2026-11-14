@@ -125,4 +125,153 @@ namespace quda
     return out;
   }
 
+  // Time-based Block DD (arXiv:1609.02419)
+  // Decomposition: T0 (even) + T1 (frozen) + T0 (odd) + T1 (frozen) = 2*T0 + 2*T1
+  // Supports:
+  // - TIME_BASIC: All time slices active (simpler case)
+  // - TIME_EVEN_ODD: Even+odd regions separated by frozen regions (omega_0, omega_1)
+  struct DDTime {
+
+    const int_fastdiv block_dim[QUDA_MAX_DIM];
+    const int num_time_blocks;
+    const int time_block_size;
+    const bool spatial_hopping;
+    const QudaDDType dd_type;  // Store the specific DD type
+    const int T0;              // Width of even/odd active regions
+    const int T1;              // Width of frozen regions
+    const int pattern_size;    // Total pattern size = 2*T0 + 2*T1
+
+    DDTime(const DDParam &dd) :
+      block_dim {dd.block_dim[0], dd.block_dim[1], dd.block_dim[2], dd.block_dim[3]},
+      num_time_blocks(dd.block_dim[0] > 0 ? (comm_dim(0) * dd.block_dim[0]) / dd.block_dim[0] : 1),
+      time_block_size(dd.block_dim[0] > 0 ? dd.block_dim[0] : 1),
+      spatial_hopping(dd.type == QUDA_DD_NO || !dd.is(DD::no_spatial_hopping)),
+      dd_type(dd.type),
+      T0(dd.block_dim[0] > 0 ? dd.block_dim[0] / 2 : 0),  // T0 is half the block size for even/odd pattern
+      T1(0),  // T1 will be set based on pattern requirements
+      pattern_size(2 * T0 + 2 * T1)
+    {
+      // Support all time-based types
+      if (dd.type != QUDA_DD_NO && dd.type != QUDA_DD_TIME_BASIC
+          && dd.type != QUDA_DD_TIME_EVEN_ODD) {
+        errorQuda("Unsupported time-based DD type %d", dd.type);
+      }
+
+      // For TIME_EVEN_ODD, verify the pattern 2*T0 + 2*T1 divides time extent
+      if (dd.type == QUDA_DD_TIME_EVEN_ODD) {
+        int global_t = comm_dim(0) * dd.block_dim[0];
+        if (global_t % pattern_size != 0) {
+          errorQuda("Pattern size %d (2*T0+2*T1) must divide global time %d", pattern_size, global_t);
+        }
+      }
+    }
+
+    constexpr bool operator!() const { return false; }
+
+    // Check if a time slice is active based on DD type
+    // For TIME_EVEN_ODD: 
+    // - T0 even slices (active)
+    // - T1 frozen slices (inactive)  
+    // - T0 odd slices (active)
+    // - T1 frozen slices (inactive)
+    template <typename Coord> constexpr bool isActive(const Coord &x) const
+    {
+      int t = x.gx[0];
+      int global_t = x.gDim[0] * comm_dim(0);
+      int relative_t = t % pattern_size;
+
+      switch (dd_type) {
+      case QUDA_DD_TIME_BASIC:
+        // Basic: all time slices active
+        return true;
+
+      case QUDA_DD_TIME_EVEN_ODD:
+        // Even+odd regions are active, frozen regions are inactive
+        // Pattern: [0..T0-1] even active, [T0..T0+T1-1] frozen, [T0+T1..2*T0+T1-1] odd active, [2*T0+T1..2*T0+2*T1-1] frozen
+        if (relative_t < T0) return true;          // Even active region
+        if (relative_t < T0 + T1) return false;    // Frozen region
+        if (relative_t < 2*T0 + T1) return true;   // Odd active region
+        return false;                              // Frozen region
+
+      default:
+        return true;
+      }
+    }
+
+    // Whether comms are required along given direction
+    template <typename DDArg, typename Arg> constexpr bool commDim(int d, const DDArg &dd, const Arg &arg) const
+    {
+      if (d == 0) {
+        // Time direction communication needed
+        return true;
+      } else {
+        // Spatial directions
+        if (block_dim[d] == 0 || !spatial_hopping) return false;
+        return arg.dim[d] % block_dim[d] == 0;
+      }
+    }
+
+    // Compute time block index (for block decomposition)
+    template <typename Coord> constexpr int time_block_index(const Coord &x) const
+    { return time_block_size > 0 ? x.gx[0] / time_block_size : 0; }
+
+    // Get the "omega" type for a given time slice
+    // omega_0: even slices + frozen (t % pattern_size in [0, T0) or [T0, T0+T1))
+    // omega_1: odd slices + frozen (t % pattern_size in [T0+T1, 2*T0+T1) or [2*T0+T1, 2*T0+2*T1))
+    template <typename Coord> constexpr int getOmegaType(const Coord &x) const
+    {
+      int t = x.gx[0];
+      int relative_t = t % pattern_size;
+
+      if (dd_type != QUDA_DD_TIME_EVEN_ODD) return 0;  // No omega splitting for basic
+
+      if (relative_t < T0 + T1) return 0;  // omega_0: even + frozen
+      return 1;                             // omega_1: odd + frozen
+    }
+
+    // Whether field at given coord is zero
+    template <typename Coord> constexpr bool isZero(const Coord &x) const
+    { return !isActive(x); }
+
+    // Whether do hopping with field at neighboring coord
+    template <typename Coord> constexpr bool doHopping(const Coord &x, int mu, int dist) const
+    {
+      if (mu > 0) return spatial_hopping;
+
+      if (time_block_size <= 0) return true;
+
+      int current = x.gx[0] / time_block_size;
+      int next = x.gx[0] + dist;
+      int global_t = comm_dim(0) * x.gDim[0];
+      if (next < 0) next += global_t;
+      if (next >= global_t) next -= global_t;
+      int next_block = next / time_block_size;
+
+      // Allow hopping within same block or to adjacent blocks
+      bool within_block = (next_block == current);
+      bool adjacent_block = (next_block == current + 1) || (next_block == current - 1);
+
+      // Check if both blocks have active slices
+      if (within_block || adjacent_block) {
+        if (isActive(x)) return true;
+      }
+
+      return false;
+    }
+  };
+
+  inline std::ostream &operator<<(std::ostream &out, const DDTime &arg)
+  {
+    const char* type_str = "unknown";
+    switch (arg.dd_type) {
+    case QUDA_DD_TIME_BASIC: type_str = "time_basic"; break;
+    case QUDA_DD_TIME_EVEN_ODD: type_str = "time_even_odd"; break;
+    }
+    out << "Time-based domain decomposition (" << type_str << "): block = " << arg.time_block_size;
+    out << ", blocks = " << arg.num_time_blocks;
+    out << ", spatial = " << (arg.spatial_hopping ? "on" : "off");
+    out << ", T0=" << arg.T0 << ", T1=" << arg.T1 << ", pattern=" << arg.pattern_size << std::endl;
+    return out;
+  }
+
 } // namespace quda

@@ -58,10 +58,16 @@ namespace quda
     if (out.DD().type == QUDA_DD_NO && in.DD().type == QUDA_DD_NO) {
       instantiate<Apply, Recon, Float, 3, DDNo>(out, in, x, U, args...);
     } else if (out.DD().type == QUDA_DD_RED_BLACK || in.DD().type == QUDA_DD_RED_BLACK) {
-      if constexpr (is_enabled(QUDA_DD_RED_BLACK))
+      if constexpr (is_enabled(QUDA_DOMAIN_DECOMPOSITION & 1))
         instantiate<Apply, Recon, Float, 3, DDRedBlack>(out, in, x, U, args...);
       else
         errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable RedBlack", QUDA_DOMAIN_DECOMPOSITION);
+    } else if (out.DD().type == QUDA_DD_TIME_BASIC || out.DD().type == QUDA_DD_TIME_EVEN_ODD
+               || in.DD().type == QUDA_DD_TIME_BASIC || in.DD().type == QUDA_DD_TIME_EVEN_ODD) {
+      if constexpr (is_enabled(QUDA_DOMAIN_DECOMPOSITION & 2))
+        instantiate<Apply, Recon, Float, 3, DDTime>(out, in, x, U, args...);
+      else
+        errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable Time-based DD", QUDA_DOMAIN_DECOMPOSITION);
     } else {
       errorQuda("Unsupported DD type %d\n", out.DD().type);
     }

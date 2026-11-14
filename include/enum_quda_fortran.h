@@ -549,4 +549,6 @@
 #define QudaDDType integer(4)
 #define QUDA_DD_NO 0
 #define QUDA_DD_RED_BLACK 1
+#define QUDA_DD_TIME_BASIC 2
+#define QUDA_DD_TIME_EVEN_ODD 3
 #define QUDA_DD_INVALID QUDA_INVALID_ENUM

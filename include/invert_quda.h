@@ -225,6 +225,12 @@ namespace quda {
         (default = 0, i.e. local volume, old implementation) */
     int schwarz_block[QUDA_MAX_DIM] = {0};
 
+    /** Which blocks to invert in Schwarz preconditioning:
+        - 0 (default): both red and black blocks (additive Schwarz)
+        - 1: only red blocks
+        - 2: only black blocks */
+    int schwarz_blocks = 0;
+
     /** The type of accelerator type to use for preconditioner */
     QudaAcceleratorType accelerator_type_precondition = QUDA_INVALID_ACCELERATOR;
 
@@ -353,6 +359,12 @@ namespace quda {
       madwf_param.madwf_param_save = param.madwf_param_save == QUDA_BOOLEAN_TRUE;
       if (madwf_param.madwf_param_load) madwf_param.madwf_param_infile = std::string(param.madwf_param_infile);
       if (madwf_param.madwf_param_save) madwf_param.madwf_param_outfile = std::string(param.madwf_param_outfile);
+
+      // Copy schwarz_block
+      for (int i = 0; i < QUDA_MAX_DIM; i++) {
+        schwarz_block[i] = param.schwarz_block[i];
+      }
+      schwarz_blocks = param.schwarz_blocks;
     }
 
     SolverParam(const SolverParam &param) = default;

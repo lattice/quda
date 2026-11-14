@@ -226,6 +226,10 @@ namespace quda {
     inner.schwarz_type = outer.schwarz_type;
     inner.global_reduction = inner.schwarz_type == QUDA_INVALID_SCHWARZ ? true : false;
 
+    // Copy block dimensions and block selection for domain decomposition
+    for (int i = 0; i < QUDA_MAX_DIM; i++) inner.schwarz_block[i] = outer.schwarz_block[i];
+    inner.schwarz_blocks = outer.schwarz_blocks;
+
     inner.use_init_guess = QUDA_USE_INIT_GUESS_NO;
 
     inner.maxiter = outer.maxiter_precondition;

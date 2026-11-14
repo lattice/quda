@@ -640,7 +640,13 @@ typedef enum QudaExtLibType_s {
   QUDA_EXTLIB_INVALID = QUDA_INVALID_ENUM
 } QudaExtLibType;
 
-typedef enum QudaDDType_s { QUDA_DD_NO, QUDA_DD_RED_BLACK, QUDA_DD_INVALID = QUDA_INVALID_ENUM } QudaDDType;
+typedef enum QudaDDType_s {
+  QUDA_DD_NO,
+  QUDA_DD_RED_BLACK,
+  QUDA_DD_TIME_BASIC,     // Basic time decomposition (all slices active)
+  QUDA_DD_TIME_EVEN_ODD,  // Even+odd regions with frozen separation (2*T0 + 2*T1)
+  QUDA_DD_INVALID = QUDA_INVALID_ENUM
+} QudaDDType;
 
 typedef enum QudaWFlowStepType_s {
   WFLOW_STEP_W1,

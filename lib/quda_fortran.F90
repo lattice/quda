@@ -291,6 +291,15 @@ module quda_fortran
      ! The type of accelerator type to use for preconditioner
      QudaAcceleratorType :: accelerator_type_precondition
 
+     ! The size of a block per direction in the Schwarz procedure
+     integer(4), dimension(QUDA_MAX_DIM) :: schwarz_block
+
+     ! Which blocks to invert in Schwarz preconditioning:
+     ! - 0 (default): both red and black blocks (additive Schwarz)
+     ! - 1: only red blocks
+     ! - 2: only black blocks
+     integer(4) :: schwarz_blocks
+
      ! The diagonal constant to suppress the low modes when performing 5D transfer
      real(8):: madwf_diagonal_suppressor
 

@@ -113,15 +113,30 @@ namespace quda
         if (param.do_block_schwarz()) {
           if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
             for (auto i = 0u; i < b.size(); i++) {
-              // Red or black active
+              // Red or black active - alternates based on step
               (Ar[i]).DD(DD::reset, DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
               (r_sloppy[i]).DD(DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
             }
           } else {
-            // Both red and black active but no hopping
-            for (auto i = 0u; i < b.size(); i++) {
-              (Ar[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
-              (r_sloppy[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+            // Additive Schwarz - control which blocks are active
+            if (param.schwarz_blocks == 1) {
+              // Only red blocks active
+              for (auto i = 0u; i < b.size(); i++) {
+                (Ar[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::no_block_hopping);
+                (r_sloppy[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::no_block_hopping);
+              }
+            } else if (param.schwarz_blocks == 2) {
+              // Only black blocks active
+              for (auto i = 0u; i < b.size(); i++) {
+                (Ar[i]).DD(DD::reset, DD::red_black_type, DD::black_active, DD::no_block_hopping);
+                (r_sloppy[i]).DD(DD::reset, DD::red_black_type, DD::black_active, DD::no_block_hopping);
+              }
+            } else {
+              // Both red and black active but no hopping (default)
+              for (auto i = 0u; i < b.size(); i++) {
+                (Ar[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+                (r_sloppy[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+              }
             }
           }
         }

@@ -36,6 +36,17 @@ namespace quda
       ColorSpinorParam csParam(b[0]);
       csParam.setPrecision(param.precision_sloppy);
 
+      // Set domain decomposition block dimensions if using block Schwarz
+      if (param.do_block_schwarz()) {
+        bool local = true;
+        for (int i = 0; i < QUDA_MAX_DIM; i++) {
+          csParam.dd.block_dim[i] = param.schwarz_block[i];
+          local &= (b.full_dim(i) % csParam.dd.block_dim[i] == 0);
+        }
+        // Disable global reduction if blocks are local
+        if (param.global_reduction) param.global_reduction = !local;
+      }
+
       if (basis == QUDA_POWER_BASIS) {
         // in power basis q[k] = p[k+1], so we don't need a separate q array
         p.resize(param.Nkrylov + 1);
@@ -142,6 +153,37 @@ namespace quda
     create(x, b);
 
     if (!param.is_preconditioner) getProfile().TPSTART(QUDA_PROFILE_PREAMBLE);
+    
+    // Set domain decomposition flags for fields if using block Schwarz
+    if (param.do_block_schwarz()) {
+      commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
+      
+      if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
+        // For multiplicative Schwarz, set DD flags (alternating is handled in operator)
+        for (auto i = 0u; i < r.size(); i++) {
+          r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+        }
+      } else {
+        // For additive Schwarz, set DD flags based on schwarz_blocks
+        if (param.schwarz_blocks == 1) {
+          // Only red blocks active
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::no_block_hopping);
+          }
+        } else if (param.schwarz_blocks == 2) {
+          // Only black blocks active
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::black_active, DD::no_block_hopping);
+          }
+        } else {
+          // Both red and black active but no hopping (default)
+          for (auto i = 0u; i < r.size(); i++) {
+            r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
+          }
+        }
+      }
+    }
+    
     if (param.is_preconditioner) commGlobalReductionPush(param.global_reduction);
 
     // compute b2, but only if we need to
@@ -384,6 +426,14 @@ namespace quda
         param.true_res[i] = sqrt(true_r2[i] / b2[i]);
         param.true_res_hq[i] = sqrt(hq[i][2]);
       }
+    }
+
+    // Clean up domain decomposition flags
+    if (param.do_block_schwarz()) {
+      for (auto i = 0u; i < r.size(); i++) {
+        r[i].DD(DD::reset);
+      }
+      commGlobalReductionPop(); // re-enable global reductions
     }
 
     if (!param.is_preconditioner) {

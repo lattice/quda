@@ -131,6 +131,8 @@ namespace quda
     switch (DD) {
     case QUDA_DD_NO: return true;
     case QUDA_DD_RED_BLACK: return (QUDA_DOMAIN_DECOMPOSITION & 1) ? true : false;
+    case QUDA_DD_TIME_BASIC:
+    case QUDA_DD_TIME_EVEN_ODD: return (QUDA_DOMAIN_DECOMPOSITION & 2) ? true : false;
     default: return false;
     }
   }

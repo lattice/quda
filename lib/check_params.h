@@ -608,6 +608,11 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(schwarz_type, QUDA_INVALID_SCHWARZ);
   P(accelerator_type_precondition, QUDA_INVALID_ACCELERATOR);
   P(precondition_cycle, 1);               // defaults match previous interface behaviour
+  P(schwarz_block[0], 0);
+  P(schwarz_block[1], 0);
+  P(schwarz_block[2], 0);
+  P(schwarz_block[3], 0);
+  P(schwarz_blocks, 0);  // default: both red and black blocks
 #else
   if (param->inv_type_precondition == QUDA_BICGSTAB_INVERTER || param->inv_type_precondition == QUDA_CG_INVERTER
       || param->inv_type_precondition == QUDA_CA_CG_INVERTER || param->inv_type_precondition == QUDA_MR_INVERTER) {
