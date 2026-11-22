@@ -148,7 +148,9 @@ namespace quda {
         bool local = true;
         for (int i = 0; i < QUDA_MAX_DIM; i++) {
           csParam.dd.block_dim[i] = param.schwarz_block[i];
-          local &= (x.full_dim(i) % csParam.dd.block_dim[i] == 0);
+          // a zero block size means the direction is not decomposed, i.e. the
+          // local extent is a single block and hence trivially divisible
+          local &= (csParam.dd.block_dim[i] == 0 || x.full_dim(i) % csParam.dd.block_dim[i] == 0);
         }
         // Disable global reduction if blocks are local
         if (param.global_reduction) param.global_reduction = !local;
@@ -177,17 +179,9 @@ namespace quda {
         resize(r_sloppy, b.size(), csParam);
       }
 
-      // Set DD block_dim for p and Ap fields too
-      if (param.do_block_schwarz()) {
-        for (auto &p_ : p) {
-          p_.DD(DD::reset);
-          for (int i = 0; i < QUDA_MAX_DIM; i++) p_.DD(DD::block_dim, i) = param.schwarz_block[i];
-        }
-        for (auto &ap : Ap) {
-          ap.DD(DD::reset);
-          for (int i = 0; i < QUDA_MAX_DIM; i++) ap.DD(DD::block_dim, i) = param.schwarz_block[i];
-        }
-      }
+      // note: p and Ap already carry the DD block dimensions through csParam,
+      // and the DD flags are applied together with those of r / r_sloppy below
+      // (the operator acts on (Ap, p) rather than on (r, r_sloppy))
 
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
 
@@ -228,8 +222,27 @@ namespace quda {
     // Set domain decomposition flags for fields if using block Schwarz
     if (param.do_block_schwarz()) {
       commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
-      
-      if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
+
+      // a positive time block size selects the time-based decomposition (the
+      // active/frozen pattern in the time direction, see DDTime), otherwise the
+      // red-black block decomposition is used
+      const bool time_dd = param.do_time_schwarz();
+
+      if (time_dd) {
+        // Which of the time regions are inverted: 0 = even and odd (default),
+        // 1 = even only, 2 = odd only.  Unlike the red-black flags below, no
+        // per-iteration alternation is applied here (the multiplicative Schwarz
+        // alternation between the two regions is implemented by the MR solver,
+        // which reattaches the decomposition at every step).
+        const int regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
+          0 :
+          (param.schwarz_blocks == 1 ? 1 : (param.schwarz_blocks == 2 ? 2 : 0));
+        const DDParam dd = time_schwarz_dd_param(param.schwarz_block, regions);
+        for (auto i = 0u; i < r.size(); i++) {
+          r[i].DD(dd);
+          r_sloppy[i].DD(dd);
+        }
+      } else if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
         // For multiplicative Schwarz, set DD flags (alternating is handled in operator)
         for (auto i = 0u; i < r.size(); i++) {
           r[i].DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
@@ -257,6 +270,30 @@ namespace quda {
           }
         }
       }
+
+      // The DD operator acts on (Ap, p) rather than on (r, r_sloppy), so the DD
+      // configuration of the residual must be propagated to the Krylov vectors:
+      // otherwise the dslash is instantiated without DD and left unrestrained.
+      for (auto &p_ : p)
+        for (auto i = 0u; i < p_.size(); i++) p_[i].DD(r[i].DD());
+      for (auto &ap : Ap)
+        for (auto i = 0u; i < ap.size(); i++) ap[i].DD(r[i].DD());
+
+      // Zero the sites outside of the active domain.  The dslash zeroes its
+      // output at the inactive sites and the (masked) BLAS only writes the active
+      // sites, i.e. the decomposition is preserved once it is established; but
+      // the fields are created uninitialized and hold the full-lattice data
+      // (e.g. r_sloppy), so they must be projected when the decomposition is set.
+      // BLAS operations that are not site-masked (e.g. the block/multi BLAS used
+      // by the Krylov space) then also work on the correct domain.
+      for (auto i = 0u; i < r.size(); i++) {
+        r[i].projectDD();
+        r_sloppy[i].projectDD();
+      }
+      for (auto &p_ : p)
+        for (auto i = 0u; i < p_.size(); i++) p_[i].projectDD();
+      for (auto &ap : Ap)
+        for (auto i = 0u; i < ap.size(); i++) ap[i].projectDD();
     }
     if (param.deflate) {
       // Construct the eigensolver and deflation space if requested.
@@ -470,6 +507,10 @@ namespace quda {
         r[i].DD(DD::reset);
         r_sloppy[i].DD(DD::reset);
       }
+      for (auto &p_ : p)
+        for (auto i = 0u; i < p_.size(); i++) p_[i].DD(DD::reset);
+      for (auto &ap : Ap)
+        for (auto i = 0u; i < ap.size(); i++) ap[i].DD(DD::reset);
       commGlobalReductionPop(); // re-enable global reductions
     }
 

@@ -2,88 +2,198 @@
 
 /**
  * @file blas_domain_decomposition.cuh
- * 
- * @brief Domain decomposition support for BLAS operations
+ *
+ * @brief Domain decomposition support for the BLAS kernels.
+ *
+ * A field that is domain decomposed only carries data inside its active domain:
+ * the operator zeroes its output at the inactive sites (see the dslash kernels,
+ * e.g. DDTime::isZero / dslash_wilson.cuh), and so do projectDD and the BLAS
+ * kernels here.  Hence the inactive sites are guaranteed to hold zero, which has
+ * two consequences:
+ *
+ *  - BLAS operations that write a field (axpy, copy, ...) must not write to the
+ *    inactive sites; they are written as zero instead, so that a decomposed
+ *    field stays zero outside of its active domain.  (This also removes stale
+ *    data from a field that has not been projected yet.)  The sites to process
+ *    are filtered out here.
+ *  - Reductions (norm2, dot products, ...) need no masking, since the inactive
+ *    sites contribute zero to the sum.  This matches the (pre-existing) red-black
+ *    decomposition, whose solvers likewise rely on the operator zeroing the
+ *    output outside of the active domain (no reduction kernel is DD aware).
  */
 
-#include <quda_internal.h>
-#include <color_spinor_field.h>
 #include <domain_decomposition_helper.cuh>
 #include <index_helper.cuh>
 
-namespace quda {
-  
-  namespace blas {
-    
+namespace quda
+{
+
+  namespace blas
+  {
+
     /**
-     * @brief Check if a site is active according to domain decomposition
-     * 
-     * @param x_checkerboard Checkerboard index
-     * @param parity Site parity
-     * @param field Reference field for coordinate and DD information
-     * @return true if site is active, false if it should be skipped
-     */
-    template<typename Field>
-    __device__ __host__ inline bool isActiveSite(int x_checkerboard, int parity, const Field &field) {
-      // If no DD is active, all sites are active
-      if (!field.DD()) return true;
-      
-      // Get full coordinates from checkerboard index
-      int x[4];
-      int full_idx;
-      coordsFromIndex<EVEN_X>(full_idx, x, x_checkerboard, parity, field.X());
-      
-      // Convert to global coordinates
-      Coord<4> coord;
-      for (int i = 0; i < 4; i++) {
-        coord.x[i] = x[i];
-        coord.gx[i] = comm_coord(i) * field.X()[i] + x[i];
-        coord.X = field.X()[i];
+       @brief Site-activity test for domain-decomposed BLAS.
+
+       The DDArg classes themselves cannot be used here since their constructors
+       are host-only (they may call errorQuda), so the values needed by the site
+       test are derived from the DDParam on the host (see %BlasDD) and the test
+       itself mirrors DDRedBlack::isZero / DDTime::isZero.
+    */
+    struct BlasDD {
+
+      bool enabled = false;                            // whether any field is domain decomposed
+      QudaDDType type = QUDA_DD_NO;                    // decomposition type
+      int_fastdiv block_dim[QUDA_MAX_DIM] = {};        // block size per direction
+      bool red_active = true;                          // red-black DD: red blocks active
+      bool black_active = true;                        // red-black DD: black blocks active
+      int T0 = 0;                                      // time DD: width of the active regions
+      int T1 = 0;                                      // time DD: width of the frozen regions
+      int pattern_size = 0;                            // time DD: 2*T0 + 2*T1
+      bool even_active = true;                         // time DD: even regions active
+      bool odd_active = true;                          // time DD: odd regions active
+      bool frozen_active = false;                      // time DD: frozen regions active
+
+      BlasDD() = default;
+
+      /**
+         @brief Prepare the site test from the DDParam of a field (host only).
+
+         @param[in] dd Domain decomposition parameters of the field
+       */
+      BlasDD(const DDParam &dd) :
+        enabled(dd.type != QUDA_DD_NO),
+        type(dd.type),
+        block_dim {dd.block_dim[0], dd.block_dim[1], dd.block_dim[2], dd.block_dim[3]}
+      {
+        switch (dd.type) {
+        case QUDA_DD_RED_BLACK: {
+          DDRedBlack h(dd);
+          red_active = h.red_active;
+          black_active = h.black_active;
+          break;
+        }
+        case QUDA_DD_TIME_BASIC:
+        case QUDA_DD_TIME_EVEN_ODD: {
+          DDTime h(dd);
+          T0 = h.T0;
+          T1 = h.T1;
+          pattern_size = h.pattern_size;
+          even_active = h.even_active;
+          odd_active = h.odd_active;
+          frozen_active = h.frozen_active;
+          break;
+        }
+        default: break; // no decomposition
+        }
       }
-      coord.gDim[0] = comm_dim(0) * field.X()[0];
-      coord.gDim[1] = comm_dim(1) * field.X()[1];
-      coord.gDim[2] = comm_dim(2) * field.X()[2];
-      coord.gDim[3] = comm_dim(3) * field.X()[3];
-      
-      // Check if site is zero according to DD
-      return !field.DD().isZero(coord);
-    }
-    
-    /**
-     * @brief Check if all fields in a BLAS operation have consistent DD
-     * 
-     * @tparam Fields Variadic template for field types
-     * @param fields Field references to check
-     * @return true if all fields have consistent DD, false otherwise
-     */
-    template<typename... Fields>
-    __device__ __host__ inline bool checkDDConsistency(const Fields&... fields) {
-      // Simple consistency check - all fields should have the same DD type
-      // This is a simplified version - full implementation would be more complex
-      return true;
-    }
-    
-    /**
-     * @brief DD-aware wrapper for BLAS operations
-     * 
-     * @tparam Functor The BLAS operation functor
-     * @tparam Arg The BLAS argument structure
-     */
-    template <typename Functor, typename Arg>
-    struct DDWrappedBlasFunctor {
-      Functor f;
-      const Arg &arg;
-      
-      DDWrappedBlasFunctor(const Functor &f, const Arg &arg) : f(f), arg(arg) {}
-      
-      template <typename... Vectors>
-      __device__ __host__ inline void operator()(Vectors &...vectors, int src_idx) const {
-        // For DD-aware operations, we would check if the site is active
-        // This is a placeholder - the actual check would be done in the kernel
-        f(vectors..., src_idx);
+
+      /**
+         @brief Whether the field is zero at the site @a coord, i.e. whether the
+         site is outside of the active domain.
+
+         @param[in] coord Site coordinate (local, global and global dimension)
+         @return true if the site is inactive and must be skipped
+       */
+      template <typename Coord> __device__ __host__ inline bool isZero(const Coord &coord) const
+      {
+        switch (type) {
+        case QUDA_DD_RED_BLACK: {
+          // mirrors DDRedBlack::isZero
+          const int nDim = coord.size() < QUDA_MAX_DIM ? coord.size() : QUDA_MAX_DIM;
+          int block_parity = 0;
+          for (int i = 0; i < nDim; i++) {
+            if (block_dim[i] > 0) block_parity += coord.gx[i] / block_dim[i];
+          }
+          return block_parity % 2 == 1 ? !black_active : !red_active;
+        }
+        case QUDA_DD_TIME_EVEN_ODD:
+        case QUDA_DD_TIME_BASIC: {
+          // mirrors DDTime::slice_active (the basic variant has T1 = 0 and both
+          // the even and the odd region active, hence no inactive site)
+          if (pattern_size <= 0) return false;
+          int relative_t = coord.gx[DD_TIME_DIM] % pattern_size;
+          if (relative_t < 0) relative_t += pattern_size;
+          if (relative_t < T0) return !even_active;
+          if (relative_t < T0 + T1) return !frozen_active;
+          if (relative_t < 2 * T0 + T1) return !odd_active;
+          return !frozen_active;
+        }
+        default: return false; // QUDA_DD_NO: no inactive sites
+        }
       }
     };
-    
+
+    /**
+       @brief Update the representative domain decomposition from a vector of
+       fields, checking that all fields describe the same decomposition.
+
+       Fields without a decomposition (full fields) are ignored, so a mix of full
+       and decomposed fields is allowed: the decomposition of the latter then
+       defines the sites that are processed.  This is what makes it possible to
+       use BLAS to copy a full field into a decomposed one (or vice versa) and
+       have the inactive sites correctly zeroed.
+
+       A decomposed field must not be composite: the site index of a composite
+       field enumerates the composite components along the parity kernel
+       dimension, which the coordinate reconstruction below does not account for.
+
+       @param[in,out] dd_param Representative DDParam (QUDA_DD_NO until set)
+       @param[in,out] dd Site test derived from dd_param
+       @param[in] fields Vector of fields taking part in the BLAS operation
+     */
+    template <typename V>
+    inline void updateDD(DDParam &dd_param, BlasDD &dd, const V &fields)
+    {
+      for (auto i = 0u; i < fields.size(); i++) {
+        const DDParam &fdd = fields[i].DD();
+        if (fdd.type == QUDA_DD_NO) continue; // full fields do not take part
+        if (fields[i].IsComposite()) errorQuda("Domain decomposition is not supported for composite fields");
+        if (dd_param.type == QUDA_DD_NO) {
+          dd_param = fdd;
+          dd = BlasDD(fdd);
+        } else if (!dd_param.match(fdd)) {
+          errorQuda("Inconsistent domain decomposition in BLAS (type %d != %d)", fdd.type, dd_param.type);
+        }
+      }
+    }
+
+    /**
+       @brief Whether the site with the given checkerboard index and parity is
+       inside the active domain.
+
+       The coordinates are reconstructed exactly as the dslash kernels do (see
+       getCoords in dslash_helper.cuh), i.e. from the full local lattice
+       dimensions, the rank offset and the site parity, so that the sites
+       skipped here are precisely the sites the domain-decomposed operator
+       leaves untouched.
+
+       @tparam Arg BLAS argument type (provides dd, dim, X0h, commCoord and the
+                   parity convention of the field)
+       @param[in] arg BLAS argument
+       @param[in] i Checkerboard index of the site within the parity subset
+       @param[in] parity Parity/subset index of the site
+       @return true if the site is active, i.e. must be processed
+    */
+    template <typename Arg>
+    __device__ __host__ inline bool isActiveSite(const Arg &arg, int i, int parity)
+    {
+      if (!arg.dd.enabled) return true;
+
+      // for a full field the kernel's parity dimension selects the subset, while
+      // a single-parity field has a single subset whose parity is the stored
+      // (suggested) parity of the field
+      const int site_parity = arg.site_subset == QUDA_FULL_SITE_SUBSET ? parity : arg.field_parity;
+
+      Coord<4> coord;
+      coord.X = getCoordsCB(coord, i, arg.dim, arg.X0h, site_parity);
+      for (int d = 0; d < 4; d++) {
+        coord.gx[d] = arg.commCoord[d] + coord.x[d];
+        coord.gDim[d] = arg.gDim[d];
+      }
+
+      return !arg.dd.isZero(coord);
+    }
+
   } // namespace blas
-  
+
 } // namespace quda

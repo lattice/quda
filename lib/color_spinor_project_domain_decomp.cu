@@ -28,6 +28,8 @@ namespace quda
       switch (out.DD().type) {
       case QUDA_DD_NO: strcat(aux, ",DDNo"); break;
       case QUDA_DD_RED_BLACK: strcat(aux, ",DDRedBlack"); break;
+      case QUDA_DD_TIME_BASIC: strcat(aux, ",DDTimeBasic"); break;
+      case QUDA_DD_TIME_EVEN_ODD: strcat(aux, ",DDTimeEvenOdd"); break;
       default: errorQuda("DD type %d not implemented", out.DD().type);
       }
 
@@ -100,6 +102,13 @@ namespace quda
     switch (a.DD().type) {
     case QUDA_DD_NO: genericProjectDD<Float, DDNo>(a); break;
     case QUDA_DD_RED_BLACK: genericProjectDD<Float, DDRedBlack>(a); break;
+    case QUDA_DD_TIME_BASIC:
+    case QUDA_DD_TIME_EVEN_ODD:
+      if constexpr (is_enabled(QUDA_DD_TIME_BASIC))
+        genericProjectDD<Float, DDTime>(a);
+      else
+        errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable time-based DD", QUDA_DOMAIN_DECOMPOSITION);
+      break;
     default: errorQuda("DD type %d not implemented", a.DD().type);
     }
   }

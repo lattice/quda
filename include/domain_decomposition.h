@@ -5,6 +5,11 @@
 namespace quda
 {
 
+  /// The lattice direction that the time-based domain decomposition acts on.
+  /// QUDA orders the lattice coordinates as x, y, z, t (see Coord and the
+  /// dslash kernels, e.g. dslash_wilson.cuh), hence time is direction 3.
+  constexpr int DD_TIME_DIM = 3;
+
   DECLARE_ENUM(DD, // name of the enum class
 
                reset, // No domain decomposition. It sets all flags to zero.
@@ -42,16 +47,25 @@ namespace quda
     // sets given flag to true
     constexpr void set(const DD &flag)
     {
-      flags[(int)flag] = true;
+      const int f = static_cast<int>(flag);
+      flags[f] = true;
 
-      if ((int)flag == (int)DD::reset) {
+      if (f == static_cast<int>(DD::reset)) {
         flags = {};
         type = QUDA_DD_NO;
-      } else if ((int)flag >= (int)DD::red_black_type) {
+      } else if (f >= static_cast<int>(DD::time_type)) {
+        // Time flags have larger enum values than the red-black ones, so this
+        // test must come first.  Requesting the even-odd (or frozen) split
+        // selects QUDA_DD_TIME_EVEN_ODD, otherwise the basic time variant is
+        // selected (never downgrading an already selected type).
+        const bool even_odd = f == static_cast<int>(DD::even_odd_split) || f == static_cast<int>(DD::even_slices)
+          || f == static_cast<int>(DD::odd_slices) || f == static_cast<int>(DD::frozen_slices);
+        if (even_odd)
+          type = QUDA_DD_TIME_EVEN_ODD;
+        else if (type < QUDA_DD_TIME_BASIC)
+          type = QUDA_DD_TIME_BASIC;
+      } else if (f >= static_cast<int>(DD::red_black_type)) {
         type = QUDA_DD_RED_BLACK;
-      } else if ((int)flag >= (int)DD::time_type) {
-        // For time-based types, track the most specific type
-        if (type < QUDA_DD_TIME_BASIC) type = QUDA_DD_TIME_BASIC;
       }
     }
 
@@ -111,23 +125,44 @@ namespace quda
           return false;
         }
       } else if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) {
-        // For time-based DD:
-        // - Time dimension is decomposed into blocks
-        // - Spatial dimensions remain fully connected (block_dim[1,2,3] = 0)
-        if (block_dim[0] <= 0) {
-          if (verbose) printfQuda("block_dim[0] (time) = %d must be positive for time-based DD\n", block_dim[0]);
+        // For time-based DD the operator is restricted in the time direction
+        // (direction DD_TIME_DIM): the active/frozen pattern
+        //
+        //   [ T0 even active ][ T1 frozen ][ T0 odd active ][ T1 frozen ]
+        //
+        // repeats every pattern_size = 2*T0 + 2*T1 time slices.  Since there is
+        // only a single user parameter, T0 and T1 are derived from it (see
+        // DDTime): T0 = T1 = block_dim[DD_TIME_DIM]/2 for the even-odd split and
+        // T1 = 0 for the basic variant, i.e. the pattern period is
+        // 2*block_dim[DD_TIME_DIM] and block_dim[DD_TIME_DIM], respectively.
+        const int T = block_dim[DD_TIME_DIM];
+        if (T <= 0) {
+          if (verbose) printfQuda("block_dim[%d] (time) = %d must be positive for time-based DD\n", DD_TIME_DIM, T);
           return false;
         }
-        int global_t = comm_dim(0) * field.full_dim(0);
-        if (global_t % block_dim[0] != 0) {
+        // the pattern splits the block into regions of width T0 = T1 = T/2
+        if (T % 2 != 0) {
           if (verbose)
-            printfQuda("block_dim[0] = %d does not divide global time %d\n", block_dim[0], global_t);
+            printfQuda("block_dim[%d] (time) = %d must be even (T0 = T1 = T/2 must be integral)\n", DD_TIME_DIM, T);
           return false;
         }
-        // Spatial dimensions should be fully connected
-        for (int i = 1; i < field.Ndim(); i++) {
+        const int global_t = comm_dim(DD_TIME_DIM) * field.full_dim(DD_TIME_DIM);
+        const int pattern_size = (type == QUDA_DD_TIME_EVEN_ODD ? 2 : 1) * T;
+        if (global_t % pattern_size != 0) {
+          if (verbose)
+            printfQuda("block_dim[%d] (time) = %d does not divide global time %d (pattern size %d)\n", DD_TIME_DIM, T,
+                       global_t, pattern_size);
+          return false;
+        }
+        // Spatial dimensions must be fully connected: they are not decomposed
+        // for time-based DD (a single block per direction), which is signalled
+        // by a zero block size
+        for (int i = 0; i < field.Ndim(); i++) {
+          if (i == DD_TIME_DIM) continue;
           if (block_dim[i] > 0) {
-            if (verbose) printfQuda("block_dim[%d] = %d should be 0 for time-based DD (spatial fully connected)\n", i, block_dim[i]);
+            if (verbose)
+              printfQuda("block_dim[%d] = %d should be 0 for time-based DD (spatial fully connected)\n", i,
+                         block_dim[i]);
             return false;
           }
         }
@@ -158,6 +193,23 @@ namespace quda
           if (verbose) printfQuda("no_block_hopping do not match.\n");
           return false;
         }
+      } else if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) {
+        // the time decomposition is defined by the time block size, which
+        // regions of the pattern are active, and whether spatial hopping is
+        // enabled
+        if (block_dim[DD_TIME_DIM] != dd.block_dim[DD_TIME_DIM]) {
+          if (verbose) printfQuda("block_dim[%d] = %d != %d \n", DD_TIME_DIM, block_dim[DD_TIME_DIM], dd.block_dim[DD_TIME_DIM]);
+          return false;
+        }
+        if (is(DD::no_spatial_hopping) != dd.is(DD::no_spatial_hopping)) {
+          if (verbose) printfQuda("no_spatial_hopping do not match.\n");
+          return false;
+        }
+        if (is(DD::even_slices) != dd.is(DD::even_slices) || is(DD::odd_slices) != dd.is(DD::odd_slices)
+            || is(DD::frozen_slices) != dd.is(DD::frozen_slices)) {
+          if (verbose) printfQuda("active/frozen time regions do not match.\n");
+          return false;
+        }
       }
 
       return true;
@@ -177,7 +229,7 @@ namespace quda
         if (flags[i] != dd.flags[i]) return false;
 
       // checking block_dim matches when needed
-      if (type == QUDA_DD_RED_BLACK)
+      if (type == QUDA_DD_RED_BLACK || type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
         for (int i = 0; i < QUDA_MAX_DIM; i++)
           if (block_dim[i] != dd.block_dim[i]) return false;
 

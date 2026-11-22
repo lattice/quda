@@ -4,6 +4,7 @@
 #include <multi_blas_helper.cuh>
 #include <array.h>
 #include <kernel.h>
+#include <kernels/blas_domain_decomposition.cuh>
 #include <warp_collective.h>
 
 namespace quda
@@ -53,9 +54,33 @@ namespace quda
       static constexpr unsigned int work_item_unroll = multi_blas_unroll(NXZ);
       Functor f;
 
+      // Domain decomposition meta data used to skip the sites outside of the
+      // active domain (see BlasArg).  All fields must share the same
+      // decomposition (enforced in the constructor below), hence only a single
+      // (representative) BlasDD is stored.
+      BlasDD dd;
+      DDParam dd_param;                      // representative DDParam (for consistency checks)
+      const int site_subset;                 // site subset of the fields (QUDA_PARITY_/FULL_)
+      const int field_parity;                // parity of a single-parity field
+      const int_fastdiv X0h;                 // half of the local x-extent
+      const int_fastdiv dim[QUDA_MAX_DIM];   // full local lattice dimensions
+      const int gDim[QUDA_MAX_DIM];          // global lattice dimensions
+      const int commCoord[QUDA_MAX_DIM];     // global coordinate of the local origin
+
       template <typename V>
       MultiBlasArg(V &x, V &y, V &z, V &w, Functor f, int NYW, int length) :
-        kernel_param(dim3(length * warp_split, NYW, x.SiteSubset()), grid_stride ? 1u : work_item_unroll), f(f)
+        kernel_param(dim3(length * warp_split, NYW, x.SiteSubset()), grid_stride ? 1u : work_item_unroll),
+        f(f),
+        site_subset(x.SiteSubset()),
+        // a single-parity field has no parity kernel dimension, so its stored
+        // parity is used for the coordinate reconstruction
+        field_parity(x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0),
+        X0h(x[0].full_dim(0) / 2),
+        dim {x[0].full_dim(0), x[0].full_dim(1), x[0].full_dim(2), x[0].full_dim(3)},
+        gDim {comm_dim(0) * x[0].full_dim(0), comm_dim(1) * x[0].full_dim(1), comm_dim(2) * x[0].full_dim(2),
+              comm_dim(3) * x[0].full_dim(3)},
+        commCoord {comm_coord(0) * x[0].full_dim(0), comm_coord(1) * x[0].full_dim(1),
+                   comm_coord(2) * x[0].full_dim(2), comm_coord(3) * x[0].full_dim(3)}
       {
         if (NYW > NYW_max) errorQuda("NYW = %d greater than maximum size of %d", NYW, NYW_max);
 
@@ -67,6 +92,13 @@ namespace quda
           this->Y[i] = static_cast<ColorSpinorField&>(y[i]);
           if (Functor::use_w) this->W[i] = static_cast<ColorSpinorField&>(w[i]);
         }
+
+        // Detect the domain decomposition of the participating fields: they must
+        // all describe the same decomposition (see updateDD)
+        updateDD(dd_param, dd, x);
+        updateDD(dd_param, dd, y);
+        updateDD(dd_param, dd, z);
+        updateDD(dd_param, dd, w);
       }
     };
 
@@ -120,16 +152,24 @@ namespace quda
           l_idx[j] = lane_id / vector_site_width;
         }
 
+        // Domain decomposition: the sites outside of the active domain are
+        // processed with zero input and produce zero output (see Blas_), so that
+        // the multi-BLAS never introduces data outside of the active domain.
+        // Since warp-split lanes that share a site also share its activity, the
+        // zeroed (not loaded) results combine to zero as required.
+        bool active[n];
+#pragma unroll
+        for (int j = 0; j < n; j++) active[j] = isActiveSite(arg, idx[j], parity);
+
         vec y[n], w[n];
         if (!allthreads || alive) {
 #pragma unroll
           for (int j = 0; j < n; j++) {
-            if (l_idx[j] == 0 || warp_split == 1) {
+            y[j] = {};
+            w[j] = {};
+            if ((l_idx[j] == 0 || warp_split == 1) && active[j]) {
               if constexpr (Arg::Functor::read.Y) arg.Y[k].load(y[j], idx[j], parity);
               if constexpr (Arg::Functor::read.W) arg.W[k].load(w[j], idx[j], parity);
-            } else {
-              y[j] = {};
-              w[j] = {};
             }
           }
 
@@ -138,8 +178,10 @@ namespace quda
             vec x[n], z[n];
 #pragma unroll
             for (int j = 0; j < n; j++) {
+              x[j] = {};
+              z[j] = {};
               const int l = l_ + l_idx[j];
-              if (l < Arg::NXZ || warp_split == 1) {
+              if ((l < Arg::NXZ || warp_split == 1) && active[j]) {
                 if constexpr (Arg::Functor::read.X) arg.X[l].load(x[j], idx[j], parity);
                 if constexpr (Arg::Functor::read.Z) arg.Z[l].load(z[j], idx[j], parity);
               }
@@ -148,7 +190,8 @@ namespace quda
 #pragma unroll
             for (int j = 0; j < n; j++) {
               const int l = l_ + l_idx[j];
-              if (l < Arg::NXZ || warp_split == 1) arg.f(x[j], y[j], z[j], w[j], k, l);
+              // inactive sites are skipped: their (zeroed) y and w are the result
+              if ((l < Arg::NXZ || warp_split == 1) && active[j]) arg.f(x[j], y[j], z[j], w[j], k, l);
             }
           }
         }

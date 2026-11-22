@@ -8,6 +8,7 @@
 #include <array.h>
 #include <kernel.h>
 #include <domain_decomposition_helper.cuh>
+#include <kernels/blas_domain_decomposition.cuh>
 
 namespace quda
 {
@@ -43,13 +44,37 @@ namespace quda
       Functor f;
 
       const int nParity;
-      
-      // DD arguments for each field (stored as raw DD params to avoid template complexity)
-      char dd_info_padding[1]; // Placeholder - would need proper DD info storage
-      
+
+      // Domain decomposition meta data used to skip the sites outside of the
+      // active domain.  All fields participating in a single BLAS operation must
+      // share the same decomposition (enforced in the constructor below), hence
+      // only a single (representative) BlasDD is stored.  The geometry is stored
+      // in the same form the dslash kernels use (see DslashArg) so that exactly
+      // the sites the operator leaves untouched are skipped here.
+      BlasDD dd;
+      DDParam dd_param;                      // representative DDParam (for consistency checks)
+      const int site_subset;                 // site subset of the fields (QUDA_PARITY_/FULL_)
+      const int field_parity;                // parity of a single-parity field
+      const int_fastdiv X0h;                 // half of the local x-extent
+      const int_fastdiv dim[QUDA_MAX_DIM];   // full local lattice dimensions
+      const int gDim[QUDA_MAX_DIM];          // global lattice dimensions
+      const int commCoord[QUDA_MAX_DIM];     // global coordinate of the local origin
+
       BlasArg(cvector_ref<ColorSpinorField> &x, cvector_ref<ColorSpinorField> &y, cvector_ref<ColorSpinorField> &z,
               cvector_ref<ColorSpinorField> &w, cvector_ref<ColorSpinorField> &v, Functor f, int length, int nParity) :
-        kernel_param(dim3(length, x.size(), nParity), grid_stride ? 1u : work_item_unroll), f(f), nParity(nParity)
+        kernel_param(dim3(length, x.size(), nParity), grid_stride ? 1u : work_item_unroll),
+        f(f),
+        nParity(nParity),
+        site_subset(x[0].SiteSubset()),
+        // a single-parity field has no parity kernel dimension, so its stored
+        // parity is used for the coordinate reconstruction
+        field_parity(x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0),
+        X0h(x[0].full_dim(0) / 2),
+        dim {x[0].full_dim(0), x[0].full_dim(1), x[0].full_dim(2), x[0].full_dim(3)},
+        gDim {comm_dim(0) * x[0].full_dim(0), comm_dim(1) * x[0].full_dim(1), comm_dim(2) * x[0].full_dim(2),
+              comm_dim(3) * x[0].full_dim(3)},
+        commCoord {comm_coord(0) * x[0].full_dim(0), comm_coord(1) * x[0].full_dim(1),
+                   comm_coord(2) * x[0].full_dim(2), comm_coord(3) * x[0].full_dim(3)}
       {
         for (auto i = 0u; i < x.size(); i++) {
           X[i] = x[i];
@@ -58,6 +83,16 @@ namespace quda
           W[i] = w[i];
           V[i] = v[i];
         }
+
+        // Detect the domain decomposition of the participating fields: they must
+        // all describe the same decomposition, otherwise the sites to skip are
+        // not well defined (DDParam::match returns true if either is a full
+        // field, so a mix of full and decomposed fields is allowed).
+        updateDD(dd_param, dd, x);
+        updateDD(dd_param, dd, y);
+        updateDD(dd_param, dd, z);
+        updateDD(dd_param, dd, w);
+        updateDD(dd_param, dd, v);
       }
     };
 
@@ -98,24 +133,17 @@ namespace quda
 
         using vec = array<complex<typename Arg::real>, Arg::n/2>;
 
-        // For DD-aware BLAS, check if the site is active
-        // In a full implementation, we would:
-        // 1. Get coordinate information for the current site
-        // 2. Check if any field has DD enabled and if this site is inactive
-        // 3. Skip the operation if the site is inactive
-        
-        // Simplified DD check - in practice this would be more sophisticated:
-        bool skip_site = false;
-        
-        // Example of how DD checking might work:
-        // if constexpr (has_dd_support<Arg>()) {
-        //   // Check if any field has DD enabled
-        //   if (arg.X[src_idx].field.DD() && !isActiveSite(i, parity, arg.X[src_idx].field)) {
-        //     skip_site = true;
-        //   }
-        // }
-        
-        if (skip_site) return;
+        // Domain decomposition: a decomposed field only carries data inside its
+        // active domain (the operator zeroes its output outside of it, and so do
+        // projectDD and the BLAS writes below).  Inactive sites are therefore
+        // processed with zero input, which makes the output zero for all of the
+        // (linear) functors; the zeroed vectors are left as the result so the
+        // store below writes zero there and removes any stale data (e.g. if the
+        // field has not been projected yet).  All sites are active when no
+        // participating field is decomposed.
+        bool active[n];
+#pragma unroll
+        for (int j = 0; j < n; j++) active[j] = isActiveSite(arg, i + j * stride, parity);
 
         arg.f.init(src_idx);
 
@@ -123,6 +151,14 @@ namespace quda
 
 #pragma unroll
         for (int j = 0; j < n; j++) {
+          if (!active[j]) { // inactive site: both the inputs and the result are zero
+            x[j] = {};
+            y[j] = {};
+            z[j] = {};
+            w[j] = {};
+            v[j] = {};
+            continue;
+          }
           if constexpr (Arg::Functor::read.X) arg.X[src_idx].load(x[j], i + j * stride, parity);
           if constexpr (Arg::Functor::read.Y) arg.Y[src_idx].load(y[j], i + j * stride, parity);
           if constexpr (Arg::Functor::read.Z) arg.Z[src_idx].load(z[j], i + j * stride, parity);
@@ -131,7 +167,9 @@ namespace quda
         }
 
 #pragma unroll
-        for (int j = 0; j < n; j++) arg.f(x[j], y[j], z[j], w[j], v[j], src_idx);
+        for (int j = 0; j < n; j++) {
+          if (active[j]) arg.f(x[j], y[j], z[j], w[j], v[j], src_idx);
+        }
 
 #pragma unroll
         for (int j = 0; j < n; j++) {

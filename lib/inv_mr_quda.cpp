@@ -36,7 +36,9 @@ namespace quda
       bool local = true;
       for (int i = 0; i < QUDA_MAX_DIM; i++) {
         csParam.dd.block_dim[i] = param.schwarz_block[i];
-        local &= (param.do_block_schwarz() && x.full_dim(i) % csParam.dd.block_dim[i] == 0);
+        // a zero block size means the direction is not decomposed, i.e. the
+        // local extent is a single block and hence trivially divisible
+        local &= (csParam.dd.block_dim[i] == 0 || x.full_dim(i) % csParam.dd.block_dim[i] == 0);
       }
       // Disabling global_reduction if blocks are local and we do block_schwarz
       if (param.do_block_schwarz() && param.global_reduction) param.global_reduction = !local;
@@ -111,7 +113,24 @@ namespace quda
         commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
 
         if (param.do_block_schwarz()) {
-          if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
+          // a positive time block size selects the time-based decomposition (the
+          // active/frozen pattern in the time direction, see DDTime), otherwise
+          // the red-black block decomposition is used
+          const bool time_dd = param.do_time_schwarz();
+
+          if (time_dd) {
+            // the time regions are inverted alternately for multiplicative
+            // Schwarz (mirroring the red/black alternation below) and are
+            // selected by schwarz_blocks for additive Schwarz
+            const int regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
+              (step % 2 == 0 ? 1 : 2) :
+              (param.schwarz_blocks == 1 ? 1 : (param.schwarz_blocks == 2 ? 2 : 0));
+            const DDParam dd = time_schwarz_dd_param(param.schwarz_block, regions);
+            for (auto i = 0u; i < b.size(); i++) {
+              (Ar[i]).DD(dd);
+              (r_sloppy[i]).DD(dd);
+            }
+          } else if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
             for (auto i = 0u; i < b.size(); i++) {
               // Red or black active - alternates based on step
               (Ar[i]).DD(DD::reset, DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
@@ -138,6 +157,18 @@ namespace quda
                 (r_sloppy[i]).DD(DD::reset, DD::red_black_type, DD::red_active, DD::black_active, DD::no_block_hopping);
               }
             }
+          }
+
+          // The fields must be zero outside of their active domain: the operator
+          // zeroes its output at the inactive sites and the (masked) BLAS only
+          // writes the active sites, but the residual (and the solution
+          // accumulator) start out on the full lattice, so they must be
+          // projected whenever the decomposition is (re)set.  Subsequent
+          // operations preserve the projection, and BLAS operations that are not
+          // site-masked then also work on the correct domain.
+          for (auto i = 0u; i < b.size(); i++) {
+            Ar[i].projectDD();
+            r_sloppy[i].projectDD();
           }
         }
 

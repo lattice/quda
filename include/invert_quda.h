@@ -363,8 +363,11 @@ namespace quda {
       // Copy schwarz_block
       for (int i = 0; i < QUDA_MAX_DIM; i++) {
         schwarz_block[i] = param.schwarz_block[i];
+        if (schwarz_block[i] < 0) errorQuda("Invalid schwarz_block[%d] = %d (must be non-negative)", i, schwarz_block[i]);
       }
       schwarz_blocks = param.schwarz_blocks;
+      if (schwarz_blocks < 0 || schwarz_blocks > 2)
+        errorQuda("Invalid schwarz_blocks %d (must be 0 (red+black), 1 (red) or 2 (black))", schwarz_blocks);
     }
 
     SolverParam(const SolverParam &param) = default;
@@ -387,7 +390,53 @@ namespace quda {
         if (schwarz_block[i] > 0) return true;
       return false;
     }
+
+    /** @brief Whether the time-based decomposition has been requested, i.e. the
+        time direction is decomposed into blocks (in which case all the spatial
+        block sizes must be zero). */
+    inline bool do_time_schwarz() const { return do_block_schwarz() && schwarz_block[DD_TIME_DIM] > 0; }
   };
+
+  /**
+     @brief Return the time-based DDParam used by the block-Schwarz solvers.
+
+     The time direction is split into the active/frozen pattern described by
+     DDTime, i.e. the fields only carry data in the active time regions while the
+     frozen slices separating them hold zero (they are zeroed by the operator /
+     projectDD).  The frozen slices are always inactive here: this is what makes
+     the operator block diagonal in time, as desired for the Schwarz cycles.
+
+     @param[in] block_dim Block size per direction: block_dim[DD_TIME_DIM] is the
+                          time block size (which must be positive and even, see
+                          DDParam::check) and all the spatial entries must be zero
+     @param[in] regions Which of the time regions are inverted: 0 = even and odd,
+                        1 = even only, 2 = odd only
+     @return DDParam with type QUDA_DD_TIME_EVEN_ODD
+   */
+  inline DDParam time_schwarz_dd_param(const int block_dim[QUDA_MAX_DIM], int regions)
+  {
+    DDParam dd;
+    for (int i = 0; i < QUDA_MAX_DIM; i++) dd.block_dim[i] = block_dim[i];
+
+    if (dd.block_dim[DD_TIME_DIM] <= 0)
+      errorQuda("Time-based DD needs a positive time block size (block_dim[%d] = %d)", DD_TIME_DIM,
+                dd.block_dim[DD_TIME_DIM]);
+    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+      if (i != DD_TIME_DIM && dd.block_dim[i] > 0)
+        errorQuda("Time-based DD cannot be combined with spatial blocks (block_dim[%d] = %d)", i, dd.block_dim[i]);
+    }
+    if (regions < 0 || regions > 2) errorQuda("Invalid number of time regions to invert %d (must be 0, 1 or 2)", regions);
+
+    // the even-odd split selects QUDA_DD_TIME_EVEN_ODD, i.e. even and odd active
+    // regions separated by frozen (inactive) slices
+    dd.set(DD::even_odd_split);
+    switch (regions) {
+    case 0: dd.set(DD::even_slices, DD::odd_slices); break; // both regions active
+    case 1: dd.set(DD::even_slices); break;                 // even regions only
+    case 2: dd.set(DD::odd_slices); break;                  // odd regions only
+    }
+    return dd;
+  }
 
   class Solver {
 
