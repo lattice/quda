@@ -9,6 +9,7 @@
 #include "reduce_store.hpp"
 #include "blas_quda.hpp"
 #include "blas_quda_decl.hpp"
+#include "blas_domain_decomposition.cuh"
 
 namespace quda
 {

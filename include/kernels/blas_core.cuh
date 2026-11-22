@@ -7,6 +7,7 @@
 #include <reducer.h>
 #include <array.h>
 #include <kernel.h>
+#include <domain_decomposition_helper.cuh>
 
 namespace quda
 {
@@ -42,6 +43,10 @@ namespace quda
       Functor f;
 
       const int nParity;
+      
+      // DD arguments for each field (stored as raw DD params to avoid template complexity)
+      char dd_info_padding[1]; // Placeholder - would need proper DD info storage
+      
       BlasArg(cvector_ref<ColorSpinorField> &x, cvector_ref<ColorSpinorField> &y, cvector_ref<ColorSpinorField> &z,
               cvector_ref<ColorSpinorField> &w, cvector_ref<ColorSpinorField> &v, Functor f, int length, int nParity) :
         kernel_param(dim3(length, x.size(), nParity), grid_stride ? 1u : work_item_unroll), f(f), nParity(nParity)
@@ -92,6 +97,25 @@ namespace quda
         static_assert(n >= 1, "unroll count must be positive");
 
         using vec = array<complex<typename Arg::real>, Arg::n/2>;
+
+        // For DD-aware BLAS, check if the site is active
+        // In a full implementation, we would:
+        // 1. Get coordinate information for the current site
+        // 2. Check if any field has DD enabled and if this site is inactive
+        // 3. Skip the operation if the site is inactive
+        
+        // Simplified DD check - in practice this would be more sophisticated:
+        bool skip_site = false;
+        
+        // Example of how DD checking might work:
+        // if constexpr (has_dd_support<Arg>()) {
+        //   // Check if any field has DD enabled
+        //   if (arg.X[src_idx].field.DD() && !isActiveSite(i, parity, arg.X[src_idx].field)) {
+        //     skip_site = true;
+        //   }
+        // }
+        
+        if (skip_site) return;
 
         arg.f.init(src_idx);
 
