@@ -41,16 +41,28 @@ namespace quda
        @tparam N Y-field vector i/o length
        @tparam Functor_ Functor used to operate on data
     */
+    /**
+       @brief Maximum size of the Y and W accessor arrays of a multi-blas argument.
+
+       The multi-blas argument always carries the domain-decomposition meta data
+       (see BlasDDArg / dd_arg_size), so the latter has to be part of the size
+       model: going through this wrapper is the single place where that is done,
+       so that the size of the accessor arrays and the size of the argument
+       struct cannot drift apart.
+    */
+    template <int NXZ_, typename store_t, typename y_store_t, typename Functor_>
+    constexpr int max_NYW_size() { return max_YW_size<NXZ_, store_t, y_store_t, Functor_, dd_arg_size()>(); }
+
     template <int warp_split_, typename real_, int n_, int NXZ_, typename store_t, int N, typename y_store_t, int Ny, typename Functor_>
     struct MultiBlasArg : kernel_param<>,
       SpinorXZ<NXZ_, store_t, N, Functor_::use_z>,
-      SpinorYW<max_YW_size<NXZ_, store_t, y_store_t, Functor_, dd_arg_size()>(), store_t, N, y_store_t, Ny, Functor_::use_w> {
+      SpinorYW<max_NYW_size<NXZ_, store_t, y_store_t, Functor_>(), store_t, N, y_store_t, Ny, Functor_::use_w> {
       using real = real_;
       using Functor = Functor_;
       static constexpr int warp_split = warp_split_;
       static constexpr int n = n_;
       static constexpr int NXZ = NXZ_;
-      static constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor, dd_arg_size()>();
+      static constexpr int NYW_max = max_NYW_size<NXZ, store_t, y_store_t, Functor>();
       static constexpr unsigned int work_item_unroll = multi_blas_unroll(NXZ);
       Functor f;
 
@@ -66,6 +78,17 @@ namespace quda
         kernel_param(dim3(length * warp_split, NYW, x.SiteSubset()), grid_stride ? 1u : work_item_unroll),
         f(f)
       {
+        // An argument larger than device::max_constant_size() cannot be passed to
+        // the kernel: with QUDA_LARGE_KERNEL_ARG it is passed by value, which is
+        // limited to device::max_kernel_arg_size() == device::max_constant_size(),
+        // otherwise it is copied into the __constant__ buffer, which has the same
+        // limit.  Asserting it here reports an undersized size model at the
+        // argument struct, instead of as a failure to resolve device::get_arg in
+        // the kernel framework (see check_arg_size in tunable_kernel.h).
+        static_assert(sizeof(MultiBlasArg) <= device::max_constant_size(),
+                      "MultiBlasArg exceeds the maximum kernel argument size: the size model in max_YW_size must "
+                      "account for every argument member (see dd_arg_size for the domain decomposition meta data)");
+
         if (NYW > NYW_max) errorQuda("NYW = %d greater than maximum size of %d", NYW, NYW_max);
 
         for (int i = 0; i < NXZ; ++i) {

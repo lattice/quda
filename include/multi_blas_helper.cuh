@@ -44,6 +44,19 @@ namespace quda
     constexpr size_t dd_arg_size() { return sizeof(BlasDDArg); }
 
     /**
+       @brief Returns the allowance, in bytes, that the size model reserves for the
+       padding the compiler may insert between the members of the argument struct.
+
+       max_YW_size sizes the argument from the sizes of its members rounded up to a
+       multiple of 16 bytes, while the compiler is free to insert up to 7 bytes of
+       padding before every 8-byte aligned member (the functor and the domain
+       decomposition meta data).  Without this allowance an argument that the model
+       considers to be exactly full can still exceed device::max_constant_size(),
+       which is a hard compile error (see check_arg_size in tunable_kernel.h).
+    */
+    constexpr size_t arg_layout_allowance() { return 32; }
+
+    /**
        @brief set_param sets the matrix coefficient parameters for the
        multi-blas kernels.  If a precision change is required this
        occurs here.  This is the multi-1d specialization where the a,
@@ -235,7 +248,8 @@ namespace quda
 				       + (Functor::reducer ? sizeof(ReduceArg<device_reduce_t>) : 0) // reduction buffers
 				       );
       constexpr auto align_factor = 16;
-      constexpr auto arg_known_size = ((arg_known_size_naive + extra_arg_size + align_factor - 1) / align_factor)
+      constexpr auto arg_known_size
+        = ((arg_known_size_naive + extra_arg_size + arg_layout_allowance() + align_factor - 1) / align_factor)
         * align_factor;
 
       constexpr auto yw_size = (sizeof(SpinorY) + (Functor::use_w ? sizeof(SpinorW) : 0));
@@ -297,7 +311,8 @@ namespace quda
 				   + (Functor::reducer ? sizeof(ReduceArg<device_reduce_t>) : 0) // reduction buffers
                                    );
       const auto align_factor = 16;
-      const auto arg_known_size = ((arg_known_size_naive + extra_arg_size + align_factor - 1) / align_factor)
+      const auto arg_known_size
+        = ((arg_known_size_naive + extra_arg_size + arg_layout_allowance() + align_factor - 1) / align_factor)
         * align_factor;
 
       const auto yw_size = (spinor_y_size + (Functor::use_w ? spinor_w_size : 0));
@@ -322,8 +337,19 @@ namespace quda
     /**
        @brief Helper function we use to ensure that the instantiated
        sizes are valid, prior to launching the kernel.
+
+       @tparam[in] extra_arg_size Size of the argument members that are neither
+       fields nor coefficients, e.g. the domain decomposition meta data (see
+       dd_arg_size).  It must be declared before \a V: the multi-blas call site
+       passes it explicitly
+       (staticCheck<NXZ, store_t, y_store_t, Functor, dd_arg_size()>(f, x, y)), so
+       were \a V declared first, the value would be substituted for the type
+       parameter and no overload would be found.
+       @tparam[in] V Element type of the two field vectors, deduced from the
+       arguments (they are quda::vector_ref objects, which derive from
+       std::vector<std::reference_wrapper<V>>)
      */
-    template <int NXZ, typename store_t, typename y_store_t, typename Functor, typename V, size_t extra_arg_size = 0>
+    template <int NXZ, typename store_t, typename y_store_t, typename Functor, size_t extra_arg_size = 0, typename V>
     void staticCheck(const Functor &f, const std::vector<V> &x, const std::vector<V> &y)
     {
       constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor, extra_arg_size>();

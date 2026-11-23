@@ -59,6 +59,14 @@ namespace quda
         f(f),
         nParity(nParity)
       {
+        // An argument larger than device::max_constant_size() cannot be passed to
+        // the kernel: with QUDA_LARGE_KERNEL_ARG it is passed by value, which is
+        // limited to device::max_kernel_arg_size() == device::max_constant_size(),
+        // otherwise it is copied into the __constant__ buffer, which has the same
+        // limit.
+        static_assert(sizeof(BlasArg) <= device::max_constant_size(),
+                      "BlasArg exceeds the maximum kernel argument size (see MAX_MULTI_RHS and dd_arg_size)");
+
         for (auto i = 0u; i < x.size(); i++) {
           X[i] = x[i];
           Y[i] = y[i];
