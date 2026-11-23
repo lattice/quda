@@ -4,6 +4,7 @@
 #include <utility>
 #include <register_traits.h>
 #include <blas_helper.cuh>
+#include <kernels/blas_domain_decomposition.cuh>
 #include <reduce_helper.h>
 #include <kernel_helper.h>
 #include <target_device.h>
@@ -30,6 +31,17 @@ namespace quda
        @brief Returns the minimim size of YW array, will use constant buffer if arg size isn't large enough
     */
     constexpr size_t min_YW_size() { return 8; }
+
+    /**
+       @brief Returns the size of the domain-decomposition meta data stored in
+       the multi-blas kernel arguments (see BlasDDArg).
+
+       This meta data is neither part of the fields nor of the coefficients, so
+       it has to be added explicitly to the size model of max_YW_size: without
+       it the argument struct can exceed device::max_constant_size(), which is
+       checked by a static assertion when the kernel is launched.
+    */
+    constexpr size_t dd_arg_size() { return sizeof(BlasDDArg); }
 
     /**
        @brief set_param sets the matrix coefficient parameters for the
@@ -202,9 +214,12 @@ namespace quda
        @tparam[in] xType The underlying type of the SpinorX and SpinorZ objects
        @tparam[in] yType The underlying type of the SpinorY and SpinorW objects
        @tparam Functor The functor we are applying
+       @tparam[in] extra_arg_size Size of the argument members that are neither
+       fields nor coefficients, e.g. the domain decomposition meta data (see
+       dd_arg_size)
        @return The maximum NYW size possible
     */
-    template <int NXZ, typename xType, typename yType, typename Functor>
+    template <int NXZ, typename xType, typename yType, typename Functor, size_t extra_arg_size = 0>
     inline constexpr int max_YW_size()
     {
       using SpinorX = Spinor<xType, 4>;
@@ -220,7 +235,8 @@ namespace quda
 				       + (Functor::reducer ? sizeof(ReduceArg<device_reduce_t>) : 0) // reduction buffers
 				       );
       constexpr auto align_factor = 16;
-      constexpr auto arg_known_size = ((arg_known_size_naive + align_factor - 1) / align_factor) * align_factor;
+      constexpr auto arg_known_size = ((arg_known_size_naive + extra_arg_size + align_factor - 1) / align_factor)
+        * align_factor;
 
       constexpr auto yw_size = (sizeof(SpinorY) + (Functor::use_w ? sizeof(SpinorW) : 0));
       constexpr auto min_size = arg_known_size + min_YW_size() * yw_size;
@@ -257,10 +273,13 @@ namespace quda
        @param[in] NXZ The dimension of the SpinorX and SpinorZ arrays
        @param[in] x_prec The precision of the SpinorX and SpinorZ objects
        @param[in] y_prec The precision of the SpinorY and SpinorW objects
+       @param[in] extra_arg_size Size of the argument members that are neither
+       fields nor coefficients, e.g. the domain decomposition meta data (see
+       dd_arg_size)
        @return The maximum NYW size possible
     */
     template <typename Functor>
-    inline int max_YW_size(int NXZ, QudaPrecision x_prec, QudaPrecision y_prec)
+    inline int max_YW_size(int NXZ, QudaPrecision x_prec, QudaPrecision y_prec, size_t extra_arg_size = 0)
     {
       bool x_fixed = x_prec < QUDA_SINGLE_PRECISION;
       bool y_fixed = y_prec < QUDA_SINGLE_PRECISION;
@@ -278,7 +297,8 @@ namespace quda
 				   + (Functor::reducer ? sizeof(ReduceArg<device_reduce_t>) : 0) // reduction buffers
                                    );
       const auto align_factor = 16;
-      const auto arg_known_size = ((arg_known_size_naive + align_factor - 1) / align_factor) * align_factor;
+      const auto arg_known_size = ((arg_known_size_naive + extra_arg_size + align_factor - 1) / align_factor)
+        * align_factor;
 
       const auto yw_size = (spinor_y_size + (Functor::use_w ? spinor_w_size : 0));
       const auto min_size = arg_known_size + min_YW_size() * yw_size;
@@ -303,12 +323,12 @@ namespace quda
        @brief Helper function we use to ensure that the instantiated
        sizes are valid, prior to launching the kernel.
      */
-    template <int NXZ, typename store_t, typename y_store_t, typename Functor, typename V>
+    template <int NXZ, typename store_t, typename y_store_t, typename Functor, typename V, size_t extra_arg_size = 0>
     void staticCheck(const Functor &f, const std::vector<V> &x, const std::vector<V> &y)
     {
-      constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor>();
+      constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor, extra_arg_size>();
       const int NYW_max_check = max_YW_size<Functor>(x.size(), static_cast<ColorSpinorField&>(x[0]).Precision(),
-                                                     static_cast<ColorSpinorField&>(y[0]).Precision());
+                                                     static_cast<ColorSpinorField&>(y[0]).Precision(), extra_arg_size);
 
       if (!is_valid_NXZ(NXZ, f.reducer, static_cast<QudaPrecision>(sizeof(y_store_t)))) errorQuda("NXZ=%d is not a valid size (MAX_MULTI_BLAS_N %d)", NXZ, MAX_MULTI_BLAS_N);
       if (NXZ != (int)x.size()) errorQuda("Compile-time %d and run-time %lu NXZ do not match", NXZ, x.size());

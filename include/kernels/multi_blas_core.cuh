@@ -44,43 +44,27 @@ namespace quda
     template <int warp_split_, typename real_, int n_, int NXZ_, typename store_t, int N, typename y_store_t, int Ny, typename Functor_>
     struct MultiBlasArg : kernel_param<>,
       SpinorXZ<NXZ_, store_t, N, Functor_::use_z>,
-      SpinorYW<max_YW_size<NXZ_, store_t, y_store_t, Functor_>(), store_t, N, y_store_t, Ny, Functor_::use_w> {
+      SpinorYW<max_YW_size<NXZ_, store_t, y_store_t, Functor_, dd_arg_size()>(), store_t, N, y_store_t, Ny, Functor_::use_w> {
       using real = real_;
       using Functor = Functor_;
       static constexpr int warp_split = warp_split_;
       static constexpr int n = n_;
       static constexpr int NXZ = NXZ_;
-      static constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor>();
+      static constexpr int NYW_max = max_YW_size<NXZ, store_t, y_store_t, Functor, dd_arg_size()>();
       static constexpr unsigned int work_item_unroll = multi_blas_unroll(NXZ);
       Functor f;
 
       // Domain decomposition meta data used to skip the sites outside of the
       // active domain (see BlasArg).  All fields must share the same
       // decomposition (enforced in the constructor below), hence only a single
-      // (representative) BlasDD is stored.
-      BlasDD dd;
-      DDParam dd_param;                      // representative DDParam (for consistency checks)
-      const int site_subset;                 // site subset of the fields (QUDA_PARITY_/FULL_)
-      const int field_parity;                // parity of a single-parity field
-      const int_fastdiv X0h;                 // half of the local x-extent
-      const int_fastdiv dim[QUDA_MAX_DIM];   // full local lattice dimensions
-      const int gDim[QUDA_MAX_DIM];          // global lattice dimensions
-      const int commCoord[QUDA_MAX_DIM];     // global coordinate of the local origin
+      // (representative) BlasDD is stored.  The meta data is accounted for when
+      // sizing the Y and W arrays (see dd_arg_size).
+      BlasDDArg dd_arg;
 
       template <typename V>
       MultiBlasArg(V &x, V &y, V &z, V &w, Functor f, int NYW, int length) :
         kernel_param(dim3(length * warp_split, NYW, x.SiteSubset()), grid_stride ? 1u : work_item_unroll),
-        f(f),
-        site_subset(x.SiteSubset()),
-        // a single-parity field has no parity kernel dimension, so its stored
-        // parity is used for the coordinate reconstruction
-        field_parity(x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0),
-        X0h(x[0].full_dim(0) / 2),
-        dim {x[0].full_dim(0), x[0].full_dim(1), x[0].full_dim(2), x[0].full_dim(3)},
-        gDim {comm_dim(0) * x[0].full_dim(0), comm_dim(1) * x[0].full_dim(1), comm_dim(2) * x[0].full_dim(2),
-              comm_dim(3) * x[0].full_dim(3)},
-        commCoord {comm_coord(0) * x[0].full_dim(0), comm_coord(1) * x[0].full_dim(1),
-                   comm_coord(2) * x[0].full_dim(2), comm_coord(3) * x[0].full_dim(3)}
+        f(f)
       {
         if (NYW > NYW_max) errorQuda("NYW = %d greater than maximum size of %d", NYW, NYW_max);
 
@@ -93,12 +77,27 @@ namespace quda
           if (Functor::use_w) this->W[i] = static_cast<ColorSpinorField&>(w[i]);
         }
 
+        // the geometry is stored in the same form the dslash kernels use (see
+        // isActiveSite), i.e. from the full local lattice dimensions and the
+        // global coordinate of the local origin
+        dd_arg.site_subset = x.SiteSubset();
+        // a single-parity field has no parity kernel dimension, so its stored
+        // parity is used for the coordinate reconstruction
+        dd_arg.field_parity =
+          x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0;
+        dd_arg.X0h = x[0].full_dim(0) / 2;
+        for (int d = 0; d < QUDA_MAX_DIM; d++) {
+          dd_arg.dim[d] = x[0].full_dim(d);
+          dd_arg.gDim[d] = comm_dim(d) * x[0].full_dim(d);
+          dd_arg.commCoord[d] = comm_coord(d) * x[0].full_dim(d);
+        }
+
         // Detect the domain decomposition of the participating fields: they must
         // all describe the same decomposition (see updateDD)
-        updateDD(dd_param, dd, x);
-        updateDD(dd_param, dd, y);
-        updateDD(dd_param, dd, z);
-        updateDD(dd_param, dd, w);
+        updateDD(dd_arg.dd_param, dd_arg.dd, x);
+        updateDD(dd_arg.dd_param, dd_arg.dd, y);
+        updateDD(dd_arg.dd_param, dd_arg.dd, z);
+        updateDD(dd_arg.dd_param, dd_arg.dd, w);
       }
     };
 

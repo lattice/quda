@@ -134,7 +134,7 @@ namespace quda {
 
       template <int NXZ> void compute(const qudaStream_t &stream)
       {
-        staticCheck<NXZ, store_t, y_store_t, decltype(f)>(f, x, y);
+        staticCheck<NXZ, store_t, y_store_t, decltype(f), dd_arg_size()>(f, x, y);
 
         constexpr bool site_unroll_check = !std::is_same<store_t, y_store_t>::value || isFixed<store_t>::value;
         if (site_unroll_check && (x[0].Ncolor() != 3 || x[0].Nspin() == 2))
@@ -317,8 +317,8 @@ namespace quda {
 
       // if greater than max single-kernel size, recurse
       size_t max_yw_size = y[0].Precision() == QUDA_DOUBLE_PRECISION ?
-        max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision()) :
-        max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision());
+        max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision(), dd_arg_size()) :
+        max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision(), dd_arg_size());
 
       if (y.size() > max_yw_size) {
         // We need to split up 'a' carefully since it's row-major.
@@ -446,8 +446,8 @@ namespace quda {
 
         // if greater than max single-kernel size, recurse
         size_t max_yw_size = y[0].Precision() == QUDA_DOUBLE_PRECISION ?
-          max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision()) :
-          max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision());
+          max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision(), dd_arg_size()) :
+          max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision(), dd_arg_size());
 
         if (y.size() > max_yw_size) {
           // We need to split up 'a' carefully since it's row-major.

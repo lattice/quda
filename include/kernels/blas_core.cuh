@@ -51,30 +51,13 @@ namespace quda
       // only a single (representative) BlasDD is stored.  The geometry is stored
       // in the same form the dslash kernels use (see DslashArg) so that exactly
       // the sites the operator leaves untouched are skipped here.
-      BlasDD dd;
-      DDParam dd_param;                      // representative DDParam (for consistency checks)
-      const int site_subset;                 // site subset of the fields (QUDA_PARITY_/FULL_)
-      const int field_parity;                // parity of a single-parity field
-      const int_fastdiv X0h;                 // half of the local x-extent
-      const int_fastdiv dim[QUDA_MAX_DIM];   // full local lattice dimensions
-      const int gDim[QUDA_MAX_DIM];          // global lattice dimensions
-      const int commCoord[QUDA_MAX_DIM];     // global coordinate of the local origin
+      BlasDDArg dd_arg;
 
       BlasArg(cvector_ref<ColorSpinorField> &x, cvector_ref<ColorSpinorField> &y, cvector_ref<ColorSpinorField> &z,
               cvector_ref<ColorSpinorField> &w, cvector_ref<ColorSpinorField> &v, Functor f, int length, int nParity) :
         kernel_param(dim3(length, x.size(), nParity), grid_stride ? 1u : work_item_unroll),
         f(f),
-        nParity(nParity),
-        site_subset(x[0].SiteSubset()),
-        // a single-parity field has no parity kernel dimension, so its stored
-        // parity is used for the coordinate reconstruction
-        field_parity(x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0),
-        X0h(x[0].full_dim(0) / 2),
-        dim {x[0].full_dim(0), x[0].full_dim(1), x[0].full_dim(2), x[0].full_dim(3)},
-        gDim {comm_dim(0) * x[0].full_dim(0), comm_dim(1) * x[0].full_dim(1), comm_dim(2) * x[0].full_dim(2),
-              comm_dim(3) * x[0].full_dim(3)},
-        commCoord {comm_coord(0) * x[0].full_dim(0), comm_coord(1) * x[0].full_dim(1),
-                   comm_coord(2) * x[0].full_dim(2), comm_coord(3) * x[0].full_dim(3)}
+        nParity(nParity)
       {
         for (auto i = 0u; i < x.size(); i++) {
           X[i] = x[i];
@@ -84,15 +67,30 @@ namespace quda
           V[i] = v[i];
         }
 
+        // the geometry is stored in the same form the dslash kernels use (see
+        // isActiveSite), i.e. from the full local lattice dimensions and the
+        // global coordinate of the local origin
+        dd_arg.site_subset = x.SiteSubset();
+        // a single-parity field has no parity kernel dimension, so its stored
+        // parity is used for the coordinate reconstruction
+        dd_arg.field_parity =
+          x[0].SiteSubset() == QUDA_PARITY_SITE_SUBSET && x[0].SuggestedParity() == QUDA_ODD_PARITY ? 1 : 0;
+        dd_arg.X0h = x[0].full_dim(0) / 2;
+        for (int d = 0; d < QUDA_MAX_DIM; d++) {
+          dd_arg.dim[d] = x[0].full_dim(d);
+          dd_arg.gDim[d] = comm_dim(d) * x[0].full_dim(d);
+          dd_arg.commCoord[d] = comm_coord(d) * x[0].full_dim(d);
+        }
+
         // Detect the domain decomposition of the participating fields: they must
         // all describe the same decomposition, otherwise the sites to skip are
         // not well defined (DDParam::match returns true if either is a full
         // field, so a mix of full and decomposed fields is allowed).
-        updateDD(dd_param, dd, x);
-        updateDD(dd_param, dd, y);
-        updateDD(dd_param, dd, z);
-        updateDD(dd_param, dd, w);
-        updateDD(dd_param, dd, v);
+        updateDD(dd_arg.dd_param, dd_arg.dd, x);
+        updateDD(dd_arg.dd_param, dd_arg.dd, y);
+        updateDD(dd_arg.dd_param, dd_arg.dd, z);
+        updateDD(dd_arg.dd_param, dd_arg.dd, w);
+        updateDD(dd_arg.dd_param, dd_arg.dd, v);
       }
     };
 

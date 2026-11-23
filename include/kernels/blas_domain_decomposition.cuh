@@ -22,6 +22,7 @@
  *    output outside of the active domain (no reduction kernel is DD aware).
  */
 
+#include <type_traits>
 #include <domain_decomposition_helper.cuh>
 #include <index_helper.cuh>
 
@@ -124,6 +125,36 @@ namespace quda
     };
 
     /**
+       @brief The domain-decomposition meta data carried by the BLAS kernel
+       arguments.
+
+       It bundles the site test (%BlasDD) with the geometry needed to
+       reconstruct the global coordinate of a site (see isActiveSite) and the
+       representative DDParam, which is kept only to check that all fields of a
+       BLAS operation share the same decomposition.
+
+       Bundling these members allows their size to be used verbatim when sizing
+       the kernel argument struct: the meta data is not part of the fields or of
+       the coefficients, so it has to be added explicitly to the size model of
+       max_YW_size (see dd_arg_size), otherwise the argument struct exceeds
+       device::max_constant_size().
+    */
+    struct BlasDDArg {
+      BlasDD dd;                       // site test (which sites are active)
+      DDParam dd_param;                // representative DDParam (for consistency checks)
+      int site_subset;                 // site subset of the fields (QUDA_PARITY_/FULL_)
+      int field_parity;                // parity of a single-parity field
+      int_fastdiv X0h;                 // half of the local x-extent
+      int_fastdiv dim[QUDA_MAX_DIM];   // full local lattice dimensions
+      int gDim[QUDA_MAX_DIM];          // global lattice dimensions
+      int commCoord[QUDA_MAX_DIM];     // global coordinate of the local origin
+    };
+
+    // the argument structs are copied to the device (constant memory or by
+    // value), so the meta data must be trivially copyable
+    static_assert(std::is_trivially_copyable_v<BlasDDArg>);
+
+    /**
        @brief Update the representative domain decomposition from a vector of
        fields, checking that all fields describe the same decomposition.
 
@@ -167,8 +198,8 @@ namespace quda
        skipped here are precisely the sites the domain-decomposed operator
        leaves untouched.
 
-       @tparam Arg BLAS argument type (provides dd, dim, X0h, commCoord and the
-                   parity convention of the field)
+       @tparam Arg BLAS argument type (provides the domain decomposition meta
+                   data in dd_arg, see BlasDDArg)
        @param[in] arg BLAS argument
        @param[in] i Checkerboard index of the site within the parity subset
        @param[in] parity Parity/subset index of the site
@@ -177,21 +208,22 @@ namespace quda
     template <typename Arg>
     __device__ __host__ inline bool isActiveSite(const Arg &arg, int i, int parity)
     {
-      if (!arg.dd.enabled) return true;
+      const auto &dd_arg = arg.dd_arg;
+      if (!dd_arg.dd.enabled) return true;
 
       // for a full field the kernel's parity dimension selects the subset, while
       // a single-parity field has a single subset whose parity is the stored
       // (suggested) parity of the field
-      const int site_parity = arg.site_subset == QUDA_FULL_SITE_SUBSET ? parity : arg.field_parity;
+      const int site_parity = dd_arg.site_subset == QUDA_FULL_SITE_SUBSET ? parity : dd_arg.field_parity;
 
       Coord<4> coord;
-      coord.X = getCoordsCB(coord, i, arg.dim, arg.X0h, site_parity);
+      coord.X = getCoordsCB(coord, i, dd_arg.dim, dd_arg.X0h, site_parity);
       for (int d = 0; d < 4; d++) {
-        coord.gx[d] = arg.commCoord[d] + coord.x[d];
-        coord.gDim[d] = arg.gDim[d];
+        coord.gx[d] = dd_arg.commCoord[d] + coord.x[d];
+        coord.gDim[d] = dd_arg.gDim[d];
       }
 
-      return !arg.dd.isZero(coord);
+      return !dd_arg.dd.isZero(coord);
     }
 
   } // namespace blas
