@@ -215,7 +215,9 @@ INSTANTIATE_TEST_SUITE_P(Regular, DslashTest,
                                  ::testing::Values(QUDA_DD_COLOR_RED_RED)),
                          getdslashtestname);
 
-#if QUDA_DOMAIN_DECOMPOSITION > 0
+// DD tests (these exercise the red-black block decomposition, so they are only
+// enabled when the red-black bit of QUDA_DOMAIN_DECOMPOSITION is set)
+#if (QUDA_DOMAIN_DECOMPOSITION & 1)
 
 // DD tests
 INSTANTIATE_TEST_SUITE_P(DD, DslashTest,

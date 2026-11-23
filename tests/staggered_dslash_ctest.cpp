@@ -207,7 +207,9 @@ std::string getstaggereddslashtestname(
 #define N_PARTITIONS 1
 #endif
 
-#if QUDA_DOMAIN_DECOMPOSITION > 0
+// The DD tests below use the red-black block decomposition, so they are only
+// enabled when the red-black bit of QUDA_DOMAIN_DECOMPOSITION is set.
+#if (QUDA_DOMAIN_DECOMPOSITION & 1)
 INSTANTIATE_TEST_SUITE_P(QUDA, StaggeredDslashTest,
                          Combine(Range(0, 4),
                                  ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12, QUDA_RECONSTRUCT_8),

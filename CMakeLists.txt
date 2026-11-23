@@ -156,7 +156,7 @@ option(QUDA_DIRAC_CLOVER_HASENBUSCH "build clover Hasenbusch twist operators" ${
 option(QUDA_DIRAC_LAPLACE "build laplace operator" ${QUDA_DIRAC_DEFAULT})
 option(QUDA_DIRAC_COVDEV "build code for covariant derivative" ${QUDA_DIRAC_DEFAULT})
 option(QUDA_DIRAC_DISTANCE_PRECONDITIONING "build code for distance preconditioned Wilson/clover Dirac operators" OFF)
-set(QUDA_DOMAIN_DECOMPOSITION "0" CACHE STRING "which domain decomposition to instantiate in QUDA (bit 0=RedBlack, bit 1=Time_basic/Even/Odd/Frozen)")
+set(QUDA_DOMAIN_DECOMPOSITION "0" CACHE STRING "which domain decomposition to instantiate in QUDA (0=none, 1=RedBlack, 2=Time_basic/Even/Odd/Frozen; bit 0=RedBlack, bit 1=time-based, so 3 builds both)")
 
 option(QUDA_QIO "build QIO code for binary I/O" OFF)
 

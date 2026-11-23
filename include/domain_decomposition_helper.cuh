@@ -58,7 +58,13 @@ namespace quda
     constexpr bool operator!() const { return false; }
 
     // Whether comms are required along given direction
-    template <typename DDArg, typename Arg> constexpr bool commDim(int d, const DDArg &dd, const Arg &arg) const
+    //
+    // Note: these predicates must not be constexpr since int_fastdiv's operators
+    // (the int conversion and /, %) are not constant expressions.  They are
+    // __host__ __device__ instead: the predicates are evaluated both on the host
+    // (when the dslash argument struct is constructed, see DslashArg) and in the
+    // device kernels.
+    template <typename DDArg, typename Arg> __host__ __device__ bool commDim(int d, const DDArg &dd, const Arg &arg) const
     {
       if (!red_active && !black_active) return false;
       if (!dd.red_active && !dd.black_active) return false;
@@ -71,7 +77,7 @@ namespace quda
     }
 
     // Computes block_parity: 0 = red, 1 = black
-    template <typename Coord> constexpr bool block_parity(const Coord &x) const
+    template <typename Coord> __host__ __device__ bool block_parity(const Coord &x) const
     {
       int block_parity = 0;
       for (int i = 0; i < x.size(); i++) {
@@ -80,7 +86,7 @@ namespace quda
       return block_parity % 2 == 1;
     }
 
-    template <typename Coord> constexpr bool on_border(const Coord &x, int mu, int dist) const
+    template <typename Coord> __host__ __device__ bool on_border(const Coord &x, int mu, int dist) const
     {
       if (block_dim[mu] == 0) return false;
       int x_mu = x.gx[mu] + dist;
@@ -89,7 +95,7 @@ namespace quda
       return x.gx[mu] / block_dim[mu] != x_mu / block_dim[mu];
     }
 
-    template <typename Coord> constexpr bool isZero(const Coord &x) const
+    template <typename Coord> __host__ __device__ bool isZero(const Coord &x) const
     {
       bool is_black = block_parity(x);
       bool is_red = !is_black;
@@ -99,7 +105,7 @@ namespace quda
       return true;
     }
 
-    template <typename Coord> constexpr bool doHopping(const Coord &x, int mu, int dist) const
+    template <typename Coord> __host__ __device__ bool doHopping(const Coord &x, int mu, int dist) const
     {
       bool is_black = block_parity(x);
       bool is_red = !is_black;
@@ -206,7 +212,11 @@ namespace quda
     // %pattern_size is an int_fastdiv since this test is on the hot path: it is
     // evaluated once per site of a domain-decomposed BLAS operation (see
     // %BlasDD) and twice per site and time hop in the dslash (see doHopping).
-    constexpr bool slice_active(int t) const
+    // Note this cannot be constexpr: int_fastdiv's operators (the int conversion
+    // used by the comparison and %) are not constant expressions.  __host__ __device__
+    // is what is required, since the predicate is evaluated both on the host (in
+    // the dslash argument construction) and in the device kernels.
+    __host__ __device__ bool slice_active(int t) const
     {
       // pattern_size is zero for a field without a time decomposition, which the
       // DD kernels use as the "everything active" default
@@ -224,7 +234,7 @@ namespace quda
     }
 
     // Whether the site is inside the active domain
-    template <typename Coord> constexpr bool isActive(const Coord &x) const
+    template <typename Coord> __host__ __device__ bool isActive(const Coord &x) const
     { return slice_active(x.gx[DD_TIME_DIM]); }
 
     // Whether comms are required along given direction
@@ -251,7 +261,7 @@ namespace quda
     // pattern, each together with the frozen slices that follow it
     // omega_0: even + frozen regions (relative_t in [0, T0+T1))
     // omega_1: odd + frozen regions (relative_t in [T0+T1, pattern_size))
-    template <typename Coord> constexpr int getOmegaType(const Coord &x) const
+    template <typename Coord> __host__ __device__ int getOmegaType(const Coord &x) const
     {
       if (dd_type != QUDA_DD_TIME_EVEN_ODD || pattern_size <= 0) return 0; // no omega splitting for basic
 
@@ -263,12 +273,12 @@ namespace quda
     }
 
     // Whether field at given coord is zero
-    template <typename Coord> constexpr bool isZero(const Coord &x) const
+    template <typename Coord> __host__ __device__ bool isZero(const Coord &x) const
     { return !isActive(x); }
 
     // Whether do hopping with field at given coord, i.e. whether the hop to the
     // site at coord + dist * e_mu contributes
-    template <typename Coord> constexpr bool doHopping(const Coord &x, int mu, int dist) const
+    template <typename Coord> __host__ __device__ bool doHopping(const Coord &x, int mu, int dist) const
     {
       // A hop in the time direction is allowed unless it leads into an inactive
       // (frozen) slice: the frozen slices decouple the active regions and a hop

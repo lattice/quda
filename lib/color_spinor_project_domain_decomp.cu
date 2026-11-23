@@ -101,7 +101,12 @@ namespace quda
   {
     switch (a.DD().type) {
     case QUDA_DD_NO: genericProjectDD<Float, DDNo>(a); break;
-    case QUDA_DD_RED_BLACK: genericProjectDD<Float, DDRedBlack>(a); break;
+    case QUDA_DD_RED_BLACK:
+      if constexpr (is_enabled(QUDA_DD_RED_BLACK))
+        genericProjectDD<Float, DDRedBlack>(a);
+      else
+        errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable RedBlack", QUDA_DOMAIN_DECOMPOSITION);
+      break;
     case QUDA_DD_TIME_BASIC:
     case QUDA_DD_TIME_EVEN_ODD:
       if constexpr (is_enabled(QUDA_DD_TIME_BASIC))
