@@ -165,7 +165,7 @@
  * instantiated: 0 = no DD, 1 = red-black DD, 2 = time-based DD (basic and
  * even/odd/frozen).  It is a bit mask (bit 0 = red-black, bit 1 = time-based),
  * so 3 instantiates both.  Note a decomposed field/kernel is only DD aware when
- * the corresponding bit is set.
+ * the corresponding bit is set.  See @ref domain_decomposition for details.
  */
 #define QUDA_DOMAIN_DECOMPOSITION @QUDA_DOMAIN_DECOMPOSITION@
 

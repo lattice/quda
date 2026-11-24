@@ -345,6 +345,10 @@ extern QudaAcceleratorType precon_accelerator_type;
 
 extern std::array<int, 4> dd_block_size;
 extern bool dd_red_black;
+extern bool dd_time;
+extern int dd_regions;
+extern bool dd_no_spatial_hopping;
+extern std::array<int, 4> dd_schwarz_block;
 extern bool dd_test_projection;
 
 extern double madwf_diagonal_suppressor;

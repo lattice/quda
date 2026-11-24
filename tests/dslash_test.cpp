@@ -32,9 +32,13 @@ protected:
     }
 
     if (dslash_test_wrapper.test_domain_decomposition) {
-      if (dd_red_black)
+      if (dd_time) {
+        printfQuda("Testing DD time-based with block: %d (regions %d, spatial hopping %s)\n", dd_block_size[DD_TIME_DIM],
+                   dd_regions, dd_no_spatial_hopping ? "off" : "on");
+      } else {
         printfQuda("Testing DD Red Black with block: %d  %d  %d  %d\n", dd_block_size[0], dd_block_size[1],
                    dd_block_size[2], dd_block_size[3]);
+      }
     }
   }
 

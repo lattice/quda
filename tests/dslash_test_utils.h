@@ -154,7 +154,10 @@ struct DslashTestWrapper {
 
     if (inv_param.cpu_prec != gauge_param.cpu_prec) errorQuda("Gauge and spinor CPU precisions must match");
 
-    test_domain_decomposition = dd_red_black;
+    // the field-level DD of the dslash test is requested either directly on the
+    // command line (--dd-red-black / --dd-time) or by the ctest wrapper (see
+    // init_domain_decomposition below)
+    test_domain_decomposition = dd_red_black || dd_time;
 
     for (int i = 0; i < 4; i++) inv_param.split_grid[i] = grid_partition[i];
     num_src = grid_partition[0] * grid_partition[1] * grid_partition[2] * grid_partition[3];
@@ -820,6 +823,58 @@ struct DslashTestWrapper {
     printfQuda("done.\n");
   }
 
+  /**
+     @brief Set the block dimension of the field-level domain decomposition on a
+     single field.
+
+     The red-black variant decomposes all four directions with --dd-block-size,
+     while the time-based variant only decomposes the time direction (its spatial
+     block sizes must be zero, see DDParam::check).
+  */
+  static void set_dd_block_dim(ColorSpinorField &a)
+  {
+    for (int i = 0; i < 4; i++)
+      a.DD().block_dim[i] = dd_time ? (i == DD_TIME_DIM ? dd_block_size[DD_TIME_DIM] : 0) : dd_block_size[i];
+  }
+
+  /// @brief Set the block dimensions of the field-level DD on a field set
+  static void set_dd_block_dim(vector_ref<ColorSpinorField> &v)
+  {
+    for (auto i = 0u; i < v.size(); i++) set_dd_block_dim(v[i]);
+  }
+
+  /**
+     @brief Set the active-domain flags of the field-level domain decomposition
+     on a single field.
+
+     The red-black variant distinguishes the colour of the input (@a input == true)
+     and of the output (see dd_col), while the time-based variant keeps the same
+     time regions active in both.  --dd-regions selects the active domains:
+     0 = all active domains (even+odd / red+black), 1 = even (red), 2 = odd (black).
+  */
+  static void set_dd_flags(ColorSpinorField &a, bool input)
+  {
+    if (dd_time) {
+      // reuse the DDParam of the block-Schwarz solvers so that the
+      // operator-level and the solver-level decompositions agree
+      int block_dim[QUDA_MAX_DIM] = {};
+      block_dim[DD_TIME_DIM] = dd_block_size[DD_TIME_DIM];
+      DDParam dd = time_schwarz_dd_param(block_dim, dd_regions);
+      if (dd_no_spatial_hopping) dd.set(DD::no_spatial_hopping);
+      a.DD(dd);
+    } else {
+      const bool red = input ? (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_RED_BLACK) :
+                               (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_BLACK_RED);
+      a.DD(DD::reset, DD::red_black_type, red ? DD::red_active : DD::black_active);
+    }
+  }
+
+  /// @brief Set the active-domain flags of the field-level DD on a field set
+  static void set_dd_flags(vector_ref<ColorSpinorField> &v, bool input)
+  {
+    for (auto i = 0u; i < v.size(); i++) set_dd_flags(v[i], input);
+  }
+
   // execute kernel
   DslashTime dslashCUDA(int niter)
   {
@@ -848,80 +903,71 @@ struct DslashTestWrapper {
       vector_ref<ColorSpinorField> out = cudaSpinorOut;
       vector_ref<ColorSpinorField> tmp = cudaSpinorTmp;
 
-      if (dd_red_black) {
-        for (int n = 0; n < Nsrc; n++) {
-          for (auto i = 0u; i < 4; i++) {
-            cudaSpinor[n].DD().block_dim[i] = dd_block_size[i];
-            cudaSpinorOut[n].DD().block_dim[i] = dd_block_size[i];
-            cudaSpinorTmp[n].DD().block_dim[i] = dd_block_size[i];
-          }
+      if (!dd_red_black && !dd_time) errorQuda("Test dd type not supported");
+
+      // attach the block dimensions to the fields before the decomposition
+      // itself is set: the zeroing below is then not DD-filtered and clears the
+      // whole lattice
+      set_dd_block_dim(spinor);
+      set_dd_block_dim(out);
+      set_dd_block_dim(tmp);
+
+      blas::zero(cudaSpinorOut);
+      blas::zero(cudaSpinorTmp);
+
+      // attach the decomposition to the input and the output, which are the two
+      // fields the operator acts on
+      set_dd_flags(spinor, /*input=*/true);
+      set_dd_flags(out, /*input=*/false);
+
+      for (int i = 0; i < niter; i++) {
+        host_timer.start();
+        switch (dtest_type) {
+        case dslash_test_type::Dslash: dirac->Dslash(cudaSpinorOut, cudaSpinor, parity); break;
+        case dslash_test_type::MatPC:
+        case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinor); break;
+        case dslash_test_type::MatPCDagMatPC:
+        case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinor); break;
+        default:
+          errorQuda("Test type %s not support for current Dslash", get_string(dtest_type_map, dtest_type).c_str());
         }
+        host_timer.stop();
+
+        dslash_time.cpu_time += host_timer.last();
+        // skip first and last iterations since they may skew these metrics if comms are not synchronous
+        if (i > 0 && i < niter) {
+          dslash_time.cpu_min = std::min(dslash_time.cpu_min, host_timer.last());
+          dslash_time.cpu_max = std::max(dslash_time.cpu_max, host_timer.last());
+        }
+      }
+
+      spinor.DD(DD::reset);
+      out.DD(DD::reset);
+      spinorOut = cudaSpinorOut;
+
+      if (niter < 2) { // HACK: when benchmarking we do not produce reference solution
+        // We also test that Dyx is same as D applied to projected in and out spinors
+        blas::copy(tmp, cudaSpinor);
+        set_dd_flags(tmp, /*input=*/true);
+        tmp.projectDD();
+        tmp.DD(DD::reset);
 
         blas::zero(cudaSpinorOut);
-        blas::zero(cudaSpinorTmp);
-
-        spinor.DD(DD::reset, DD::red_black_type,
-                  (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_RED_BLACK) ? DD::red_active :
-                                                                                           DD::black_active);
-        out.DD(DD::reset, DD::red_black_type,
-               (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_BLACK_RED) ? DD::red_active :
-                                                                                        DD::black_active);
-
-        for (int i = 0; i < niter; i++) {
-          host_timer.start();
-          switch (dtest_type) {
-          case dslash_test_type::Dslash: dirac->Dslash(cudaSpinorOut, cudaSpinor, parity); break;
-          case dslash_test_type::MatPC:
-          case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinor); break;
-          case dslash_test_type::MatPCDagMatPC:
-          case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinor); break;
-          default:
-            errorQuda("Test type %s not support for current Dslash", get_string(dtest_type_map, dtest_type).c_str());
-          }
-          host_timer.stop();
-
-          dslash_time.cpu_time += host_timer.last();
-          // skip first and last iterations since they may skew these metrics if comms are not synchronous
-          if (i > 0 && i < niter) {
-            dslash_time.cpu_min = std::min(dslash_time.cpu_min, host_timer.last());
-            dslash_time.cpu_max = std::max(dslash_time.cpu_max, host_timer.last());
-          }
+        switch (dtest_type) {
+        case dslash_test_type::Dslash: dirac->Dslash(cudaSpinorOut, cudaSpinorTmp, parity); break;
+        case dslash_test_type::MatPC:
+        case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinorTmp); break;
+        case dslash_test_type::MatPCDagMatPC:
+        case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinorTmp); break;
+        default:
+          errorQuda("Test type %s not support for current Dslash", get_string(dtest_type_map, dtest_type).c_str());
         }
 
-        spinor.DD(DD::reset);
+        set_dd_flags(out, /*input=*/false);
+        out.projectDD();
         out.DD(DD::reset);
-        spinorOut = cudaSpinorOut;
 
-        if (niter < 2) { // HACK: when benchmarking we do not produce reference solution
-          // We also test that Dyx is same as D applied to projected in and out spinors
-          blas::copy(tmp, cudaSpinor);
-          tmp.DD(DD::reset, DD::red_black_type,
-                 (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_RED_BLACK) ? DD::red_active :
-                                                                                          DD::black_active);
-          tmp.projectDD();
-          tmp.DD(DD::reset);
-
-          blas::zero(cudaSpinorOut);
-          switch (dtest_type) {
-          case dslash_test_type::Dslash: dirac->Dslash(cudaSpinorOut, cudaSpinorTmp, parity); break;
-          case dslash_test_type::MatPC:
-          case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinorTmp); break;
-          case dslash_test_type::MatPCDagMatPC:
-          case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinorTmp); break;
-          default:
-            errorQuda("Test type %s not support for current Dslash", get_string(dtest_type_map, dtest_type).c_str());
-          }
-
-          out.DD(DD::reset, DD::red_black_type,
-                 (dd_col == QUDA_DD_COLOR_RED_RED || dd_col == QUDA_DD_COLOR_BLACK_RED) ? DD::red_active :
-                                                                                          DD::black_active);
-          out.projectDD();
-          out.DD(DD::reset);
-
-          spinorRef = cudaSpinorOut;
-        }
-      } else {
-        errorQuda("Test dd type not supported");
+        spinorRef = cudaSpinorOut;
       }
 
     } else {

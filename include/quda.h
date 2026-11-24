@@ -356,13 +356,19 @@ extern "C" {
     QudaAcceleratorType accelerator_type_precondition;
 
     /** The size of a block per direction in the Schwarz procedure
-        (default = 0, i.e. local volume, old implementation) */
+        (default = 0, i.e. no block decomposition).  A positive entry enables the
+        block-Schwarz solvers of the GCR, CA-GCR and MR preconditioners: a
+        positive time entry (with all spatial entries zero) selects the
+        time-based decomposition, otherwise the spatial entries select the
+        red-black one.  See @ref domain_decomposition. */
     int schwarz_block[QUDA_MAX_DIM];
 
     /** Which blocks to invert in Schwarz preconditioning:
-        - 0 (default): both red and black blocks (additive Schwarz)
-        - 1: only red blocks
-        - 2: only black blocks */
+        - 0 (default): both red and black blocks (i.e. both the even and the odd
+          time regions)
+        - 1: only red blocks (the even time regions)
+        - 2: only black blocks (the odd time regions)
+        See @ref domain_decomposition. */
     int schwarz_blocks;
 
     /**

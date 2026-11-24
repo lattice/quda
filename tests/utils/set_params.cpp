@@ -228,6 +228,14 @@ void setInvertParam(QudaInvertParam &inv_param)
   inv_param.schwarz_type = precon_schwarz_type;
   inv_param.accelerator_type_precondition = precon_accelerator_type;
 
+  // Block-Schwarz domain decomposition (see DDParam in domain_decomposition.h):
+  // a positive block size requests the decomposition and schwarz_blocks selects
+  // which domains are inverted (0 = all active domains, 1 = even/red, 2 = odd/black).
+  // Both default to "disabled" (0), in which case a Schwarz-type solve uses the
+  // legacy red-black preconditioning only.
+  for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
+  inv_param.schwarz_blocks = dd_regions;
+
   inv_param.madwf_diagonal_suppressor = madwf_diagonal_suppressor;
   inv_param.madwf_ls = madwf_ls;
 

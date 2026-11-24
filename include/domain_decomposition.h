@@ -2,6 +2,15 @@
 
 #include "declare_enum.h"
 
+/**
+   @file domain_decomposition.h
+   @brief The domain decomposition (DD) of the lattice: DDParam, the DD flags and
+   the helpers used by the DD-aware operators and by the block-Schwarz solvers of
+   the GCR, CA-GCR and MR preconditioners.
+
+   See @ref domain_decomposition for the user-facing documentation.
+*/
+
 namespace quda
 {
 

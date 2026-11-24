@@ -1,0 +1,204 @@
+/**
+   @page domain_decomposition Domain decomposition
+
+   @tableofcontents
+
+   @section dd_intro Overview
+
+   QUDA can apply an operator (the dslash, or `M` / `MdagM`) to a *domain
+   decomposition* (DD) of the lattice: the lattice is split into blocks and a
+   field carrying a decomposition only holds data in the *active* domains, the
+   sites of the other (inactive) domains being treated as zero.  The operator is
+   then restricted to the active domains.  This is the building block of the
+   block-Schwarz solvers (see @ref dd_schwarz).
+
+   Two decompositions are implemented:
+
+   - a *red-black* decomposition, which splits each direction into blocks and
+     colours the blocks like a checkerboard (@ref dd_red_black), and
+   - a *time-based* decomposition, which splits only the time direction into
+     alternating active and frozen time regions (@ref dd_time).
+
+   Both are opt-in at compile time through the `QUDA_DOMAIN_DECOMPOSITION` CMake
+   option.  It is a bit mask: bit 0 enables the red-black DD, bit 1 the
+   time-based DD, so 3 enables both.  The kernels of a decomposition that is not
+   enabled are not instantiated and using it raises a runtime error (see
+   `instantiate_dslash.h`).  `quda::is_enabled(QUDA_DD_RED_BLACK)`,
+   `quda::is_enabled(QUDA_DD_TIME_BASIC)` and
+   `quda::is_enabled(QUDA_DD_TIME_EVEN_ODD)` report the compiled-in support (see
+   `instantiate.h`).
+
+   @section dd_param Describing a decomposition
+
+   A decomposition is described by `quda::DDParam` (`domain_decomposition.h`):
+
+   - `DDParam::type`: `QUDA_DD_NO` (no decomposition), `QUDA_DD_RED_BLACK`,
+     `QUDA_DD_TIME_BASIC` or `QUDA_DD_TIME_EVEN_ODD`;
+   - `DDParam::flags`: the `quda::DD` flags described below;
+   - `DDParam::block_dim[QUDA_MAX_DIM]`: the block size per direction.  A zero
+     entry means the direction is not decomposed, i.e. it is a single, fully
+     connected block.
+
+   A decomposition is attached to a `ColorSpinorField` with
+
+   @code
+   ColorSpinorField a(param);
+   // via the flags (the type follows from the flag family, see below)
+   a.DD(quda::DD::reset, quda::DD::red_black_type, quda::DD::red_active);
+   a.DD(dd);                     // or with a complete DDParam
+   a.DD(quda::DD::reset);        // and back to a full (undecomposed) field
+   @endcode
+
+   and read back with `ColorSpinorField::DD()`.  `DDParam::print()` dumps it.
+   A field that is not decomposed has `type == QUDA_DD_NO` and is called *full*
+   (`DDParam::operator!()`).  `DDParam::match()` tests whether two decompositions
+   are compatible (which the operators require of their input and output) and
+   `DDParam::check(field)` whether a decomposition is valid for a given field,
+   i.e. for the local volume and the MPI partition.
+
+   The flags (the `quda::DD` enum, `domain_decomposition.h`) come in families,
+   and setting a flag from a family selects the corresponding type:
+
+   - red-black: `red_black_type` (selects `QUDA_DD_RED_BLACK`), `red_active`,
+     `black_active`, `no_block_hopping`;
+   - time-based: `time_type`, `time_slices`, `no_spatial_hopping`, `even_slices`,
+     `odd_slices`, `frozen_slices` and `even_odd_split`.  Setting the even-odd
+     split (or one of the region flags) selects `QUDA_DD_TIME_EVEN_ODD`, any
+     other time flag selects `QUDA_DD_TIME_BASIC` (see `quda::DD::set`);
+   - `reset` clears every flag and the type.
+
+   @section dd_red_black Red-black decomposition
+
+   Every direction with `block_dim[i] > 0` is split into blocks of that size.
+   The blocks are coloured like a checkerboard, so that neighbouring blocks
+   alternate between *red* and *black*; a field holds data either in the red or
+   in the black blocks (`red_active` / `black_active`).
+
+   `DDParam::check()` requires the block size to divide the global extent of the
+   direction, including the MPI partition, and the number of blocks along the
+   direction to be even, so that the checkerboard is consistent across the
+   periodic boundary.  `block_dim[0]` (x) must additionally be even.  The
+   `no_block_hopping` flag switches off the hopping between the blocks of the
+   different colours.
+
+   The test drivers select this decomposition with `--dd-red-black` and
+   `--dd-block-size`.
+
+   @section dd_time Time-based decomposition
+
+   Here only the time direction is decomposed, into a repeating pattern of
+   active and frozen time regions,
+
+   @verbatim
+   [ T0 even active ][ T1 frozen ][ T0 odd active ][ T1 frozen ]
+   @endverbatim
+
+   with period `pattern_size = 2*T0 + 2*T1`.  All the spatial block sizes must be
+   zero, i.e. the spatial directions are not decomposed.  The pattern is a
+   function of the *global* time coordinate, because the operator hops over the
+   periodic boundary in time; the decomposition therefore has to be periodic in
+   the global time extent, which also means that the active regions are always
+   connected across the boundary (see `quda::DDTime` in
+   `domain_decomposition_helper.cuh`).
+
+   A single user parameter `T = block_dim[DD_TIME_DIM]` defines the pattern:
+
+   - `QUDA_DD_TIME_EVEN_ODD` (`even_odd_split`): `T0 = T1 = T/2`, i.e. active
+     regions of `T/2` slices separated by frozen regions of `T/2` slices, so
+     `pattern_size = 2*T`;
+   - `QUDA_DD_TIME_BASIC` (`time_slices`): `T1 = 0`, i.e. all the time slices are
+     active and the pattern is simply periodic with period `T`.
+
+   `DDParam::check()` requires `T` to be positive and even, and `pattern_size` to
+   divide the global time extent.  The frozen slices are always inactive: a hop
+   into a frozen slice contributes nothing (`DDTime::doHopping`), which is what
+   makes the operator block diagonal in time.  With `no_spatial_hopping` the
+   spatial hopping is switched off as well, i.e. the operator then only acts in
+   the time direction and the decomposition describes a set of independent
+   time-slab problems.
+
+   The test drivers select this decomposition with `--dd-time`, `--dd-block-size`
+   (only the time entry is used), `--dd-regions` (0 = even and odd, 1 = even,
+   2 = odd) and `--dd-no-spatial-hopping`.
+
+   @section dd_operator DD-aware operators and BLAS
+
+   An operator whose input or output field carries a decomposition is *DD aware*:
+   the kernel is selected from the decompositions of the two fields (see
+   `instantiate_dslash.h`) and
+
+   - it only acts on the active domains - hops into an inactive domain are
+     skipped (see `DDTime::doHopping` and the red-black equivalent),
+   - it requires the decompositions of the input and the output to be compatible
+     (`DDParam::match`), and
+   - it zeroes the sites of the output that are outside the active domains.
+
+   The BLAS *write* kernels are filtered in the same way: a decomposed read/write
+   delivers/keeps the active sites only and zeroes the remaining sites.  Since
+   the inactive sites of a decomposed field hold zero, the *reduction* kernels
+   need no DD awareness: a reduction over a decomposed field gives the same
+   result as the reduction over its projection.
+
+   `ColorSpinorField::projectDD()` applies the projection `P` to a field
+   explicitly, i.e. it zeroes the sites outside the active domains; this is the
+   reference for the site test of the kernels above.  Note that a plain field
+   copy is *not* filtered - only the BLAS/operator kernels apply the site test.
+   The projection is implemented in `lib/color_spinor_project_domain_decomp.cu`
+   and, like the operators, needs the corresponding decomposition compiled in.
+
+   @section dd_schwarz Block-Schwarz solvers
+
+   The decomposition is used by the block-Schwarz preconditioners of the GCR,
+   CA-GCR and MR solvers (see `lib/inv_gcr_quda.cpp`, `lib/inv_ca_gcr.cpp` and
+   `lib/inv_mr_quda.cpp`).  They are requested with the usual preconditioner
+   parameters:
+
+   - `QudaInvertParam::schwarz_type`: `QUDA_ADDITIVE_SCHWARZ` or
+     `QUDA_MULTIPLICATIVE_SCHWARZ`,
+   - `QudaInvertParam::schwarz_block[QUDA_MAX_DIM]`: the block size per direction.
+     A positive entry enables the block decomposition; all entries zero (the
+     default) means no block decomposition,
+   - `QudaInvertParam::schwarz_blocks`: which of the blocks are inverted: 0 (the
+     default) inverts both the red and the black blocks, i.e. both the even and
+     the odd time regions, while 1 and 2 invert only the red/even and only the
+     black/odd blocks, respectively,
+   - `QudaInvertParam::precondition_cycle`: the number of Schwarz cycles applied
+     per smoother application.
+
+   A positive time block size (`schwarz_block[DD_TIME_DIM] > 0`, with all the
+   spatial entries zero) selects the time-based decomposition of @ref dd_time,
+   otherwise the spatial block sizes select the red-black decomposition of
+   @ref dd_red_black.  The decomposition the solver acts on is built by
+   `quda::time_schwarz_dd_param()` for the time-based case, so that the DD of a
+   block-Schwarz solve is defined in exactly one place and matches the one used
+   by the test drivers.  `SolverParam::do_block_schwarz()` and
+   `SolverParam::do_time_schwarz()` report whether a block decomposition has been
+   requested; without a `schwarz_type`, or with all the block sizes zero, the
+   solvers fall back to the legacy red-black preconditioning.
+
+   @section dd_tests Tests and command-line options
+
+   The test drivers expose the decomposition in the "DD" command-line option
+   group (`add_dd_option_group()` in `tests/utils/command_line_params.cpp`):
+
+   - `dd_test` and `dd_invert_test` are the dedicated tests: `dd_test` checks the
+     reference implementation of the pattern, the device projection and the
+     operator, `dd_invert_test` the block-Schwarz solvers.  Both need the
+     time-based DD to be compiled in (`QUDA_DOMAIN_DECOMPOSITION=2` or `3`) and
+     double precision.
+   - `dslash_test`: `--dd-block-size`, `--dd-red-black` and `--dd-time` apply the
+     decomposition to the operator (`D`, `M`, `MdagM`) and check that the result
+     agrees with the projected reference, i.e. that `(D - P D P) x = 0`.  The
+     red-black variants are also covered by `dslash_ctest` and
+     `staggered_dslash_ctest` through their `--domain-decomposition` option.
+   - `invert_test`: `--dd-schwarz-block` and `--dd-regions`, together with
+     `--precon-schwarz-type` and a `--precon-type` of GCR, CA-GCR or MR, exercise
+     the block-Schwarz solvers (in the default command-line mode, i.e. without
+     `--enable-testing`, whose parameter matrix does not include the block
+     decomposition).
+
+   @section dd_refs References
+
+   - the *omega*-type splitting of the operator used by the block-Schwarz cycles
+     (see `quda::DDTime::getOmegaType`), arXiv:1609.02419.
+*/

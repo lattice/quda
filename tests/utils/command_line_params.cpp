@@ -85,6 +85,10 @@ QudaAcceleratorType precon_accelerator_type = QUDA_INVALID_ACCELERATOR;
 
 std::array<int, 4> dd_block_size = {4, 4, 4, 4};
 bool dd_red_black = false;
+bool dd_time = false;
+int dd_regions = 0;
+bool dd_no_spatial_hopping = false;
+std::array<int, 4> dd_schwarz_block = {0, 0, 0, 0};
 bool dd_test_projection = false;
 
 double madwf_diagonal_suppressor = 0.0;
@@ -1154,10 +1158,28 @@ void add_dd_option_group(std::shared_ptr<QUDAApp> quda_app)
   auto opgroup = quda_app->add_option_group("DD", "Options controlling Domain Decomposition parameters");
   opgroup
     ->add_option("--dd-block-size", dd_block_size,
-                 "Set the domain decomposition block size in all four dimension (default 4 4 4 4)")
+                 "Set the domain decomposition block size in all four dimension (default 4 4 4 4).  For the "
+                 "time-based DD only the time component is used, the spatial entries are ignored.")
     ->expected(4);
   opgroup->add_option("--dd-red-black", dd_red_black, "Enable red-black domain decomposition (default false)");
-  opgroup->add_option("--dd-test-projection", dd_red_black, "Compare against the projected result (default false)");
+  opgroup->add_option("--dd-time", dd_time,
+                      "Enable the time-based domain decomposition of the operator in dslash_test (default false).  "
+                      "Requires the time-based DD to be compiled in (QUDA_DOMAIN_DECOMPOSITION bit 1); the time "
+                      "component of --dd-block-size is the time block size T, which must be even with 2*T dividing "
+                      "the global time extent.");
+  opgroup->add_option("--dd-regions", dd_regions,
+                      "Which DD domains to invert/keep active: 0 = all active domains (even+odd, or red+black), "
+                      "1 = even (red), 2 = odd (black) (default 0)")
+    ->check(CLI::Range(0, 2));
+  opgroup->add_option("--dd-no-spatial-hopping", dd_no_spatial_hopping,
+                      "Disable spatial hopping for the time-based DD, i.e. act only in the time direction");
+  opgroup
+    ->add_option("--dd-schwarz-block", dd_schwarz_block,
+                 "Set the block-Schwarz block size per direction (default 0 0 0 0, i.e. disabled).  Combined with "
+                 "--precon-schwarz-type this requests the block-Schwarz solvers: a positive time component selects "
+                 "the time-based DD in the solver, a positive spatial component the red-black one.")
+    ->expected(4);
+  opgroup->add_option("--dd-test-projection", dd_test_projection, "Compare against the projected result (default false)");
 }
 
 void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app)
