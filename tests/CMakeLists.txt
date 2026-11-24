@@ -83,6 +83,12 @@ if(QUDA_DIRAC_WILSON
   quda_checkbuildtest(invert_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS invert_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  # solve checks for the time-based domain decomposition (block Schwarz)
+  add_executable(dd_invert_test dd_invert_test.cpp)
+  target_link_libraries(dd_invert_test ${TEST_LIBS})
+  quda_checkbuildtest(dd_invert_test QUDA_BUILD_ALL_TESTS)
+  install(TARGETS dd_invert_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
   add_executable(eigensolve_test eigensolve_test.cpp)
   target_link_libraries(eigensolve_test ${TEST_LIBS})
   quda_checkbuildtest(eigensolve_test QUDA_BUILD_ALL_TESTS)
@@ -205,6 +211,12 @@ add_executable(plaq_test plaq_test.cpp)
 target_link_libraries(plaq_test ${TEST_LIBS})
 quda_checkbuildtest(plaq_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS plaq_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# unit checks for the domain decomposition itself (no solver required)
+add_executable(dd_test dd_test.cpp)
+target_link_libraries(dd_test ${TEST_LIBS})
+quda_checkbuildtest(dd_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS dd_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 add_executable(su3_test su3_test.cpp)
 target_link_libraries(su3_test ${TEST_LIBS})
@@ -1207,7 +1219,26 @@ if(QUDA_DIRAC_WILSON)
 
   set_tests_properties(invert_test_splitgrid_wilson PROPERTIES ENVIRONMENT QUDA_TEST_GRID_PARTITION=$ENV{QUDA_TEST_GRID_SIZE})
 endif()
-  
+
+# Domain decomposition checks
+add_test(NAME dd_test
+  COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:dd_test> ${MPIEXEC_POSTFLAGS}
+  --dim 4 4 4 8 --prec double
+  --gtest_output=xml:dd_test.xml)
+
+if(QUDA_DIRAC_WILSON)
+  # The solve checks fix all the precisions to double (the properties they verify
+  # hold to machine precision) and use a time extent with several decomposition
+  # periods.
+  add_test(NAME dd_invert_test_wilson
+    COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:dd_invert_test> ${MPIEXEC_POSTFLAGS}
+    --dslash-type wilson --dim 4 4 4 8 --mass 0.1
+    --prec double --prec-sloppy double --prec-precondition double
+    --prec-refine double --prec-eigensolver double
+    --enable-testing true
+    --gtest_output=xml:dd_invert_test_wilson.xml)
+endif()
+
 if(QUDA_DIRAC_TWISTED_MASS)
   add_test(NAME invert_test_twisted_mass_sym
     COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:invert_test> ${MPIEXEC_POSTFLAGS}
