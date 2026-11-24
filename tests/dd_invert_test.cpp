@@ -44,6 +44,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -266,13 +267,22 @@ protected:
     quda::ColorSpinorField r_dev(make_cuda_param());
     MatQuda(r_dev.data(), x.data(), &inv_param);
 
-    // r -= b on the host (both are double precision fields of the same layout,
-    // i.e. of the same size)
+    // r -= b on the host (both are double precision fields)
     quda::ColorSpinorField r_host(make_host_param());
     quda::ColorSpinorField b_host(make_host_param());
     r_host.copy(r_dev);
     b_host.copy(b);
-    ASSERT_EQ(r_host.Bytes(), b_host.Bytes()) << "the fields of the check must have the same layout";
+
+    // both fields are created from the same parameters, so they must have the
+    // same layout, which the element-wise subtraction below relies on.  The
+    // check cannot be fatal here, since ASSERT_* requires a void function while
+    // this one returns the residual: record the failure and return a residual
+    // that fails the bound of the caller instead.
+    if (r_host.Bytes() != b_host.Bytes()) {
+      ADD_FAILURE() << "the fields of the check must have the same layout";
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+
     auto *r = static_cast<double *>(r_host.data());
     auto *b_data = static_cast<double *>(b_host.data());
     for (size_t i = 0; i < r_host.Bytes() / sizeof(double); i++) r[i] -= b_data[i];
