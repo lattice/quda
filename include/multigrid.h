@@ -505,6 +505,98 @@ namespace quda {
      */
     void coarse_operator(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in);
 
+    /*
+     * The stages of the MG-LMA level solve (see openQCD_qudaMGRestrict() and
+     * friends in the openQCD interface): the cycle of operator() on this
+     * level, split into pre-smoothing, restriction, coarse solve,
+     * prolongation and post-smoothing, such that they can be applied (and
+     * timed) separately. Applied in this order, they give the same result as
+     * operator() (depth 1) or solveAtDepth() (depth >= 1, no smoothing).
+     * depth is the number of levels below this one; the transfers of all
+     * levels in between are applied on the full lattice, these levels need
+     * coarse_grid_solution_type QUDA_MAT_SOLUTION.
+     */
+
+    /**
+     * @brief      Parameters of a field on the level depth below this one
+     *             (those of the coarse vectors of the level depth-1 below).
+     *
+     * @param[in]  depth  Number of levels below this one, depth >= 1
+     */
+    ColorSpinorParam coarseFieldParam(int depth) const;
+
+    /**
+     * @brief      out = R_{depth-1} ... R_0 in
+     *
+     * @param[out] out    Fields on the level depth below this one
+     * @param[in]  in     Fields on this level
+     * @param[in]  depth  Number of levels below this one, depth >= 1
+     */
+    void restrictToDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth);
+
+    /**
+     * @brief      out = P_0 ... P_{depth-1} in, or out += P_0 ... P_{depth-1} in
+     *             (accumulate, as operator() adds the coarse grid correction
+     *             to the pre-smoothed solution).
+     *
+     * @param[in,out] out         Fields on this level
+     * @param[in]     in          Fields on the level depth below this one
+     * @param[in]     depth       Number of levels below this one, depth >= 1
+     * @param[in]     accumulate  Add to out instead of overwriting it
+     */
+    void prolongFromDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth,
+                          bool accumulate);
+
+    /**
+     * @brief      The coarse grid solve of the level depth-1 below this one
+     *             (its coarse_solver with its current parameters; on a level
+     *             with cycle_type VCYCLE this is the cycle of the next level).
+     *             out is the initial guess if the solver uses one.
+     *
+     * @param[in,out] out    Solutions on the level depth below this one
+     * @param[in]     in     Sources on the level depth below this one
+     * @param[in]     depth  Number of levels below this one, depth >= 1
+     */
+    void coarseSolveAtDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth);
+
+    /**
+     * @brief      The coarse operator (matCoarseResidual) of the level depth-1
+     *             below this one, i.e. the operator on the level depth below.
+     *
+     * @param[out] out    Fields on the level depth below this one
+     * @param[in]  in     Fields on the level depth below this one
+     * @param[in]  depth  Number of levels below this one, depth >= 1
+     */
+    void coarseOpAtDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth);
+
+    /**
+     * @brief      The pre-smoothing of operator() on this level: x = S_pre b
+     *             and the residual r that operator() restricts. Without a
+     *             pre-smoother x is not touched and r = b.
+     *
+     * @param[out] x  The pre-smoothed solutions
+     * @param[in]  b  The sources (full lattice)
+     * @param[out] r  The residuals to restrict
+     */
+    void presmooth(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                   cvector_ref<ColorSpinorField> &r);
+
+    /**
+     * @brief      The post-smoothing of operator() on this level, x is the
+     *             initial guess (the coarse grid corrected solution). Without
+     *             a post-smoother x is not touched.
+     *
+     * @param[in,out] x  The solutions
+     * @param[in]     b  The sources (full lattice), as passed to presmooth()
+     */
+    void postsmooth(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b);
+
+    /** @return Whether this level has a pre-smoother (nu_pre > 0) */
+    bool hasPresmoother() const { return presmoother != nullptr; }
+
+    /** @return Whether this level has a post-smoother (nu_post > 0) */
+    bool hasPostsmoother() const { return postsmoother != nullptr; }
+
     /**
        @brief Load the null space vectors in from file
        @param B Loaded null-space vectors (pre-allocated)

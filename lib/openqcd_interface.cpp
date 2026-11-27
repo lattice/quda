@@ -762,11 +762,12 @@ static QudaInvertParam newOpenQCDDiracParam(openQCD_QudaDiracParam_t p)
 }
 
 
-static ColorSpinorField *openQCD_qudaSpinorAlloc(void)
+static ColorSpinorField *SpinorAllocDevice(QudaPrecision prec)
 {
   if (in_comm()) {
     QudaInvertParam param = newOpenQCDParam();
     ColorSpinorParam cpuParam(nullptr, param, get_local_dims(), false, QUDA_CPU_FIELD_LOCATION);
+    if (prec != QUDA_INVALID_PRECISION) param.cuda_prec = prec; /* as CSFactory() */
     ColorSpinorParam cudaParam(cpuParam, param, QUDA_CUDA_FIELD_LOCATION);
     cudaParam.create = QUDA_NULL_FIELD_CREATE;
     cudaParam.location = QUDA_CUDA_FIELD_LOCATION;
@@ -775,6 +776,12 @@ static ColorSpinorField *openQCD_qudaSpinorAlloc(void)
   } else {
     return nullptr;
   }
+}
+
+
+void *openQCD_qudaSpinorAlloc(QudaPrecision prec)
+{
+  return static_cast<void *>(SpinorAllocDevice(prec));
 }
 
 
@@ -822,10 +829,31 @@ void *openQCD_qudaH2D(void *openQCD_field)
 }
 
 
+void openQCD_qudaH2DInto(void *quda_field, void *openQCD_field)
+{
+  void *in = qudaState.init.buffer_field(qudaState.layout.world_comm, 0, openQCD_field);
+  qudaState.layout.openqcd2quda(OPENQCD_FIELD_SPINOR, openQCD_field, in);
+
+  if (in_comm()) {
+    if (quda_field == nullptr) errorQuda("Device field is NULL on a rank of QUDA's communicator");
+
+    /* sets up the necessary parameters */
+    QudaInvertParam param = newOpenQCDParam();
+
+    /* creates a field on the CPU */
+    ColorSpinorParam cpuParam(in, param, get_local_dims(), false, QUDA_CPU_FIELD_LOCATION);
+    ColorSpinorField in_h(cpuParam);
+
+    /* transfer, convert to the precision of the device field, reorder and gamma basis change (as CSFactory()) */
+    *reinterpret_cast<ColorSpinorField *>(quda_field) = in_h;
+  }
+}
+
+
 void openQCD_back_and_forth(void *h_in, void *h_out)
 {
   ColorSpinorField *in = reinterpret_cast<ColorSpinorField *>(openQCD_qudaH2D(h_in));
-  ColorSpinorField *out = openQCD_qudaSpinorAlloc();
+  ColorSpinorField *out = SpinorAllocDevice(QUDA_INVALID_PRECISION);
   WITH_COMM(*out = *in);
   openQCD_qudaD2H(out, h_out);
   openQCD_qudaSpinorFree((void*) in);
@@ -886,7 +914,7 @@ double openQCD_qudaNorm_NoLoads(void *d_in) {
 void openQCD_qudaGamma(const int dir, void *openQCD_in, void *openQCD_out)
 {
   ColorSpinorField *in = reinterpret_cast<ColorSpinorField *>(openQCD_qudaH2D(openQCD_in));
-  ColorSpinorField *out = openQCD_qudaSpinorAlloc();
+  ColorSpinorField *out = SpinorAllocDevice(QUDA_INVALID_PRECISION);
 
   /* gamma_i run within QUDA using QUDA fields */
   if (in_comm()) {
@@ -2080,7 +2108,6 @@ static ColorSpinorField CSFactory(void *openQCD_field, QudaPrecision precision)
     param.cuda_prec = precision;
     ColorSpinorParam cudaParam(cpuParam, param, QUDA_CUDA_FIELD_LOCATION);
     cudaParam.create = openQCD_field == nullptr ? QUDA_ZERO_FIELD_CREATE : QUDA_NULL_FIELD_CREATE;
-    printfQuda("cudaParam.gammaBasis = %d\n", cudaParam.gammaBasis);
     ColorSpinorField in_d(cudaParam);
 
     if (openQCD_field != nullptr) {
@@ -2299,6 +2326,244 @@ void openQCD_qudaMGMultiSrcDepth(int id, int depth, double mu, void** sources, v
                                  double *residual)
 {
   MGMultiSrc(id, depth, mu, sources, solutions, status, residual);
+}
+
+
+/*
+ * The stages of the MG-LMA level solve, see the documentation in
+ * quda_openqcd_interface.h. Fields are passed as handles (ColorSpinorField*
+ * on the device, NULL on ranks outside QUDA's communicator).
+ */
+
+/**
+ * @brief      What MGMultiSrc() does before the solve: checks and the solver
+ *             handle (with the setup/update of its MG instance).
+ *
+ * @param[in]  id    The solver identifier
+ * @param[in]  func  Name of the caller (for the error messages)
+ *
+ * @return     The solver handle
+ */
+static QudaInvertParam *MGStageParam(int id, const char *func)
+{
+  if (gauge_field_get_unset()) { WITH_COMM(errorQuda("%s: gauge field not populated in openQxD.", func)); }
+
+  if (qudaState.layout.h_sw != nullptr) {
+    qudaState.layout.h_sw();
+  } else {
+    WITH_COMM(errorQuda("%s: qudaState.layout.h_sw is not set.", func));
+  }
+
+  QudaInvertParam *param = static_cast<QudaInvertParam *>(openQCD_qudaSolverGetHandle(id));
+
+  if (!openQCD_qudaInvertParamCheck(param)) {
+    WITH_COMM(errorQuda("%s: solver check failed, parameters/fields between openQxD and QUDA are not in sync.", func));
+  }
+
+  if (param->inv_type_precondition != QUDA_MG_INVERTER) { WITH_COMM(errorQuda("%s: no MG preconditioner defined.", func)); }
+
+  if (in_comm() && param->preconditioner == nullptr) { errorQuda("%s: the MG instance is not set up.", func); }
+
+  return param;
+}
+
+/** @return The MG instance (level 0) of the solver, only on ranks of QUDA's communicator */
+static MG *MGStageInstance(QudaInvertParam *param)
+{
+  return static_cast<MG *>(static_cast<multigrid_solver *>(param->preconditioner)->mg);
+}
+
+/** @return The n device fields of the handles (only on ranks of QUDA's communicator) */
+static vector_ref<ColorSpinorField> MGStageFields(void **h, int n, const char *func)
+{
+  vector_ref<ColorSpinorField> v;
+  if (h == nullptr) errorQuda("%s: no fields given", func);
+  for (int i = 0; i < n; i++) {
+    if (h[i] == nullptr) errorQuda("%s: field %d is NULL on a rank of QUDA's communicator", func, i);
+    v.push_back(std::ref(*reinterpret_cast<ColorSpinorField *>(h[i])));
+  }
+  return v;
+}
+
+/** @return The number of MG levels below level 0 of the coarse fields of depth (0: legacy, level 1) */
+static int MGStageDepth(int depth)
+{
+  if (depth < 0) { WITH_COMM(errorQuda("depth = %d must be >= 0", depth)); }
+  return depth > 0 ? depth : 1;
+}
+
+QudaPrecision openQCD_qudaMGFinePrecision(int id)
+{
+  /* no openQCD_qudaSolverGetHandle(), it can trigger the MG setup */
+  QudaMultigridParam *mg_param = openQCD_qudaMGSetInOutVecs(id, nullptr, nullptr);
+  return mg_param->precision_null[0];
+}
+
+void *openQCD_qudaMGCoarseFieldAlloc(int id, int depth)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  const int d = MGStageDepth(depth);
+  if (!in_comm()) return nullptr;
+  return static_cast<void *>(new ColorSpinorField(MGStageInstance(param)->coarseFieldParam(d)));
+}
+
+void openQCD_qudaMGMassRescale(int id, void **fields, int n)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  if (in_comm()) {
+    auto f = MGStageFields(fields, n, __func__);
+    massRescale(f, *param, false);
+    qudaDeviceSynchronize();
+  }
+}
+
+void openQCD_qudaMGRestrict(int id, int depth, void **fine, void **coarse, int n)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  const int d = MGStageDepth(depth);
+  if (in_comm()) {
+    static TimeProfile profileMG("MG");
+    auto profile = pushProfile(profileMG, param);
+    auto f = MGStageFields(fine, n, __func__);
+    auto c = MGStageFields(coarse, n, __func__);
+    MGStageInstance(param)->restrictToDepth(c, f, d);
+    qudaDeviceSynchronize();
+  }
+}
+
+void openQCD_qudaMGCoarseSolve(int id, int depth, void **in, void **out, void **guess, int n, int *status,
+                               double *residual)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  const int d = MGStageDepth(depth);
+
+  if (in_comm()) {
+    static TimeProfile profileMG("MG");
+    auto profile = pushProfile(profileMG, param);
+    MG *mg = MGStageInstance(param);
+
+    /* the solver parameters as in callMultiSrcMg() */
+    SolverParam *cparam = nullptr;
+    int pass = 0;
+    if (depth > 0) {
+      cparam = mg->solverParamAtDepth(depth);
+      if (cparam == nullptr) errorQuda("MG level %d has no Krylov coarse solver for the solve at depth %d", depth - 1, depth);
+    } else {
+      /* a level with cycle_type VCYCLE passes through to the next level */
+      MG *solve_level = mg;
+      while (solve_level->param_coarse_solver == nullptr) {
+        MG *next = solve_level->getCoarse();
+        if (next == nullptr) errorQuda("No coarse solver found in the MG hierarchy");
+        solve_level = next;
+        pass++;
+      }
+      cparam = solve_level->param_coarse_solver;
+    }
+
+    const double tol0 = cparam->tol;
+    const bool true_res0 = cparam->compute_true_res, sloppy0 = cparam->sloppy_converge;
+    const QudaUseInitGuess guess0 = cparam->use_init_guess;
+
+    /* an initial guess only on the first coarse level of the legacy level solve (as MG::operator()) */
+    const bool use_guess = depth == 0 && pass == 0 && param->use_init_guess == QUDA_USE_INIT_GUESS_YES && guess != nullptr;
+
+    if (depth > 0) cparam->tol = param->tol;
+    cparam->compute_true_res = true;
+    cparam->sloppy_converge = false;
+    cparam->use_init_guess = use_guess ? QUDA_USE_INIT_GUESS_YES : QUDA_USE_INIT_GUESS_NO;
+    cparam->iter = 0;
+
+    auto b = MGStageFields(in, n, __func__);
+    auto x = MGStageFields(out, n, __func__);
+    if (use_guess) {
+      auto g = MGStageFields(guess, n, __func__);
+      for (int i = 0; i < n; i++) x[i] = g[i];
+    }
+
+    mg->coarseSolveAtDepth(x, b, d);
+
+    param->iter = cparam->iter;
+    for (int i = 0; i < n; ++i) {
+      residual[i] = cparam->true_res[i];
+      status[i] = residual[i] <= cparam->tol ? cparam->iter : -1;
+    }
+
+    cparam->tol = tol0;
+    cparam->compute_true_res = true_res0;
+    cparam->sloppy_converge = sloppy0;
+    cparam->use_init_guess = guess0;
+
+    qudaDeviceSynchronize();
+  }
+
+  if (!qudaState.init.two_grids_equal) {
+    MPI_Bcast(status, n, MPI_INT, 0, qudaState.layout.world_comm);
+    MPI_Bcast(residual, n, MPI_DOUBLE, 0, qudaState.layout.world_comm);
+  }
+}
+
+void openQCD_qudaMGProlong(int id, int depth, void **coarse, void **fine, int n, int accumulate)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  const int d = MGStageDepth(depth);
+  if (in_comm()) {
+    static TimeProfile profileMG("MG");
+    auto profile = pushProfile(profileMG, param);
+    auto c = MGStageFields(coarse, n, __func__);
+    auto f = MGStageFields(fine, n, __func__);
+    MGStageInstance(param)->prolongFromDepth(f, c, d, accumulate != 0);
+    qudaDeviceSynchronize();
+  }
+}
+
+void openQCD_qudaMGCoarseOp(int id, int depth, void **in, void **out, int n)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  const int d = MGStageDepth(depth);
+  if (in_comm()) {
+    static TimeProfile profileMG("MG");
+    auto profile = pushProfile(profileMG, param);
+    auto i = MGStageFields(in, n, __func__);
+    auto o = MGStageFields(out, n, __func__);
+    MGStageInstance(param)->coarseOpAtDepth(o, i, d);
+
+    /* mass rescaling as in openQCD_qudaMGTAR() */
+    if (param->mass_normalization == QUDA_MASS_NORMALIZATION
+        || param->mass_normalization == QUDA_ASYMMETRIC_MASS_NORMALIZATION) {
+      blas::ax(0.5 / param->kappa, o);
+    }
+    qudaDeviceSynchronize();
+  }
+}
+
+void openQCD_qudaMGSmooth(int id, int which, void **x, void **b, void **r, int n)
+{
+  QudaInvertParam *param = MGStageParam(id, __func__);
+  if (which != OPENQCD_MG_PRESMOOTH && which != OPENQCD_MG_POSTSMOOTH) {
+    WITH_COMM(errorQuda("which = %d must be OPENQCD_MG_PRESMOOTH or OPENQCD_MG_POSTSMOOTH", which));
+  }
+
+  if (in_comm()) {
+    static TimeProfile profileMG("MG");
+    auto profile = pushProfile(profileMG, param);
+    MG *mg = MGStageInstance(param);
+    auto xf = MGStageFields(x, n, __func__);
+    auto bf = MGStageFields(b, n, __func__);
+
+    if (which == OPENQCD_MG_PRESMOOTH) {
+      if (r != nullptr) {
+        auto rf = MGStageFields(r, n, __func__);
+        mg->presmooth(xf, bf, rf);
+      } else {
+        ColorSpinorParam csParam(bf[0]);
+        auto tmp = getFieldTmp<ColorSpinorField>(n, csParam);
+        mg->presmooth(xf, bf, tmp);
+      }
+    } else {
+      mg->postsmooth(xf, bf);
+    }
+    qudaDeviceSynchronize();
+  }
 }
 
 

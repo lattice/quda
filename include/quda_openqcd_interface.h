@@ -233,9 +233,32 @@ void openQCD_qudaGamma(const int dir, void *openQCD_in, void *openQCD_out);
  *
  * @param      openQCD_field  Input openQCD spinor (host pointer)
  *
- * @return     Device pointer
+ * @return     Device pointer (double precision), free it with
+ *             openQCD_qudaSpinorFree()
  */
 void *openQCD_qudaH2D(void *openQCD_field);
+
+/**
+ * @brief      Allocate a device spinor field on the full lattice (with the
+ *             parameters of the fields of openQCD_qudaH2D()). NULL on ranks
+ *             outside QUDA's communicator.
+ *
+ * @param[in]  prec  Precision of the field, QUDA_INVALID_PRECISION: double
+ *
+ * @return     Device pointer, free it with openQCD_qudaSpinorFree()
+ */
+void *openQCD_qudaSpinorAlloc(QudaPrecision prec);
+
+/**
+ * @brief      Explicit transfer of an openQCD field from host to device into
+ *             an existing device field (converted to its precision, e.g. one
+ *             allocated by openQCD_qudaSpinorAlloc()). Uses the staging
+ *             buffer field 0 (as openQCD_qudaH2D() and openQCD_qudaD2H()).
+ *
+ * @param[out] quda_field     Device field (NULL outside QUDA's communicator)
+ * @param[in]  openQCD_field  Input openQCD spinor (host pointer)
+ */
+void openQCD_qudaH2DInto(void *quda_field, void *openQCD_field);
 
 /**
  * @brief      Explicit transfer of a QUDA field from device to host
@@ -246,7 +269,9 @@ void *openQCD_qudaH2D(void *openQCD_field);
 void openQCD_qudaD2H(void *quda_field, void *openQCD_field);
 
 /**
- * @brief      Free a device field allocated by openQCD_qudaH2D()
+ * @brief      Free a device field allocated by openQCD_qudaH2D(),
+ *             openQCD_qudaSpinorAlloc() or openQCD_qudaMGCoarseFieldAlloc()
+ *             (NULL is allowed)
  *
  * @param      quda_field  Pointer to device pointer
  */
@@ -436,6 +461,158 @@ void openQCD_qudaMGMultiSrc(int id, double mu, void** sources, void** solutions,
  */
 void openQCD_qudaMGMultiSrcDepth(int id, int depth, double mu, void** sources, void** solutions, int *status,
                                  double *residual);
+
+/*
+ * The stages of the MG-LMA level solve of openQCD_qudaMGMultiSrc[Depth](),
+ * such that they can be applied (and timed) separately. Applied in the order
+ *
+ *   openQCD_qudaH2DInto()          b = source (fine field, precision
+ *                                  openQCD_qudaMGFinePrecision())
+ *   openQCD_qudaMGMassRescale()    b *= 2 kappa (QUDA's mass normalisation)
+ *   openQCD_qudaMGSmooth(PRE)      x = S_pre b, r = residual  (depth 0, nu_pre > 0)
+ *   openQCD_qudaMGRestrict()       b_c = R r (r = b without pre-smoothing)
+ *   openQCD_qudaMGCoarseSolve()    x_c = A_c^-1 b_c
+ *   openQCD_qudaMGProlong()        x = P x_c (x += P x_c after pre-smoothing)
+ *   openQCD_qudaMGSmooth(POST)     post-smoothing of x  (depth 0, nu_post > 0)
+ *   openQCD_qudaD2H()              solution = x
+ *
+ * they give the same result as openQCD_qudaMGMultiSrc[Depth]() (the
+ * initial guess of the coarse solve of depth 0 is R x, x = the uploaded
+ * solution or the pre-smoothed one, see openQCD_qudaMGCoarseSolve()). The
+ * transfers run on the full lattice, the levels involved need
+ * coarse_grid_solution_type QUDA_MAT_SOLUTION. Fine fields are handles of
+ * openQCD_qudaSpinorAlloc(), coarse ones of openQCD_qudaMGCoarseFieldAlloc();
+ * on ranks outside QUDA's communicator all handles are NULL and the
+ * functions only do their collective part. Every stage ends with a device
+ * synchronisation, so its kernels are not attributed to the next stage. At
+ * most num_src fields of the solver at once are supported.
+ *
+ * depth (as openQCD_qudaMGMultiSrcDepth()): 0 is the legacy level, i.e. the
+ * coarse fields live on MG level 1 and the coarse solve is the one of MG
+ * level 0 (with a pass-through level the cycle of the next level, as
+ * openQCD_qudaMGMultiSrc()); d >= 1: the coarse fields live on MG level d,
+ * the coarse solve is the Krylov solver of level d-1 to invert_param->tol.
+ */
+
+#define OPENQCD_MG_PRESMOOTH 0  /** pre-smoothing, see openQCD_qudaMGSmooth() */
+#define OPENQCD_MG_POSTSMOOTH 1 /** post-smoothing, see openQCD_qudaMGSmooth() */
+
+/**
+ * @brief      The precision of the fine fields of the MG-LMA stages
+ *             (precision_null of MG level 0, as openQCD_qudaMGMultiSrc()).
+ *             Does not trigger the MG setup.
+ *
+ * @param[in]  id    The solver identifier
+ *
+ * @return     The precision
+ */
+QudaPrecision openQCD_qudaMGFinePrecision(int id);
+
+/**
+ * @brief      Allocate a coarse field of the MG-LMA level of the given depth
+ *             (zero), NULL outside QUDA's communicator. Free it with
+ *             openQCD_qudaSpinorFree(). The MG instance has to be set up; the
+ *             field is only valid until the MG instance is rebuilt.
+ *
+ * @param[in]  id     The solver identifier
+ * @param[in]  depth  The depth of the level, >= 0
+ *
+ * @return     Device pointer
+ */
+void *openQCD_qudaMGCoarseFieldAlloc(int id, int depth);
+
+/**
+ * @brief      Multiply fine fields by 2 kappa if the solver uses the mass
+ *             normalisation (in place), as openQCD_qudaMGMultiSrc() does with
+ *             its sources.
+ *
+ * @param[in]  id      The solver identifier
+ * @param      fields  The n fine fields
+ * @param[in]  n       Number of fields
+ */
+void openQCD_qudaMGMassRescale(int id, void **fields, int n);
+
+/**
+ * @brief      Restriction coarse = R_{d-1} ... R_0 fine to the level of depth
+ *             (d = max(depth, 1)).
+ *
+ * @param[in]  id      The solver identifier
+ * @param[in]  depth   The depth of the level, >= 0
+ * @param[in]  fine    The n fine fields
+ * @param[out] coarse  The n coarse fields
+ * @param[in]  n       Number of fields
+ */
+void openQCD_qudaMGRestrict(int id, int depth, void **fine, void **coarse, int n);
+
+/**
+ * @brief      The coarse solve of the level of depth, with the solver
+ *             parameters of openQCD_qudaMGMultiSrc[Depth]() (true residual,
+ *             no sloppy convergence; depth >= 1: to invert_param->tol), which
+ *             are restored afterwards.
+ *
+ * @param[in]  id        The solver identifier
+ * @param[in]  depth     The depth of the level, >= 0
+ * @param[in]  in        The n coarse sources
+ * @param[out] out       The n coarse solutions
+ * @param[in]  guess     NULL or n coarse fields with the initial guess. It is
+ *                       used (as openQCD_qudaMGMultiSrc() uses R x) only for
+ *                       depth 0, if the solver has use_init_guess and level 0
+ *                       does not pass through; else it is ignored.
+ * @param[in]  n         Number of fields
+ * @param[out] status    Iteration count per field, -1 if the solve did not
+ *                       reach the tolerance (on all ranks)
+ * @param[out] residual  The true relative residual per field (on all ranks)
+ */
+void openQCD_qudaMGCoarseSolve(int id, int depth, void **in, void **out, void **guess, int n, int *status,
+                               double *residual);
+
+/**
+ * @brief      Prolongation fine = P_0 ... P_{d-1} coarse from the level of
+ *             depth (d = max(depth, 1)), or fine += ... (accumulate).
+ *
+ * @param[in]     id          The solver identifier
+ * @param[in]     depth       The depth of the level, >= 0
+ * @param[in]     coarse      The n coarse fields
+ * @param[in,out] fine        The n fine fields
+ * @param[in]     n           Number of fields
+ * @param[in]     accumulate  0: overwrite fine, else add to fine (after
+ *                            pre-smoothing)
+ */
+void openQCD_qudaMGProlong(int id, int depth, void **coarse, void **fine, int n, int accumulate);
+
+/**
+ * @brief      The coarse operator of the level of depth applied to coarse
+ *             fields, in the normalisation of openQCD_qudaMGTAR() (i.e. R,
+ *             this, P applied in this order give openQCD_qudaMGTAR()).
+ *
+ * @param[in]  id     The solver identifier
+ * @param[in]  depth  The depth of the level, >= 0
+ * @param[in]  in     The n coarse input fields
+ * @param[out] out    The n coarse output fields
+ * @param[in]  n      Number of fields
+ */
+void openQCD_qudaMGCoarseOp(int id, int depth, void **in, void **out, int n);
+
+/**
+ * @brief      Pre- or post-smoothing on MG level 0 (the legacy level of depth
+ *             0 only), as in the MG cycle of openQCD_qudaMGMultiSrc(). The
+ *             sources b have to be mass rescaled (openQCD_qudaMGMassRescale()).
+ *             Without a smoother on level 0 (nu_pre or nu_post = 0) only the
+ *             preparation and reconstruction of the smoother's operator is
+ *             applied (nothing for smoother_solve_type QUDA_DIRECT_SOLVE).
+ *
+ * @param[in]     id     The solver identifier
+ * @param[in]     which  OPENQCD_MG_PRESMOOTH: x = S_pre b and r = the
+ *                       residual to restrict (b without pre-smoother);
+ *                       OPENQCD_MG_POSTSMOOTH: x is smoothed in place, b as
+ *                       passed to the pre-smoothing
+ * @param[in,out] x      The n fine solutions
+ * @param[in]     b      The n fine sources
+ * @param[out]    r      The n fine residuals (OPENQCD_MG_PRESMOOTH, may be
+ *                       NULL), not used for OPENQCD_MG_POSTSMOOTH
+ * @param[in]     n      Number of fields
+ */
+void openQCD_qudaMGSmooth(int id, int which, void **x, void **b, void **r, int n);
 
 /**
  * @brief      Apply the MG projector.

@@ -1334,6 +1334,150 @@ namespace quda
     popOutputPrefix();
   }
 
+  /**
+   * @brief      Checks of the MG-LMA stage functions on a level.
+   */
+  static void check_stage_depth(int level, int Nlevel, int depth, bool has_transfer, QudaSolutionType coarse_sol,
+                                const char *func)
+  {
+    if (depth < 1 || level + depth > Nlevel - 1)
+      errorQuda("%s: invalid depth %d on level %d of a %d-level hierarchy", func, depth, level, Nlevel);
+    if (!has_transfer) errorQuda("%s: coarse levels need to be created", func);
+    if (coarse_sol != QUDA_MAT_SOLUTION)
+      errorQuda("%s requires coarse_grid_solution_type QUDA_MAT_SOLUTION on level %d", func, level);
+  }
+
+  ColorSpinorParam MG::coarseFieldParam(int depth) const
+  {
+    check_stage_depth(param.level, param.Nlevel, depth, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    if (depth > 1) return coarse->coarseFieldParam(depth - 1);
+    if (r_coarse.empty()) errorQuda("Coarse vectors of level %d are not created", param.level);
+    ColorSpinorParam csParam(r_coarse[0]);
+    csParam.create = QUDA_ZERO_FIELD_CREATE;
+    return csParam;
+  }
+
+  void MG::restrictToDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth)
+  {
+    check_stage_depth(param.level, param.Nlevel, depth, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    pushOutputPrefix(prefix);
+
+    transfer->setSiteSubset(QUDA_FULL_SITE_SUBSET, QUDA_INVALID_PARITY);
+    if (depth == 1) {
+      transfer->R(out, in);
+    } else { // the intermediate levels as in solveAtDepth()
+      resize(r_coarse, in.size(), QUDA_NULL_FIELD_CREATE);
+      transfer->R(r_coarse, in);
+      coarse->restrictToDepth(out, r_coarse, depth - 1);
+    }
+
+    popOutputPrefix();
+  }
+
+  void MG::prolongFromDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth,
+                            bool accumulate)
+  {
+    check_stage_depth(param.level, param.Nlevel, depth, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    pushOutputPrefix(prefix);
+
+    if (depth > 1) { // the intermediate levels as in solveAtDepth()
+      resize(x_coarse, in.size(), QUDA_NULL_FIELD_CREATE);
+      coarse->prolongFromDepth(x_coarse, in, depth - 1, false);
+    }
+    cvector_ref<const ColorSpinorField> c = depth > 1 ? cvector_ref<const ColorSpinorField>(x_coarse) : in;
+
+    transfer->setSiteSubset(QUDA_FULL_SITE_SUBSET, QUDA_INVALID_PARITY);
+    if (!accumulate) {
+      transfer->P(out, c);
+    } else { // as operator() adds the coarse grid correction to the pre-smoothed solution
+      ColorSpinorParam csParam(out[0]);
+      auto r = getFieldTmp<ColorSpinorField>(out.size(), csParam);
+      transfer->P(cvector_ref<ColorSpinorField>(r), c);
+      xpy(cvector_ref<ColorSpinorField>(r), out);
+    }
+
+    popOutputPrefix();
+  }
+
+  void MG::coarseSolveAtDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth)
+  {
+    check_stage_depth(param.level, param.Nlevel, depth, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    if (depth > 1) {
+      coarse->coarseSolveAtDepth(out, in, depth - 1);
+      return;
+    }
+    if (coarse_solver == nullptr) errorQuda("Level %d has no coarse solver", param.level);
+
+    pushOutputPrefix(prefix);
+    (*coarse_solver)(out, in);
+    popOutputPrefix();
+  }
+
+  void MG::coarseOpAtDepth(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, int depth)
+  {
+    check_stage_depth(param.level, param.Nlevel, depth, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    if (depth > 1) {
+      coarse->coarseOpAtDepth(out, in, depth - 1);
+      return;
+    }
+
+    pushOutputPrefix(prefix);
+    (*matCoarseResidual)(out, in);
+    popOutputPrefix();
+  }
+
+  void MG::presmooth(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                     cvector_ref<ColorSpinorField> &r)
+  {
+    check_stage_depth(param.level, param.Nlevel, 1, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    if (b.SiteSubset() != QUDA_FULL_SITE_SUBSET) errorQuda("presmooth() requires full fields");
+    pushOutputPrefix(prefix);
+
+    // the first part of operator(), with outer and inner solution type QUDA_MAT_SOLUTION
+    const QudaSolutionType solution_type = QUDA_MAT_SOLUTION;
+    const bool smoother_solver_uniform = param.smoother_solve_type == QUDA_DIRECT_SOLVE;
+    const bool use_solver_residual = presmoother && smoother_solver_uniform;
+    const bool compute_residual = presmoother && !smoother_solver_uniform;
+
+    std::vector<ColorSpinorField> out(b.size()), in(b.size());
+    diracSmoother->prepare(out, in, x, b, solution_type);
+
+    if (presmoother) (*presmoother)(out, in);
+
+    if (!smoother_solver_uniform) diracSmoother->reconstruct(x, b, solution_type);
+
+    if (compute_residual) {
+      (*param.matResidual)(r, x);
+      axpby(1.0, b, -1.0, r);
+    } else { // the residual that operator() restricts
+      const auto &residual = use_solver_residual ? presmoother->get_residual() :
+        smoother_solver_uniform                  ? cvector_ref<const ColorSpinorField>(in) :
+                                                   b;
+      for (auto i = 0u; i < r.size(); i++) r[i] = residual[i];
+    }
+
+    popOutputPrefix();
+  }
+
+  void MG::postsmooth(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b)
+  {
+    check_stage_depth(param.level, param.Nlevel, 1, transfer != nullptr, param.coarse_grid_solution_type, __func__);
+    if (b.SiteSubset() != QUDA_FULL_SITE_SUBSET) errorQuda("postsmooth() requires full fields");
+    pushOutputPrefix(prefix);
+
+    // the last part of operator(), with outer and inner solution type QUDA_MAT_SOLUTION
+    const QudaSolutionType solution_type = QUDA_MAT_SOLUTION;
+
+    std::vector<ColorSpinorField> out(b.size()), in(b.size());
+    diracSmoother->prepare(out, in, x, b, solution_type);
+
+    if (postsmoother) (*postsmoother)(out, in);
+
+    diracSmoother->reconstruct(x, b, solution_type);
+
+    popOutputPrefix();
+  }
+
   // supports separate reading or single file read
   void MG::loadVectors(cvector_ref<ColorSpinorField> &B)
   {
