@@ -71,8 +71,9 @@ namespace
   using quda::DD_TIME_DIM;
 
   /**
-     @brief The smallest even time block size whose even-odd pattern (a period of
-     2*T time slices, see DDTime) divides the global time extent.  This is the
+     @brief The smallest time block size whose even-odd pattern (a period of 2*T
+     time slices, the frozen width of the solver-side decomposition being zero,
+     see time_schwarz_dd_param) divides the global time extent.  This is the
      condition the solvers impose on the time decomposition (see DDParam::check)
      and using the smallest block gives the largest number of decomposition
      regions.  A return value of zero means that the lattice admits no time
@@ -82,7 +83,9 @@ namespace
   {
     const int global_t = quda::comm_dim(DD_TIME_DIM) * tdim;
 
-    for (int t = 2; t <= global_t / 2; t += 2) {
+    // T0 >= 2: a block of a single slice would make the even and the odd regions
+    // one slice wide, which the solves below do not exercise
+    for (int t = 2; t <= global_t / 2; t++) {
       if (global_t % (2 * t) == 0) return t;
     }
     return 0;
@@ -187,8 +190,8 @@ protected:
     }
     block_dim[DD_TIME_DIM] = time_block;
 
-    printfQuda("Time-based DD solves: time block size %d (T0 = T1 = %d) on a global time extent of %d\n", time_block,
-               time_block / 2, quda::comm_dim(DD_TIME_DIM) * tdim);
+    printfQuda("Time-based DD solves: time block size %d (T0 = %d, T1 = 0, period %d) on a global time extent of %d\n",
+               time_block, time_block, 2 * time_block, quda::comm_dim(DD_TIME_DIM) * tdim);
   }
 
   /// @brief The device field parameters matching the fields of the solve
@@ -311,7 +314,9 @@ protected:
 
      @param[in] inner Inner (Schwarz) solver, QUDA_INVALID_INVERTER for none
      @param[in] schwarz Schwarz type
-     @param[in] regions Regions to invert: 0 = even and odd, 1 = even, 2 = odd
+     @param[in] regions The time regions to invert, i.e. the case of the
+                        decomposition (see DDTimeCase): 0 = even and odd,
+                        1 = even, 2 = odd, 3 = omega0, 4 = omega1
   */
   void set_solve_params(QudaInverterType inner, QudaSchwarzType schwarz, int regions)
   {
@@ -365,7 +370,9 @@ protected:
      @param[in] b Source of the solve
      @param[in] x_ref Reference solution the source was built from
      @param[in] dd The decomposition the solve used
-     @param[in] regions Regions that were inverted: 0 = even and odd, 1 = even, 2 = odd
+     @param[in] regions The time regions that were inverted, i.e. the case of the
+                        decomposition (see DDTimeCase): 0 = even and odd,
+                        1 = even, 2 = odd, 3 = omega0, 4 = omega1
      @param[in] iters Number of iterations the solve took
   */
   void check_solution(quda::ColorSpinorField &x, quda::ColorSpinorField &b, quda::ColorSpinorField &x_ref,
@@ -377,19 +384,20 @@ protected:
     EXPECT_GT(x2, 0.0) << "the solution must not vanish";
     EXPECT_LE(outside_domain(x, dd), 1e-20) << "the solution is not confined to the inverted regions";
 
-    // which of the time regions carry a solution
+    // which of the time regions carry a solution (the omega cases include their
+    // active region; the frozen width is zero here, so they have no frozen slices)
     const double even2 = region_norm2(x, 1);
     const double odd2 = region_norm2(x, 2);
     const double min_content = 1e-6 * x2;
-    if (regions == 0) {
+    if (regions == 0 || regions == 1 || regions == 3) {
       EXPECT_GT(even2, min_content) << "the even time regions must carry a solution";
-      EXPECT_GT(odd2, min_content) << "the odd time regions must carry a solution";
-    } else if (regions == 1) {
-      EXPECT_GT(even2, min_content) << "the even time regions must carry a solution";
-      EXPECT_LE(odd2, 1e-20 * x2) << "the odd time regions must be empty (only the even ones are inverted)";
     } else {
+      EXPECT_LE(even2, 1e-20 * x2) << "the even time regions must be empty (they are not inverted)";
+    }
+    if (regions == 0 || regions == 2 || regions == 4) {
       EXPECT_GT(odd2, min_content) << "the odd time regions must carry a solution";
-      EXPECT_LE(even2, 1e-20 * x2) << "the even time regions must be empty (only the odd ones are inverted)";
+    } else {
+      EXPECT_LE(odd2, 1e-20 * x2) << "the odd time regions must be empty (they are not inverted)";
     }
 
     // the solution of the projected system is the reference solution
@@ -415,7 +423,9 @@ protected:
 
      @param[in] inner Inner (Schwarz) solver
      @param[in] schwarz Schwarz type
-     @param[in] regions Regions to invert: 0 = even and odd, 1 = even, 2 = odd
+     @param[in] regions The time regions to invert, i.e. the case of the
+                        decomposition (see DDTimeCase): 0 = even and odd,
+                        1 = even, 2 = odd, 3 = omega0, 4 = omega1
   */
   void run_case(QudaInverterType inner, QudaSchwarzType schwarz, int regions)
   {
@@ -524,6 +534,15 @@ TEST_F(TimeDDInverterTest, MultiplicativeSchwarzMR) { run_case(QUDA_MR_INVERTER,
 /// selection, see inv_gcr_quda.cpp)
 TEST_F(TimeDDInverterTest, AdditiveSchwarzEvenRegions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 1); }
 TEST_F(TimeDDInverterTest, AdditiveSchwarzOddRegions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 2); }
+
+/// the omega cases (arXiv:1609.02419): the selected region together with the
+/// frozen regions on either side of it.  The frozen width of the solver-side
+/// decomposition is still zero (the solvers do not request one yet, see
+/// time_schwarz_dd_param), so the omega cases coincide with even and odd here and
+/// the checks are the ones of the two tests above; the omega pattern itself is
+/// covered by the DD-level tests of dd_test.
+TEST_F(TimeDDInverterTest, AdditiveSchwarzOmega0Regions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 3); }
+TEST_F(TimeDDInverterTest, AdditiveSchwarzOmega1Regions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 4); }
 
 /// the control: a time block size without a Schwarz type does not switch on the
 /// decomposition, so the solve is not confined to the time regions

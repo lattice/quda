@@ -1,12 +1,15 @@
 #pragma once
 
+#include <quda.h>
+
 #include "declare_enum.h"
 
 /**
    @file domain_decomposition.h
-   @brief The domain decomposition (DD) of the lattice: DDParam, the DD flags and
-   the helpers used by the DD-aware operators and by the block-Schwarz solvers of
-   the GCR, CA-GCR and MR preconditioners.
+   @brief The domain decomposition (DD) of the lattice: DDParam, the DD flags, the
+   helpers used by the DD-aware operators and by the block-Schwarz solvers of the
+   GCR, CA-GCR and MR preconditioners, and the conversion of the decomposition as
+   the public interface describes it (QudaDDParam, see QudaInvertParam::dd).
 
    See @ref domain_decomposition for the user-facing documentation.
 */
@@ -28,13 +31,45 @@ namespace quda
                black_active,     // if black blocks are active
                no_block_hopping, // if hopping between red and black is allowed
 
-               time_type,        // Flags used by time-based DD
-               time_slices,      // number of time slices per block
+               time_type,          // Flags used by time-based DD
+               time_slices,        // if the basic time variant (all slices active) is requested
                no_spatial_hopping, // if spatial hopping is disabled
-               even_slices,      // if even time slices are active
-               odd_slices,       // if odd time slices are active
-               frozen_slices,    // if frozen time slices are active
-               even_odd_split,   // if even-odd splitting is enabled
+  );
+
+  /**
+     @brief Which regions of the time-based DD pattern
+
+       [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
+
+     belong to the decomposed domain, i.e. the "cases" of the time-based DD (see
+     DDParam::time_case).  The first four are the cases the block-Schwarz solvers
+     invert (see time_schwarz_dd_param); even_odd and all are the two selections
+     that are not one of those four cases.
+
+     The values are the numbers the solvers and the command line use to select the
+     time regions (see QudaInvertParam::schwarz_blocks and --dd-regions), i.e.
+     0 = even_odd, 1 = even, 2 = odd, 3 = omega0 and 4 = omega1; only all (the
+     basic variant, which has no frozen region) has no solver-side equivalent.
+
+     The cases are named after the regions of the pattern: even and odd are its
+     active regions and omega0/omega1 are its omega splitting (arXiv:1609.02419),
+     i.e. one active region together with the frozen regions on either side of it.
+     Since the two omega domains overlap (they share the frozen regions), omega0
+     and omega1 are a decomposition for additive (overlapping) cycles only: a
+     multiplicative cycle needs disjoint regions, i.e. even_odd (or even and odd
+     one after the other, see time_schwarz_dd_param).
+
+     Note that omega0 coincides with even (and omega1 with odd) when the frozen
+     width is zero: the omega cases need a positive DDParam::time_frozen_width to
+     differ from them.
+  */
+  DECLARE_ENUM(DDTimeCase, // the region selection of the time-based DD
+               even_odd,   // 0: the even and the odd regions (the frozen ones are inactive)
+               even,       // 1: only the even regions: active [ even T0 ]
+               odd,        // 2: only the odd regions: active [ odd T0 ]
+               omega0,     // 3: omega_0 = [ frozen T1 ][ even T0 ][ frozen T1 ]
+               omega1,     // 4: omega_1 = [ frozen T1 ][ odd T0 ][ frozen T1 ]
+               all,        // 5: all time slices (the basic variant, which has T1 = 0)
   );
 
   // Params for domain decompation
@@ -44,6 +79,27 @@ namespace quda
     array<bool, static_cast<int>(DD::size)> flags = {}; // the default value of all flags is 0
     array<int, QUDA_MAX_DIM> block_dim = {};            // the size of the block per direction
 
+    // Additional parameters of the time-based DD (ignored by the other types).
+    // The pattern is
+    //
+    //   [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
+    //
+    // with period 2*(T0 + T1), where the active (even and odd) regions are
+    // T0 = block_dim[DD_TIME_DIM] slices wide and the frozen regions are
+    // T1 = time_frozen_width slices wide (T1 = 0 for the basic variant, which has
+    // no frozen region).  The pattern starts at the global time time_offset.
+    int time_frozen_width = 0; // T1: width of the frozen regions (even-odd variant only)
+    int time_offset = 0;       // t_position: global time the pattern starts at
+
+    // Which regions of the pattern are part of the decomposed domain: this is the
+    // region selector of the time-based DD and the only place the region selection
+    // is stored (use set_time_case to select a case, which also selects the
+    // variant: DDTimeCase::all is the basic one, every other case the even-odd
+    // one).  The solvers select the case through QudaInvertParam::schwarz_blocks
+    // (see time_schwarz_dd_param) and DDTime turns it into the active/frozen
+    // region flags of the pattern.
+    DDTimeCase time_case = DDTimeCase::all;
+
     // Default constructor
     DDParam() = default;
 
@@ -52,6 +108,17 @@ namespace quda
 
     // returns value of given flag
     constexpr bool is(const DD &flag) const { return flags[(int)flag]; }
+
+    // selects which regions of the time-based DD pattern are part of the
+    // decomposed domain and the variant that goes with the selection
+    constexpr void set_time_case(DDTimeCase c)
+    {
+      time_case = c;
+      // the region selection selects the variant: the basic variant has no frozen
+      // region (all of its time slices are active), the even-odd one is the
+      // pattern described by DDParam
+      type = c == DDTimeCase::all ? QUDA_DD_TIME_BASIC : QUDA_DD_TIME_EVEN_ODD;
+    }
 
     // sets given flag to true
     constexpr void set(const DD &flag)
@@ -64,15 +131,16 @@ namespace quda
         type = QUDA_DD_NO;
       } else if (f >= static_cast<int>(DD::time_type)) {
         // Time flags have larger enum values than the red-black ones, so this
-        // test must come first.  Requesting the even-odd (or frozen) split
-        // selects QUDA_DD_TIME_EVEN_ODD, otherwise the basic time variant is
-        // selected (never downgrading an already selected type).
-        const bool even_odd = f == static_cast<int>(DD::even_odd_split) || f == static_cast<int>(DD::even_slices)
-          || f == static_cast<int>(DD::odd_slices) || f == static_cast<int>(DD::frozen_slices);
-        if (even_odd)
-          type = QUDA_DD_TIME_EVEN_ODD;
-        else if (type < QUDA_DD_TIME_BASIC)
-          type = QUDA_DD_TIME_BASIC;
+        // test must come first.  DD::time_slices requests the basic variant, i.e.
+        // all time slices active (the region selection of the time-based DD is
+        // DDParam::time_case, which the other time flags leave untouched)
+        if (f == static_cast<int>(DD::time_slices)) {
+          set_time_case(DDTimeCase::all);
+        } else if (type < QUDA_DD_TIME_BASIC) {
+          // a time flag was set without a region selection: keep the case the
+          // decomposition was given (the default is all slices active)
+          set_time_case(time_case);
+        }
       } else if (f >= static_cast<int>(DD::red_black_type)) {
         type = QUDA_DD_RED_BLACK;
       }
@@ -103,6 +171,9 @@ namespace quda
       for (int i = 0; i < (int)DD::size; i++)
         printfQuda("flags[DD::%s] = %s\n", to_string((DD)i).c_str(), flags[i] ? "true" : "false");
       for (int i = 0; i < QUDA_MAX_DIM; i++) printfQuda("block_dim[%d] = %d\n", i, static_cast<int>(block_dim[i]));
+      if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
+        printfQuda("time_case = %d (%s), T0 = %d, T1 = %d, time_offset = %d\n", static_cast<int>(time_case),
+                   to_string(time_case).c_str(), block_dim[DD_TIME_DIM], time_frozen_width, time_offset);
     }
 
     // Checks if this matches to given DDParam
@@ -137,30 +208,46 @@ namespace quda
         // For time-based DD the operator is restricted in the time direction
         // (direction DD_TIME_DIM): the active/frozen pattern
         //
-        //   [ T0 even active ][ T1 frozen ][ T0 odd active ][ T1 frozen ]
+        //   [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
         //
-        // repeats every pattern_size = 2*T0 + 2*T1 time slices.  Since there is
-        // only a single user parameter, T0 and T1 are derived from it (see
-        // DDTime): T0 = T1 = block_dim[DD_TIME_DIM]/2 for the even-odd split and
-        // T1 = 0 for the basic variant, i.e. the pattern period is
-        // 2*block_dim[DD_TIME_DIM] and block_dim[DD_TIME_DIM], respectively.
-        const int T = block_dim[DD_TIME_DIM];
-        if (T <= 0) {
-          if (verbose) printfQuda("block_dim[%d] (time) = %d must be positive for time-based DD\n", DD_TIME_DIM, T);
+        // repeats every pattern_size = 2*(T0 + T1) time slices, where the width of
+        // the active (even and odd) regions is the time block size
+        // T0 = block_dim[DD_TIME_DIM] and the width of the frozen regions is the
+        // independent parameter T1 = time_frozen_width.  The basic variant has no
+        // frozen region (T1 = 0) and therefore has to keep time_frozen_width at
+        // zero.  The pattern starts at the global time time_offset.  The pattern
+        // must divide the global time extent: the region labels are period labels,
+        // so a consistent labelling across the periodic boundary requires the
+        // period to divide the extent.
+        // the region selection and the variant must agree: the basic variant is
+        // the one with all time slices active, every other case is the even-odd
+        // pattern (see set_time_case)
+        if ((type == QUDA_DD_TIME_BASIC) != (time_case == DDTimeCase::all)) {
+          if (verbose) printfQuda("type %d does not match the time case %s\n", type, to_string(time_case).c_str());
           return false;
         }
-        // the pattern splits the block into regions of width T0 = T1 = T/2
-        if (T % 2 != 0) {
+        const int T0 = block_dim[DD_TIME_DIM];
+        if (T0 <= 0) {
+          if (verbose) printfQuda("block_dim[%d] (time) = %d must be positive for time-based DD\n", DD_TIME_DIM, T0);
+          return false;
+        }
+        if (time_frozen_width < 0) {
+          if (verbose) printfQuda("time_frozen_width = %d must be non-negative\n", time_frozen_width);
+          return false;
+        }
+        if (type == QUDA_DD_TIME_BASIC && time_frozen_width != 0) {
           if (verbose)
-            printfQuda("block_dim[%d] (time) = %d must be even (T0 = T1 = T/2 must be integral)\n", DD_TIME_DIM, T);
+            printfQuda("time_frozen_width = %d must be zero for the basic variant (it has no frozen region)\n",
+                       time_frozen_width);
           return false;
         }
+        const int T1 = type == QUDA_DD_TIME_EVEN_ODD ? time_frozen_width : 0;
         const int global_t = comm_dim(DD_TIME_DIM) * field.full_dim(DD_TIME_DIM);
-        const int pattern_size = (type == QUDA_DD_TIME_EVEN_ODD ? 2 : 1) * T;
+        const int pattern_size = 2 * (T0 + T1);
         if (global_t % pattern_size != 0) {
           if (verbose)
-            printfQuda("block_dim[%d] (time) = %d does not divide global time %d (pattern size %d)\n", DD_TIME_DIM, T,
-                       global_t, pattern_size);
+            printfQuda("time block size %d with frozen width %d (pattern size %d) does not divide global time %d\n", T0,
+                       T1, pattern_size, global_t);
           return false;
         }
         // Spatial dimensions must be fully connected: they are not decomposed
@@ -203,20 +290,28 @@ namespace quda
           return false;
         }
       } else if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) {
-        // the time decomposition is defined by the time block size, which
-        // regions of the pattern are active, and whether spatial hopping is
-        // enabled
+        // the time decomposition is defined by the active width (the time block
+        // size), the frozen width and the pattern offset, which regions of the
+        // pattern are active (the case), and whether spatial hopping is enabled
         if (block_dim[DD_TIME_DIM] != dd.block_dim[DD_TIME_DIM]) {
           if (verbose) printfQuda("block_dim[%d] = %d != %d \n", DD_TIME_DIM, block_dim[DD_TIME_DIM], dd.block_dim[DD_TIME_DIM]);
+          return false;
+        }
+        if (time_frozen_width != dd.time_frozen_width) {
+          if (verbose) printfQuda("time_frozen_width = %d != %d \n", time_frozen_width, dd.time_frozen_width);
+          return false;
+        }
+        if (time_offset != dd.time_offset) {
+          if (verbose) printfQuda("time_offset = %d != %d \n", time_offset, dd.time_offset);
           return false;
         }
         if (is(DD::no_spatial_hopping) != dd.is(DD::no_spatial_hopping)) {
           if (verbose) printfQuda("no_spatial_hopping do not match.\n");
           return false;
         }
-        if (is(DD::even_slices) != dd.is(DD::even_slices) || is(DD::odd_slices) != dd.is(DD::odd_slices)
-            || is(DD::frozen_slices) != dd.is(DD::frozen_slices)) {
-          if (verbose) printfQuda("active/frozen time regions do not match.\n");
+        if (time_case != dd.time_case) {
+          if (verbose)
+            printfQuda("time case %s != %s\n", to_string(time_case).c_str(), to_string(dd.time_case).c_str());
           return false;
         }
       }
@@ -242,10 +337,150 @@ namespace quda
         for (int i = 0; i < QUDA_MAX_DIM; i++)
           if (block_dim[i] != dd.block_dim[i]) return false;
 
+      // checking the additional time-based DD parameters matches when needed
+      if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
+        if (time_frozen_width != dd.time_frozen_width || time_offset != dd.time_offset || time_case != dd.time_case)
+          return false;
+
       return true;
     }
 
     inline bool operator!=(const DDParam &dd) const { return !(*this == dd); }
   };
+
+  // ---------------------------------------------------------------------------
+  // The decomposition as the public interface describes it (QudaDDParam in
+  // quda.h, see @ref domain_decomposition)
+  // ---------------------------------------------------------------------------
+
+  /// QudaDDTimeCase mirrors DDTimeCase: its values are the region numbers the
+  /// solvers, the command line and the interface use (see DDTimeCase), so the two
+  /// have to agree.  These assertions keep them in sync.
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_EVEN_ODD) == static_cast<int>(DDTimeCase::even_odd));
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_EVEN) == static_cast<int>(DDTimeCase::even));
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_ODD) == static_cast<int>(DDTimeCase::odd));
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_OMEGA0) == static_cast<int>(DDTimeCase::omega0));
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_OMEGA1) == static_cast<int>(DDTimeCase::omega1));
+  static_assert(static_cast<int>(QUDA_DD_TIME_CASE_ALL) == static_cast<int>(DDTimeCase::all));
+
+  /// @brief DDTimeCase of the public QudaDDTimeCase @a c (the values agree, see
+  /// the assertions above)
+  constexpr DDTimeCase dd_time_case(QudaDDTimeCase c) { return static_cast<DDTimeCase>(c); }
+
+  /// @brief QudaDDTimeCase of the DDTimeCase @a c
+  constexpr QudaDDTimeCase quda_dd_time_case(DDTimeCase c) { return static_cast<QudaDDTimeCase>(c); }
+
+  /**
+     @brief Validate the decomposition a user requested through the interface
+     (QudaDDParam, i.e. QudaInvertParam::dd), erroring out if QUDA cannot build it.
+
+     This checks what can be checked without a lattice: that the type is known and
+     that the type and the case agree (the basic variant has every time slice
+     active, see set_time_case) for the time-based types, whose members the other
+     types ignore, that the block sizes are non-negative and describe a
+     decomposition (a time-based one acts on the time direction only, a red-black
+     one needs at least one positive block size and an active block colour), and
+     that the frozen width of the time-based decomposition is consistent with its
+     variant.  Whether a decomposition fits the lattice (i.e. whether the block
+     sizes and the pattern divide the extents, including the MPI partition) is
+     checked by DDParam::check, which needs a field.
+
+     A QudaDDParam with `type == QUDA_DD_NO` is always valid: it is the request for
+     no decomposition, in which case the remaining members are ignored.
+
+     @param[in] dd Decomposition as the interface describes it
+  */
+  inline void check_dd_param(const QudaDDParam &dd)
+  {
+    if (dd.type == QUDA_DD_NO) return; // no decomposition: the other members are ignored
+
+    if (dd.type != QUDA_DD_RED_BLACK && dd.type != QUDA_DD_TIME_BASIC && dd.type != QUDA_DD_TIME_EVEN_ODD)
+      errorQuda("Invalid domain decomposition type %d (see QudaDDType)", static_cast<int>(dd.type));
+
+    if (dd.type == QUDA_DD_RED_BLACK) {
+      if (dd.red_active != QUDA_BOOLEAN_TRUE && dd.black_active != QUDA_BOOLEAN_TRUE)
+        errorQuda("A red-black domain decomposition needs an active block colour (red_active or black_active)");
+      bool decomposed = false;
+      for (int i = 0; i < QUDA_MAX_DIM; i++) {
+        if (dd.block_dim[i] < 0) errorQuda("Invalid block_dim[%d] = %d (must be non-negative)", i, dd.block_dim[i]);
+        decomposed = decomposed || dd.block_dim[i] > 0;
+      }
+      if (!decomposed) errorQuda("A red-black domain decomposition needs a positive block size");
+      return;
+    }
+
+    // the time-based decomposition is the one of DDTime: its pattern has to be
+    // well defined (a positive active width T0), it acts on the time direction
+    // only (the spatial directions are fully connected) and its variant has to
+    // agree with the region selection (the basic variant has every time slice
+    // active, while the even-odd one selects a region set)
+    if ((dd.type == QUDA_DD_TIME_BASIC) != (dd.time_case == QUDA_DD_TIME_CASE_ALL))
+      errorQuda("The time case %d does not match the variant of the time-based domain decomposition (the basic variant is "
+                "QUDA_DD_TIME_CASE_ALL, while the even-odd one needs one of the four region cases)",
+                static_cast<int>(dd.time_case));
+    switch (dd.time_case) {
+    case QUDA_DD_TIME_CASE_EVEN_ODD:
+    case QUDA_DD_TIME_CASE_EVEN:
+    case QUDA_DD_TIME_CASE_ODD:
+    case QUDA_DD_TIME_CASE_OMEGA0:
+    case QUDA_DD_TIME_CASE_OMEGA1:
+    case QUDA_DD_TIME_CASE_ALL: break;
+    default: errorQuda("Invalid time region selection %d (see QudaDDTimeCase)", static_cast<int>(dd.time_case));
+    }
+    if (dd.block_dim[DD_TIME_DIM] <= 0)
+      errorQuda("The time-based domain decomposition needs a positive time block size (block_dim[%d] = %d)",
+                DD_TIME_DIM, dd.block_dim[DD_TIME_DIM]);
+    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+      if (i == DD_TIME_DIM) continue;
+      if (dd.block_dim[i] != 0)
+        errorQuda("The time-based domain decomposition cannot be combined with spatial blocks (block_dim[%d] = %d)", i,
+                  dd.block_dim[i]);
+    }
+    if (dd.time_frozen_width < 0)
+      errorQuda("Invalid time_frozen_width %d (must be non-negative)", dd.time_frozen_width);
+    if (dd.type == QUDA_DD_TIME_BASIC && dd.time_frozen_width != 0)
+      errorQuda("The basic domain decomposition has no frozen region, so time_frozen_width must be zero (got %d)",
+                dd.time_frozen_width);
+  }
+
+  /**
+     @brief The DDParam of the decomposition a user requested through the
+     interface (QudaDDParam, i.e. QudaInvertParam::dd).
+
+     The flags of the DDParam are derived from the public members, so that a
+     decomposition given through the interface and one set up from the flags are
+     the same thing (DDParam::match and DDParam::operator== compare them member by
+     member).  check_dd_param() validates the request first.
+
+     @param[in] dd Decomposition as the interface describes it
+     @return The DDParam of the request (the default DDParam if none was requested)
+  */
+  inline DDParam dd_param(const QudaDDParam &dd)
+  {
+    check_dd_param(dd);
+    if (dd.type == QUDA_DD_NO) return DDParam(); // no decomposition was requested
+
+    DDParam out;
+    for (int i = 0; i < QUDA_MAX_DIM; i++) out.block_dim[i] = dd.block_dim[i];
+
+    if (dd.type == QUDA_DD_RED_BLACK) {
+      out.set(DD::reset, DD::red_black_type);
+      // which block colours are active is the region selection of the red-black DD
+      if (dd.red_active == QUDA_BOOLEAN_TRUE) out.set(DD::red_active);
+      if (dd.black_active == QUDA_BOOLEAN_TRUE) out.set(DD::black_active);
+      if (dd.no_block_hopping == QUDA_BOOLEAN_TRUE) out.set(DD::no_block_hopping);
+    } else if (dd.type == QUDA_DD_TIME_BASIC || dd.type == QUDA_DD_TIME_EVEN_ODD) {
+      // the region selection also selects the variant, so setting the case is all
+      // that is needed for the type (see set_time_case); the pattern parameters of
+      // the basic variant are zero (see check_dd_param)
+      out.set(DD::reset);
+      out.set_time_case(dd_time_case(dd.time_case));
+      if (dd.no_spatial_hopping == QUDA_BOOLEAN_TRUE) out.set(DD::no_spatial_hopping);
+      out.time_frozen_width = dd.time_frozen_width;
+      out.time_offset = dd.time_offset;
+    }
+
+    return out;
+  }
 
 } // namespace quda

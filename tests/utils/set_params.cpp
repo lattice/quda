@@ -230,9 +230,22 @@ void setInvertParam(QudaInvertParam &inv_param)
 
   // Block-Schwarz domain decomposition (see DDParam in domain_decomposition.h):
   // a positive block size requests the decomposition and schwarz_blocks selects
-  // which domains are inverted (0 = all active domains, 1 = even/red, 2 = odd/black).
+  // which domains are inverted (0 = all active domains, 1 = even/red, 2 =
+  // odd/black, and - for the time-based DD only - 3 = omega0, 4 = omega1, i.e.
+  // the even/odd regions together with the adjacent frozen regions, which
+  // overlap on the frozen regions and hence are additive-Schwarz cases).
   // Both default to "disabled" (0), in which case a Schwarz-type solve uses the
-  // legacy red-black preconditioning only.
+  // legacy red-black preconditioning only.  A block decomposition is only used
+  // together with a Schwarz preconditioner (see SolverParam::do_block_schwarz),
+  // so without one the block sizes would be silently ignored and the solve would
+  // not be decomposed at all: reject that combination instead.
+  if (precon_schwarz_type == QUDA_INVALID_SCHWARZ) {
+    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+      if (dd_schwarz_block[i] > 0)
+        errorQuda("--dd-schwarz-block requires a Schwarz preconditioner, i.e. --precon-schwarz-type "
+                  "additive|multiplicative (without one the blocks are ignored)");
+    }
+  }
   for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
   inv_param.schwarz_blocks = dd_regions;
 

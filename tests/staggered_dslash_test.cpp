@@ -74,7 +74,12 @@ int main(int argc, char **argv)
   // command line options
   auto app = make_app();
   app->add_option("--test", dtest_type, "Test method")->transform(CLI::CheckedTransformer(dtest_type_map));
-  add_dd_option_group(app);
+  // The staggered driver exposes the red-black decomposition only.  The time-based
+  // decomposition is carried by the staggered kernels too (they use the same DD
+  // hooks, see the DD-aware operators section of the domain-decomposition
+  // documentation), but it is not covered by any test, so the driver does not
+  // offer the corresponding options.
+  add_dd_operator_option_group(app, /*time_based=*/false);
   add_comms_option_group(app);
 
   try {

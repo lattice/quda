@@ -7,6 +7,7 @@
 #include <timer.h>
 #include <dirac_quda.h>
 #include <color_spinor_field.h>
+#include <domain_decomposition.h>
 #include <qio_field.h>
 #include <eigensolve_quda.h>
 #include <madwf_param.h>
@@ -226,10 +227,25 @@ namespace quda {
     int schwarz_block[QUDA_MAX_DIM] = {0};
 
     /** Which blocks to invert in Schwarz preconditioning:
-        - 0 (default): both red and black blocks (additive Schwarz)
-        - 1: only red blocks
-        - 2: only black blocks */
+        - red-black DD (see schwarz_block): 0 (default) = both red and black
+          blocks (additive Schwarz), 1 = only red blocks, 2 = only black blocks
+        - time-based DD (see do_time_schwarz): the region selection of the
+          decomposition, i.e. 0 = even and odd, 1 = even, 2 = odd, 3 = omega0,
+          4 = omega1 (see DDTimeCase and time_schwarz_dd_param).  The two omega
+          cases overlap (they share the frozen regions), so they can only be used
+          by additive Schwarz. */
     int schwarz_blocks = 0;
+
+    /** The decomposition the user requested through the interface
+        (QudaInvertParam::dd, see @ref domain_decomposition).  Unless it is not in
+        use (`type == QUDA_DD_NO`, the default) it defines the decomposition of
+        the block-Schwarz solvers and schwarz_block / schwarz_blocks are derived
+        from it (see the constructor), so that the two descriptions of one
+        decomposition agree.  Unlike the legacy description it also carries the
+        frozen width, the pattern offset and the hopping flags of the
+        decomposition, which the solvers pass on to their fields (see
+        time_schwarz_dd). */
+    DDParam dd;
 
     /** The type of accelerator type to use for preconditioner */
     QudaAcceleratorType accelerator_type_precondition = QUDA_INVALID_ACCELERATOR;
@@ -360,14 +376,56 @@ namespace quda {
       if (madwf_param.madwf_param_load) madwf_param.madwf_param_infile = std::string(param.madwf_param_infile);
       if (madwf_param.madwf_param_save) madwf_param.madwf_param_outfile = std::string(param.madwf_param_outfile);
 
-      // Copy schwarz_block
+      // The decomposition the interface requests (QudaInvertParam::dd, see
+      // @ref domain_decomposition).  Unless there is none it defines the
+      // decomposition of the solvers, and the legacy description that follows is
+      // derived from it, so that both describe the same decomposition for the
+      // rest of the code.  The two descriptions must not be mixed.
+      dd = quda::dd_param(param.dd);
+      if (dd.type != QUDA_DD_NO && param.schwarz_blocks != 0)
+        errorQuda("QudaInvertParam::dd and the legacy schwarz_blocks = %d describe different domain decompositions "
+                  "(use one of the two)",
+                  param.schwarz_blocks);
+
+      // Copy schwarz_block, or derive it from the decomposition of the interface
       for (int i = 0; i < QUDA_MAX_DIM; i++) {
-        schwarz_block[i] = param.schwarz_block[i];
+        if (dd.type != QUDA_DD_NO && param.schwarz_block[i] != 0)
+          errorQuda("QudaInvertParam::dd and the legacy schwarz_block[%d] = %d describe different domain "
+                    "decompositions (use one of the two)",
+                    i, param.schwarz_block[i]);
+        schwarz_block[i] = dd.type != QUDA_DD_NO ? dd.block_dim[i] : param.schwarz_block[i];
         if (schwarz_block[i] < 0) errorQuda("Invalid schwarz_block[%d] = %d (must be non-negative)", i, schwarz_block[i]);
       }
-      schwarz_blocks = param.schwarz_blocks;
-      if (schwarz_blocks < 0 || schwarz_blocks > 2)
+
+      // The region selector of the legacy description: for a decomposition of the
+      // interface it is the one of the decomposition (the solvers use the
+      // decomposition itself, but the legacy paths below and the solvers that
+      // only know the legacy description act on the region selection it implies)
+      if (dd.type == QUDA_DD_NO) {
+        schwarz_blocks = param.schwarz_blocks;
+      } else if (dd.type == QUDA_DD_RED_BLACK) {
+        schwarz_blocks = dd.is(DD::red_active) && dd.is(DD::black_active) ? 0 : (dd.is(DD::red_active) ? 1 : 2);
+      } else {
+        // the region selection of the time-based DD is its case (see DDTimeCase);
+        // the basic variant has every time slice active, i.e. no region to select
+        schwarz_blocks = dd.type == QUDA_DD_TIME_BASIC ? 0 : static_cast<int>(dd.time_case);
+      }
+      // the region selector of the time-based DD has the four cases of DDTimeCase
+      // plus the even-odd selection (see time_schwarz_dd_param), while the
+      // red-black DD only knows the red and the black blocks
+      if (do_time_schwarz()) {
+        if (schwarz_blocks < 0 || schwarz_blocks > static_cast<int>(DDTimeCase::omega1))
+          errorQuda("Invalid schwarz_blocks %d (for the time-based DD it must be 0 (even+odd), 1 (even), 2 (odd), "
+                    "3 (omega0) or 4 (omega1))",
+                    schwarz_blocks);
+        // the omega cases overlap on the frozen regions, so they cannot be used by
+        // a multiplicative cycle, which needs the two regions to be independent
+        if (schwarz_blocks > 2 && schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ)
+          errorQuda("Multiplicative Schwarz cannot invert the overlapping omega regions (schwarz_blocks = %d)",
+                    schwarz_blocks);
+      } else if (schwarz_blocks < 0 || schwarz_blocks > 2) {
         errorQuda("Invalid schwarz_blocks %d (must be 0 (red+black), 1 (red) or 2 (black))", schwarz_blocks);
+      }
     }
 
     SolverParam(const SolverParam &param) = default;
@@ -391,29 +449,76 @@ namespace quda {
       return false;
     }
 
-    /** @brief Whether the time-based decomposition has been requested, i.e. the
-        time direction is decomposed into blocks (in which case all the spatial
-        block sizes must be zero). */
-    inline bool do_time_schwarz() const { return do_block_schwarz() && schwarz_block[DD_TIME_DIM] > 0; }
+    /** @brief Whether the time-based decomposition is used: either the
+        decomposition of the interface is time-based (DDParam dd) or, for the
+        legacy description, the time direction is decomposed into blocks (in which
+        case all the spatial block sizes must be zero). */
+    inline bool do_time_schwarz() const
+    {
+      if (dd.type != QUDA_DD_NO) return dd.type == QUDA_DD_TIME_BASIC || dd.type == QUDA_DD_TIME_EVEN_ODD;
+      return do_block_schwarz() && schwarz_block[DD_TIME_DIM] > 0;
+    }
+
+    /**
+       @brief The time-based decomposition the block-Schwarz cycles of this solver
+       act on; the decomposition is the one of the interface (DDParam dd) if it is
+       set, otherwise the legacy one built from the time block size (see
+       time_schwarz_dd, which is defined after time_schwarz_dd_param).
+
+       @param[in] regions Which regions of the pattern the cycle inverts (see
+                          DDTimeCase)
+     */
+    DDParam time_schwarz_dd(DDTimeCase regions) const;
   };
 
   /**
      @brief Return the time-based DDParam used by the block-Schwarz solvers.
 
      The time direction is split into the active/frozen pattern described by
-     DDTime, i.e. the fields only carry data in the active time regions while the
-     frozen slices separating them hold zero (they are zeroed by the operator /
-     projectDD).  The frozen slices are always inactive here: this is what makes
-     the operator block diagonal in time, as desired for the Schwarz cycles.
+     DDTime: the active even and odd regions are block_dim[DD_TIME_DIM] slices
+     wide, the frozen regions separating them are time_frozen_width slices wide,
+     and the pattern starts at the global time time_offset, i.e. the pattern is
+     [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ] with period 2*(T0 + T1),
+     where T0 = block_dim[DD_TIME_DIM] and T1 = time_frozen_width.  The fields
+     only carry data in the active time regions while the frozen slices hold zero
+     (they are zeroed by the operator / projectDD).
+
+     @a regions selects the case of the decomposition (see DDTimeCase), i.e.
+     which of the regions of the pattern are active:
+
+       - even_odd (0): the even and the odd regions, separated by the (inactive)
+         frozen regions.  This is the block-diagonal selection the Schwarz cycles
+         use: the two regions are independent (nothing hops between them), so N
+         even and odd regions each give 2*N independent subsystems.
+       - even (1) / odd (2): only one of the two regions.
+       - omega0 (3) / omega1 (4): one of the active regions together with the
+         frozen regions on either side of it (arXiv:1609.02419).  The two omega
+         domains overlap on the frozen regions, so they are a decomposition for
+         additive (overlapping) Schwarz: multiplicative Schwarz needs the
+         disjoint even_odd (or even and odd) selection.  Note that the omega cases
+         only differ from even/odd when time_frozen_width is positive.
+
+     The numbers are the ones QudaInvertParam::schwarz_blocks takes (see
+     SolverParam::schwarz_blocks), so the solvers pass their value through
+     unchanged.  The frozen width and the pattern offset default to zero: the
+     legacy decomposition the solvers derive from their block sizes has no member
+     for them, so they have to be requested through the interface
+     (QudaInvertParam::dd, see SolverParam::dd and time_schwarz_dd).  Without such
+     a request the frozen regions of the solver-side decompositions are empty.
 
      @param[in] block_dim Block size per direction: block_dim[DD_TIME_DIM] is the
-                          time block size (which must be positive and even, see
-                          DDParam::check) and all the spatial entries must be zero
-     @param[in] regions Which of the time regions are inverted: 0 = even and odd,
-                        1 = even only, 2 = odd only
-     @return DDParam with type QUDA_DD_TIME_EVEN_ODD
+                          time block size, i.e. the active width T0 (which must be
+                          positive, see DDParam::check), and all the spatial
+                          entries must be zero
+     @param[in] regions Which regions of the pattern are active: one of the
+                        DDTimeCase values (0 = even and odd, 1 = even, 2 = odd,
+                        3 = omega0, 4 = omega1)
+     @param[in] time_frozen_width Width T1 of the frozen regions (default 0)
+     @param[in] time_offset Global time the pattern starts at (default 0)
+     @return DDParam of the time-based DD with the requested region selection
    */
-  inline DDParam time_schwarz_dd_param(const int block_dim[QUDA_MAX_DIM], int regions)
+  inline DDParam time_schwarz_dd_param(const int block_dim[QUDA_MAX_DIM], int regions, int time_frozen_width = 0,
+                                      int time_offset = 0)
   {
     DDParam dd;
     for (int i = 0; i < QUDA_MAX_DIM; i++) dd.block_dim[i] = block_dim[i];
@@ -425,17 +530,49 @@ namespace quda {
       if (i != DD_TIME_DIM && dd.block_dim[i] > 0)
         errorQuda("Time-based DD cannot be combined with spatial blocks (block_dim[%d] = %d)", i, dd.block_dim[i]);
     }
-    if (regions < 0 || regions > 2) errorQuda("Invalid number of time regions to invert %d (must be 0, 1 or 2)", regions);
+    if (regions < static_cast<int>(DDTimeCase::even_odd) || regions > static_cast<int>(DDTimeCase::omega1))
+      errorQuda("Invalid time region selection %d (must be 0 (even+odd), 1 (even), 2 (odd), 3 (omega0) or 4 (omega1))",
+                regions);
 
-    // the even-odd split selects QUDA_DD_TIME_EVEN_ODD, i.e. even and odd active
-    // regions separated by frozen (inactive) slices
-    dd.set(DD::even_odd_split);
-    switch (regions) {
-    case 0: dd.set(DD::even_slices, DD::odd_slices); break; // both regions active
-    case 1: dd.set(DD::even_slices); break;                 // even regions only
-    case 2: dd.set(DD::odd_slices); break;                  // odd regions only
-    }
+    // the case is the region selector of the time-based DD (see DDTimeCase): it
+    // also selects the variant, since only the even-odd pattern has a region
+    // selection (the basic one has all its slices active and no frozen region)
+    dd.set_time_case(static_cast<DDTimeCase>(regions));
+    dd.time_frozen_width = time_frozen_width;
+    dd.time_offset = time_offset;
+
     return dd;
+  }
+
+  /**
+     @brief The time-based decomposition a block-Schwarz cycle acts on: the one the
+     user requested through the interface (QudaInvertParam::dd, see
+     SolverParam::dd) if there is one, otherwise the legacy one built from the time
+     block size (time_schwarz_dd_param).
+
+     A decomposition of the interface is taken as it is, i.e. with its pattern (the
+     frozen width and the offset included) and its flags, since all of these define
+     the decomposition the operator acts on (see DDParam::match).  Only the region
+     selection has to be the one of the cycle: it is the selection the
+     decomposition carries (the constructor derives SolverParam::schwarz_blocks
+     from it) or, for the multiplicative cycles, the disjoint selection they
+     alternate between.  Since the case is part of a decomposition of the
+     interface, it is only overridden where the cycle needs it, i.e. for the
+     even-odd variant (the basic variant has every slice active, see DDTimeCase).
+
+     @param[in] regions Which regions of the pattern the cycle inverts (see
+                        DDTimeCase)
+     @return The DDParam of the decomposition the cycle acts on
+  */
+  inline DDParam SolverParam::time_schwarz_dd(DDTimeCase regions) const
+  {
+    if (dd.type == QUDA_DD_NO) return time_schwarz_dd_param(schwarz_block, static_cast<int>(regions));
+    if (dd.type != QUDA_DD_TIME_BASIC && dd.type != QUDA_DD_TIME_EVEN_ODD)
+      errorQuda("The domain decomposition the interface requests is not time-based (type %d)", static_cast<int>(dd.type));
+
+    DDParam out = dd;
+    if (out.type == QUDA_DD_TIME_EVEN_ODD && out.time_case != regions) out.set_time_case(regions);
+    return out;
   }
 
   class Solver {

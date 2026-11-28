@@ -131,29 +131,42 @@ namespace quda
     return out;
   }
 
-  // Time-based Block DD (see arXiv:1609.02419)
+  // Time-based Block DD (see arXiv:1609.02419 and arXiv:1601.04587)
   //
   // The decomposition acts on the time direction (direction DD_TIME_DIM, i.e.
-  // the slowest lattice direction) and the active/frozen pattern is
+  // the slowest lattice direction).  The active/frozen pattern is
   //
-  //   [ T0 even active ][ T1 frozen ][ T0 odd active ][ T1 frozen ]
+  //   [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
   //
-  // i.e. it repeats every pattern_size = 2*T0 + 2*T1 time slices.  There is no
-  // separate user parameter for the frozen width, so T0 and T1 are derived from
-  // the time block size block_dim[DD_TIME_DIM] (which must be even, see
-  // DDParam::check):
+  // i.e. it repeats every pattern_size = 2*(T0 + T1) time slices, where the
+  // active (even and odd) regions are T0 slices wide and the frozen regions are
+  // T1 slices wide.  The two widths are independent (see DDParam):
   //
-  //   QUDA_DD_TIME_EVEN_ODD: T0 = T1 = block_dim[DD_TIME_DIM]/2 (period 2*T)
-  //   QUDA_DD_TIME_BASIC:    T0 = block_dim[DD_TIME_DIM]/2, T1 = 0 (period T)
+  //   T0 = block_dim[DD_TIME_DIM] (the time block size)
+  //   T1 = time_frozen_width (0 for QUDA_DD_TIME_BASIC, which has no frozen
+  //        region; arbitrary for QUDA_DD_TIME_EVEN_ODD)
   //
-  // Which of the three regions belongs to the active domain is controlled by the
-  // DD flags, mirroring DDRedBlack:
+  // and the pattern starts at the global time t_position = time_offset (the
+  // slices are classified in global time coordinates, so a non-zero offset just
+  // shifts where the even region begins).
   //
-  //   even region   active if DD::even_slices is set, or if neither
-  //                 DD::even_slices nor DD::odd_slices is set (both regions)
-  //   odd region    active if DD::odd_slices is set, or if neither
-  //                 DD::even_slices nor DD::odd_slices is set (both regions)
-  //   frozen region active only if DD::frozen_slices is set
+  // Which of the regions belongs to the active domain is selected by
+  // DDParam::time_case, the region selector of the time-based DD (see
+  // DDTimeCase).  Its six cases are
+  //
+  //   0. even_odd: [ even T0 ][ odd T0 ]                            (the default)
+  //   1. even:     [ even T0 ]
+  //   2. odd:      [ odd T0 ]
+  //   3. omega0:   [ frozen T1 ][ even T0 ][ frozen T1 ]
+  //   4. omega1:   [ frozen T1 ][ odd T0 ][ frozen T1 ]
+  //   5. all:      every time slice is active (the basic variant, T1 = 0)
+  //
+  // i.e. the four cases are the even and the odd regions, and the omega domains
+  // (arXiv:1609.02419) which add the two frozen regions adjacent to one of them.
+  // The frozen region that precedes the even (odd) region of a period belongs to
+  // the previous (same) period, so the omega domains cross the period boundary;
+  // they also overlap on the frozen regions, which belong to both omegas.  The
+  // regions that a case does not list are the inactive ones.
   //
   // The frozen slices hold zero (they are zeroed by the operator through isZero,
   // by projectDD and by the domain-decomposed BLAS), which is what decouples the
@@ -163,12 +176,29 @@ namespace quda
   // happen to hold.  Hence time hopping can always be left enabled.
   struct DDTime {
 
-    const int block_size;       // block_dim[DD_TIME_DIM]: fundamental time scale
+    // Which regions of the pattern the given case makes active (see DDTimeCase);
+    // these are static so that they can be used to initialise the members below
+    static constexpr bool even_active_case(DDTimeCase c)
+    {
+      return c != DDTimeCase::odd && c != DDTimeCase::omega1;
+    }
+    static constexpr bool odd_active_case(DDTimeCase c)
+    {
+      return c != DDTimeCase::even && c != DDTimeCase::omega0;
+    }
+    static constexpr bool frozen_active_case(DDTimeCase c)
+    {
+      return c == DDTimeCase::omega0 || c == DDTimeCase::omega1 || c == DDTimeCase::all;
+    }
+
+    const int block_size;       // block_dim[DD_TIME_DIM] = T0: width of the active time regions
     const bool spatial_hopping; // whether hopping in the spatial directions is enabled
     const QudaDDType dd_type;   // the specific time-based DD type
-    const int T0;               // width of the even/odd active regions
-    const int T1;               // width of the frozen regions
-    const int_fastdiv pattern_size; // total pattern size = 2*T0 + 2*T1 (fast modulo)
+    const int T0;               // width of the even/odd active regions (the block size)
+    const int T1;               // width of the frozen regions (0 for the basic variant)
+    const int t_position;       // global time at which the pattern starts (the even region)
+    const int_fastdiv pattern_size; // total pattern size = 2*(T0 + T1) (fast modulo)
+    const DDTimeCase time_case; // which regions of the pattern are active (see DDTimeCase)
     const bool even_active;     // whether the even regions are active
     const bool odd_active;      // whether the odd regions are active
     const bool frozen_active;   // whether the frozen regions are active
@@ -177,16 +207,21 @@ namespace quda
       block_size(dd.block_dim[DD_TIME_DIM] > 0 ? dd.block_dim[DD_TIME_DIM] : 1),
       spatial_hopping(dd.type == QUDA_DD_NO || !dd.is(DD::no_spatial_hopping)),
       dd_type(dd.type),
-      T0(block_size / 2),
-      // the frozen regions are as wide as the active ones (T1 is zero for the
-      // basic variant, which has no inactive region at all)
-      T1(dd.type == QUDA_DD_TIME_EVEN_ODD ? block_size / 2 : 0),
-      pattern_size(2 * T0 + 2 * T1),
-      // both the even and the odd region are active when neither of them has
-      // been singled out
-      even_active(dd.type == QUDA_DD_NO || dd.is(DD::even_slices) || !dd.is(DD::odd_slices)),
-      odd_active(dd.type == QUDA_DD_NO || dd.is(DD::odd_slices) || !dd.is(DD::even_slices)),
-      frozen_active(dd.type == QUDA_DD_NO || dd.is(DD::frozen_slices))
+      // the active (even and odd) regions are the time block size wide and the
+      // frozen regions are time_frozen_width wide (the basic variant has no
+      // frozen region, i.e. T1 = 0).  The pattern starts at time_offset.  A
+      // decomposition that is not in use keeps a zero pattern, which
+      // slice_active reads as "everything active".
+      T0(dd.type == QUDA_DD_NO ? 0 : dd.block_dim[DD_TIME_DIM]),
+      T1(dd.type == QUDA_DD_TIME_EVEN_ODD ? dd.time_frozen_width : 0),
+      t_position(dd.type == QUDA_DD_NO ? 0 : dd.time_offset),
+      pattern_size(2 * (T0 + T1)),
+      // the case selects which of the regions of the pattern are active; a field
+      // without a time decomposition keeps every slice active
+      time_case(dd.type == QUDA_DD_NO ? DDTimeCase::all : dd.time_case),
+      even_active(even_active_case(time_case)),
+      odd_active(odd_active_case(time_case)),
+      frozen_active(frozen_active_case(time_case))
     {
       // Support all time-based types
       if (dd.type != QUDA_DD_NO && dd.type != QUDA_DD_TIME_BASIC && dd.type != QUDA_DD_TIME_EVEN_ODD) {
@@ -197,17 +232,24 @@ namespace quda
     constexpr bool operator!() const { return false; }
 
     // Check if a time slice is active, i.e. whether it belongs to the domain of
-    // the decomposed operator.  The pattern (period pattern_size) is split as
+    // the decomposed operator.  Relative to the start of the pattern (t_position)
+    // and with period pattern_size, the pattern is split as
     //
     //   [0, T0)                  even region
     //   [T0, T0+T1)              frozen region
     //   [T0+T1, 2*T0+T1)         odd region
     //   [2*T0+T1, 2*T0+2*T1)     frozen region
     //
-    // and the activity of each region is set from the DD flags (see the
-    // constructor above).  For the basic variant T1 = 0, so the block is split
-    // into its even and odd halves, both of which are active by default, hence
-    // all time slices are active.
+    // and the activity of each region is set from the case (see DDParam::time_case
+    // and the constructor above), so the active domain of a period is one of
+    //
+    //   [ even T0 ]                            (0, even_odd without the odd regions)
+    //   [ odd T0 ]                             (0, even_odd without the even regions)
+    //   [ frozen T1 ][ even T0 ][ frozen T1 ]  (omega0)
+    //   [ frozen T1 ][ odd T0 ][ frozen T1 ]   (omega1)
+    //
+    // (the case names are the ones of DDTimeCase).  For the basic variant
+    // time_case is all and T1 = 0, hence every time slice is active.
     //
     // %pattern_size is an int_fastdiv since this test is on the hot path: it is
     // evaluated once per site of a domain-decomposed BLAS operation (see
@@ -223,8 +265,10 @@ namespace quda
       if (pattern_size <= 0) return true;
 
       // the modulo maps any time coordinate onto the pattern period, including
-      // the neighbours across the periodic boundary (see doHopping)
-      int relative_t = t % pattern_size;
+      // the neighbours across the periodic boundary (see doHopping); the pattern
+      // starts at t_position, so the region of a slice is given by its position
+      // relative to the start of the pattern
+      int relative_t = (t - t_position) % pattern_size;
       if (relative_t < 0) relative_t += pattern_size;
 
       if (relative_t < T0) return even_active;         // even region
@@ -257,19 +301,34 @@ namespace quda
     template <typename Coord> constexpr int time_block_index(const Coord &x) const
     { return block_size > 0 ? x.gx[DD_TIME_DIM] / block_size : 0; }
 
-    // Get the "omega" type for a given time slice: the two active regions of the
-    // pattern, each together with the frozen slices that follow it
-    // omega_0: even + frozen regions (relative_t in [0, T0+T1))
-    // omega_1: odd + frozen regions (relative_t in [T0+T1, pattern_size))
+    // Which of the two omega domains of the pattern (arXiv:1609.02419) a time
+    // slice belongs to, as a bit mask: bit 0 (1) for omega_0, bit 1 (2) for
+    // omega_1, so 3 means the slice is in both and 0 that it is in neither.
+    //
+    // The omega domains are the omega0 and omega1 cases of DDTimeCase, i.e.
+    //
+    //   omega_0: [ frozen T1 ][ even T0 ][ frozen T1 ]
+    //   omega_1: [ frozen T1 ][ odd T0 ][ frozen T1 ]
+    //
+    // (the frozen region that precedes the even region is the last region of the
+    // previous period, so both omega domains cross the period boundary).  They
+    // overlap on the frozen slices, which belong to both omegas, hence the mask.
+    // The classification is a property of the pattern alone, i.e. it does not
+    // depend on the case the decomposition was given.
     template <typename Coord> __host__ __device__ int getOmegaType(const Coord &x) const
     {
       if (dd_type != QUDA_DD_TIME_EVEN_ODD || pattern_size <= 0) return 0; // no omega splitting for basic
 
-      int relative_t = x.gx[DD_TIME_DIM] % pattern_size;
+      int relative_t = (x.gx[DD_TIME_DIM] - t_position) % pattern_size;
       if (relative_t < 0) relative_t += pattern_size;
 
-      if (relative_t < T0 + T1) return 0; // omega_0: even + frozen
-      return 1;                           // omega_1: odd + frozen
+      // omega_0 = [ pattern - T1, pattern ) [0, T0 + T1), i.e. the even region
+      // with the frozen regions on either side of it, and omega_1 = [T0, pattern)
+      // = the odd region with the frozen regions on either side of it
+      int omega = 0;
+      if (relative_t < T0 + T1 || relative_t >= 2 * T0 + T1) omega |= 1; // omega_0
+      if (relative_t >= T0) omega |= 2;                                  // omega_1
+      return omega;
     }
 
     // Whether field at given coord is zero
@@ -306,9 +365,9 @@ namespace quda
     }
     out << "Time-based domain decomposition (" << type_str << ") in direction " << DD_TIME_DIM;
     out << ": block = " << arg.block_size << ", spatial = " << (arg.spatial_hopping ? "on" : "off");
-    out << ", T0=" << arg.T0 << ", T1=" << arg.T1 << ", pattern=" << arg.pattern_size;
-    out << ", active regions: even=" << (arg.even_active ? "yes" : "no") << " odd=" << (arg.odd_active ? "yes" : "no")
-        << " frozen=" << (arg.frozen_active ? "yes" : "no") << std::endl;
+    out << ", T0=" << arg.T0 << ", T1=" << arg.T1 << ", t_position=" << arg.t_position
+        << ", pattern=" << arg.pattern_size;
+    out << ", case = " << to_string(arg.time_case) << std::endl;
     return out;
   }
 

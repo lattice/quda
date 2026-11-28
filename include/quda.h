@@ -95,6 +95,77 @@ extern "C" {
 
   } QudaGaugeParam;
 
+  /**
+   * Parameters relating to the domain decomposition of the operator (see
+   * @ref domain_decomposition).  A decomposition restricts the operator to a
+   * subset of the lattice, the *active domain*: a field then holds data on the
+   * sites of the active domain and zero outside of it.  The operator leaves the
+   * sites outside of it untouched and zeroes them in its output, so a decomposed
+   * field can be used with the ordinary solves and BLAS operations.
+   *
+   * The decomposition is applied by the operator entry points (dslashQuda,
+   * dslashMultiSrcQuda, MatQuda, MatDagMatQuda and projectDDQuda) and, when it is
+   * requested through QudaInvertParam::dd, by the block-Schwarz preconditioners
+   * of the GCR, CA-GCR and MR solvers.
+   */
+  typedef struct QudaDDParam_s {
+
+    /** The type of the decomposition: QUDA_DD_NO (the default, i.e. no
+        decomposition), QUDA_DD_RED_BLACK, QUDA_DD_TIME_BASIC or
+        QUDA_DD_TIME_EVEN_ODD (see @ref domain_decomposition). */
+    QudaDDType type;
+
+    /** Which regions of the time-based decomposition are active (see
+        QudaDDTimeCase).  The even-odd variant needs one of the four region cases
+        or QUDA_DD_TIME_CASE_EVEN_ODD, the basic variant (every time slice
+        active) always QUDA_DD_TIME_CASE_ALL; the type and the case have to
+        agree.  Ignored by the other types. */
+    QudaDDTimeCase time_case;
+
+    /** The block size per direction: a zero entry means that the direction is
+        not decomposed, i.e. it is a single, fully connected block.  For a
+        time-based decomposition only the time entry (direction 3) may be
+        positive and all the spatial entries have to be zero.  Ignored if the
+        type is QUDA_DD_NO. */
+    int block_dim[QUDA_MAX_DIM];
+
+    /** The width T1 of the frozen regions of the time-based decomposition: its
+        pattern is
+
+          [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
+
+        with period 2*(T0 + T1), where T0 = block_dim[3] is the width of the
+        active (even and odd) regions and T1 = time_frozen_width is the width of
+        the frozen regions separating them.  The frozen slices are inactive for
+        the even/odd cases and active for the omega cases (see QudaDDTimeCase);
+        they have to be zero for the basic variant, which has no frozen region.
+        Ignored by the other types. */
+    int time_frozen_width;
+
+    /** The global time the pattern of the time-based decomposition starts at,
+        i.e. where its even region begins.  It is reduced modulo the period, so
+        any value is accepted.  Ignored by the other types. */
+    int time_offset;
+
+    /** The red-black decomposition: whether the red blocks (default
+        QUDA_BOOLEAN_TRUE) and the black blocks are part of the active domain; at
+        least one of the two has to be active.  Ignored by the other types. */
+    QudaBoolean red_active;
+    QudaBoolean black_active;
+
+    /** The red-black decomposition: whether the hopping between the blocks of
+        the different colours is switched off (QUDA_BOOLEAN_TRUE), so that the
+        blocks are independent.  Ignored by the other types. */
+    QudaBoolean no_block_hopping;
+
+    /** The time-based decomposition: whether the spatial hopping is switched off
+        (QUDA_BOOLEAN_TRUE), so that only the time direction connects the sites
+        and the decomposition describes a set of independent time-slab problems.
+        Ignored by the other types. */
+    QudaBoolean no_spatial_hopping;
+
+  } QudaDDParam;
+
 
   /**
    * Parameters relating to the solver and the choice of Dirac operator.
@@ -368,8 +439,32 @@ extern "C" {
           time regions)
         - 1: only red blocks (the even time regions)
         - 2: only black blocks (the odd time regions)
+        - 3, 4: only for the time-based DD, whose time entry of schwarz_block is
+          positive: the omega_0 and omega_1 cases, i.e. the even or the odd time
+          regions together with the frozen regions on either side of them.  The
+          two omega domains overlap (they share the frozen regions), so they are
+          additive-Schwarz cases and only differ from 1 (even) and 2 (odd) when
+          the frozen width is positive (see time_schwarz_dd_param).
         See @ref domain_decomposition. */
     int schwarz_blocks;
+
+    /** The domain decomposition of the operator (see QudaDDParam and @ref
+        domain_decomposition); its default, `type = QUDA_DD_NO`, means that the
+        operator acts on the whole lattice.
+
+        A decomposition other than QUDA_DD_NO is applied by the operator entry
+        points (dslashQuda, dslashMultiSrcQuda, MatQuda, MatDagMatQuda and
+        projectDDQuda) and by the block-Schwarz solvers of the GCR, CA-GCR and MR
+        preconditioners, which then act on it instead of on the legacy description
+        above (schwarz_block and schwarz_blocks, which have to be left at their
+        defaults in that case).  A decomposition that a call does not use is
+        ignored, and unlike the legacy description it also carries the frozen
+        width and the pattern offset of the time-based decomposition (see
+        QudaDDParam::time_frozen_width and QudaDDParam::time_offset).  Since a
+        decomposition is defined relative to the global lattice of the solve, it
+        cannot be combined with a split-grid solve (invertMultiSrcQuda and
+        dslashMultiSrcQuda reject that combination). */
+    QudaDDParam dd;
 
     /**
      * The following parameters are the ones used to perform the adaptive MADWF in MSPCG
@@ -1328,8 +1423,24 @@ extern "C" {
    * @param[in] param  Contains all metadata regarding host and device
    *               storage
    * @param[in] parity The destination parity of the field
+   *
+   * The operator acts on the active domain of the decomposition the parameters
+   * request (QudaInvertParam::dd, see @ref domain_decomposition): if it is set,
+   * the sites outside of the active domain are left untouched and the output is
+   * zeroed there.
    */
   void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity parity);
+
+  /**
+   * Zero the sites of a spinor field that lie outside the active domain of the
+   * decomposition the parameters request (QudaInvertParam::dd, see @ref
+   * domain_decomposition).  This is the projection the DD-aware operators apply
+   * to their output, so it is only needed to prepare or to inspect a decomposed
+   * field: the sites of the active domain are left unchanged.
+   * @param[in,out] h_in  The spinor field to project (in place)
+   * @param[in] inv_param Contains the decomposition of the operator
+   */
+  void projectDDQuda(void *h_in, QudaInvertParam *inv_param);
 
   /**
    * Apply the covariant derivative.
@@ -1390,6 +1501,9 @@ extern "C" {
    * @param h_in   Input spinor field
    * @param param  Contains all metadata regarding host and device
    *               storage
+   *
+   * The operator acts on the active domain of the decomposition the parameters
+   * request (QudaInvertParam::dd, see @ref domain_decomposition), if any.
    */
   void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param);
 
@@ -1399,6 +1513,9 @@ extern "C" {
    * @param h_in   Input spinor field
    * @param param  Contains all metadata regarding host and device
    *               storage
+   *
+   * The operator acts on the active domain of the decomposition the parameters
+   * request (QudaInvertParam::dd, see @ref domain_decomposition), if any.
    */
   void MatDagMatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param);
 

@@ -50,6 +50,7 @@ namespace quda
       int T0 = 0;                                      // time DD: width of the active regions
       int T1 = 0;                                      // time DD: width of the frozen regions
       int pattern_size = 0;                            // time DD: 2*T0 + 2*T1
+      int t_position = 0;                              // time DD: global time the pattern starts at
       bool even_active = true;                         // time DD: even regions active
       bool odd_active = true;                          // time DD: odd regions active
       bool frozen_active = false;                      // time DD: frozen regions active
@@ -79,6 +80,7 @@ namespace quda
           T0 = h.T0;
           T1 = h.T1;
           pattern_size = h.pattern_size;
+          t_position = h.t_position;
           even_active = h.even_active;
           odd_active = h.odd_active;
           frozen_active = h.frozen_active;
@@ -109,10 +111,12 @@ namespace quda
         }
         case QUDA_DD_TIME_EVEN_ODD:
         case QUDA_DD_TIME_BASIC: {
-          // mirrors DDTime::slice_active (the basic variant has T1 = 0 and both
-          // the even and the odd region active, hence no inactive site)
+          // mirrors DDTime::slice_active (the basic variant has T1 = 0 and every
+          // region active, hence no inactive site).  The pattern starts at
+          // t_position, so the region of a site is given by its position relative
+          // to the start of the pattern (which is why the offset is carried here).
           if (pattern_size <= 0) return false;
-          int relative_t = coord.gx[DD_TIME_DIM] % pattern_size;
+          int relative_t = (coord.gx[DD_TIME_DIM] - t_position) % pattern_size;
           if (relative_t < 0) relative_t += pattern_size;
           if (relative_t < T0) return !even_active;
           if (relative_t < T0 + T1) return !frozen_active;

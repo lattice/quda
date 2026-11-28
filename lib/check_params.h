@@ -608,11 +608,25 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(schwarz_type, QUDA_INVALID_SCHWARZ);
   P(accelerator_type_precondition, QUDA_INVALID_ACCELERATOR);
   P(precondition_cycle, 1);               // defaults match previous interface behaviour
-  P(schwarz_block[0], 0);
-  P(schwarz_block[1], 0);
-  P(schwarz_block[2], 0);
-  P(schwarz_block[3], 0);
+  // every entry is initialised, since the solvers copy them all (see
+  // SolverParam::schwarz_block, which validates them); the last entries are not
+  // used by any of the supported lattices
+  for (int i = 0; i < QUDA_MAX_DIM; i++) P(schwarz_block[i], 0);
   P(schwarz_blocks, 0);  // default: both red and black blocks
+  // The domain decomposition of the operator (QudaDDParam, see
+  // domain_decomposition.h): the defaults describe an undecomposed field, i.e. no
+  // decomposition is requested.  Every entry of the block sizes is initialised
+  // (they are compared in full when two decompositions are matched, see
+  // DDParam::match).
+  P(dd.type, QUDA_DD_NO);
+  P(dd.time_case, QUDA_DD_TIME_CASE_ALL); // the case of the basic variant
+  for (int i = 0; i < QUDA_MAX_DIM; i++) P(dd.block_dim[i], 0);
+  P(dd.time_frozen_width, 0);
+  P(dd.time_offset, 0);
+  P(dd.red_active, QUDA_BOOLEAN_TRUE); // the defaults of the legacy description
+  P(dd.black_active, QUDA_BOOLEAN_TRUE); // (schwarz_blocks = 0 inverts both blocks)
+  P(dd.no_block_hopping, QUDA_BOOLEAN_FALSE);
+  P(dd.no_spatial_hopping, QUDA_BOOLEAN_FALSE);
 #else
   if (param->inv_type_precondition == QUDA_BICGSTAB_INVERTER || param->inv_type_precondition == QUDA_CG_INVERTER
       || param->inv_type_precondition == QUDA_CA_CG_INVERTER || param->inv_type_precondition == QUDA_MR_INVERTER) {
@@ -621,6 +635,25 @@ void printQudaInvertParam(QudaInvertParam *param) {
     P(verbosity_precondition, QUDA_INVALID_VERBOSITY);
     P(precondition_cycle, 0);
   }
+#endif
+
+#if defined PRINT_PARAM
+  // the decomposition of the operator (QudaDDParam): a type of QUDA_DD_NO means
+  // that no decomposition was requested
+  P(dd.type, 0);
+  P(dd.time_case, 0);
+  for (int i = 0; i < QUDA_MAX_DIM; i++) P(dd.block_dim[i], 0);
+  P(dd.time_frozen_width, 0);
+  P(dd.time_offset, 0);
+  P(dd.red_active, 0);
+  P(dd.black_active, 0);
+  P(dd.no_block_hopping, 0);
+  P(dd.no_spatial_hopping, 0);
+#elif defined CHECK_PARAM
+  // the decomposition of the operator: it is validated as the interface takes it
+  // (see check_dd_param and DDParam in domain_decomposition.h), since the
+  // decomposition is built from it where it is used
+  quda::check_dd_param(param->dd);
 #endif
 
 #ifndef INIT_PARAM

@@ -300,6 +300,19 @@ module quda_fortran
      ! - 2: only black blocks
      integer(4) :: schwarz_blocks
 
+     ! The domain decomposition of the operator (QudaDDParam, see
+     ! QudaInvertParam::dd in quda.h); as the other structs of this module the
+     ! members of the C struct are flattened, in the order they are declared in
+     QudaDDType :: dd_type
+     QudaDDTimeCase :: dd_time_case
+     integer(4), dimension(QUDA_MAX_DIM) :: dd_block_dim
+     integer(4) :: dd_time_frozen_width
+     integer(4) :: dd_time_offset
+     QudaBoolean :: dd_red_active
+     QudaBoolean :: dd_black_active
+     QudaBoolean :: dd_no_block_hopping
+     QudaBoolean :: dd_no_spatial_hopping
+
      ! The diagonal constant to suppress the low modes when performing 5D transfer
      real(8):: madwf_diagonal_suppressor
 

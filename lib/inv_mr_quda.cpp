@@ -120,12 +120,17 @@ namespace quda
 
           if (time_dd) {
             // the time regions are inverted alternately for multiplicative
-            // Schwarz (mirroring the red/black alternation below) and are
-            // selected by schwarz_blocks for additive Schwarz
-            const int regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
-              (step % 2 == 0 ? 1 : 2) :
-              (param.schwarz_blocks == 1 ? 1 : (param.schwarz_blocks == 2 ? 2 : 0));
-            const DDParam dd = time_schwarz_dd_param(param.schwarz_block, regions);
+            // Schwarz (mirroring the red/black alternation below), which needs
+            // the two independent regions, i.e. the even and the odd one (the
+            // overlapping omega cases are rejected by SolverParam), and are
+            // selected by schwarz_blocks for additive Schwarz (see DDTimeCase).
+            // A decomposition the interface requested brings its own selection,
+            // which time_schwarz_dd uses instead (for the alternating cycle it
+            // overrides it, since that one needs the disjoint regions)
+            const DDTimeCase regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
+              (step % 2 == 0 ? DDTimeCase::even : DDTimeCase::odd) :
+              static_cast<DDTimeCase>(param.schwarz_blocks);
+            const DDParam dd = param.time_schwarz_dd(regions);
             for (auto i = 0u; i < b.size(); i++) {
               (Ar[i]).DD(dd);
               (r_sloppy[i]).DD(dd);

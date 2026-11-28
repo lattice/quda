@@ -20,6 +20,7 @@
 #include <invert_quda.h>
 #include <eigensolve_quda.h>
 #include <color_spinor_field.h>
+#include <domain_decomposition.h>
 #include <clover_field.h>
 #include <llfat.h>
 #include <unitarization_links.h>
@@ -1941,6 +1942,10 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
   ColorSpinorParam cpuParam(h_in, *inv_param, gauge.X(), true, inv_param->input_location);
   ColorSpinorField in_h(cpuParam);
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
+  // the operator acts on the active domain of the decomposition the parameters
+  // request (see QudaInvertParam::dd): the fields of the operation carry it.  A
+  // request for no decomposition (the default) leaves them as they are.
+  cudaParam.dd = quda::dd_param(inv_param->dd);
 
   cpuParam.v = h_out;
   cpuParam.location = inv_param->output_location;
@@ -1996,6 +2001,39 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
   logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out));
 
   delete dirac; // clean up
+
+  popVerbosity();
+}
+
+void projectDDQuda(void *h_in, QudaInvertParam *inv_param)
+{
+  auto profile = pushProfile(profileDslash, inv_param);
+  const auto &gauge = (inv_param->dslash_type != QUDA_ASQTAD_DSLASH) ? *gaugePrecise : *gaugeFatPrecise;
+
+  if ((!gaugePrecise && inv_param->dslash_type != QUDA_ASQTAD_DSLASH)
+      || ((!gaugeFatPrecise || !gaugeLongPrecise) && inv_param->dslash_type == QUDA_ASQTAD_DSLASH))
+    errorQuda("Gauge field not allocated");
+
+  pushVerbosity(inv_param->verbosity);
+  if (getVerbosity() >= QUDA_DEBUG_VERBOSE) printQudaInvertParam(inv_param);
+
+  // the field is the one the parameters describe, as in MatQuda: a full-lattice
+  // field, unless the solution type is a preconditioned one
+  bool pc = (inv_param->solution_type == QUDA_MATPC_SOLUTION || inv_param->solution_type == QUDA_MATPCDAG_MATPC_SOLUTION);
+
+  ColorSpinorParam cpuParam(h_in, *inv_param, gauge.X(), pc, inv_param->input_location);
+  ColorSpinorField in_h(cpuParam);
+  ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
+  cudaParam.dd = quda::dd_param(inv_param->dd);
+  ColorSpinorField in(cudaParam);
+
+  in = in_h;
+
+  getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
+  in.projectDD(); // zero the sites outside of the active domain
+  getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+
+  in_h = in;
 
   popVerbosity();
 }
@@ -2443,6 +2481,9 @@ void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   ColorSpinorField in_h(cpuParam);
 
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
+  // the operator acts on the active domain of the decomposition the parameters
+  // request (see QudaInvertParam::dd), if any, so both fields carry it
+  cudaParam.dd = quda::dd_param(inv_param->dd);
   ColorSpinorField in(cudaParam);
   in = in_h;
 
@@ -2507,6 +2548,9 @@ void MatDagMatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   ColorSpinorField in_h(cpuParam);
 
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
+  // the operator acts on the active domain of the decomposition the parameters
+  // request (see QudaInvertParam::dd), if any, so both fields carry it
+  cudaParam.dd = quda::dd_param(inv_param->dd);
   ColorSpinorField in(cudaParam);
   in = in_h;
 
@@ -3486,6 +3530,13 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
   if (!split_key.is_valid()) {
     errorQuda("split_key = [%d,%d,%d,%d] is not valid", split_key[0], split_key[1], split_key[2], split_key[3]);
   }
+
+  // A decomposition is described relative to the global lattice of the solve
+  // (DDParam::check verifies the block sizes against it), so it cannot be
+  // re-distributed over the sub-partitions of a split-grid solve: the
+  // decomposition of the sub-partition geometry would not be the requested one.
+  if (num_sub_partition != 1 && quda::dd_param(param->dd).type != QUDA_DD_NO)
+    errorQuda("A domain decomposition (QudaInvertParam::dd) cannot be combined with split-grid");
 
   checkInvertParam(param, _hp_x[0], _hp_b[0]);
 

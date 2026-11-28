@@ -87,9 +87,9 @@ std::array<int, 4> dd_block_size = {4, 4, 4, 4};
 bool dd_red_black = false;
 bool dd_time = false;
 int dd_regions = 0;
+int dd_frozen_width = 0;
 bool dd_no_spatial_hopping = false;
 std::array<int, 4> dd_schwarz_block = {0, 0, 0, 0};
-bool dd_test_projection = false;
 
 double madwf_diagonal_suppressor = 0.0;
 int madwf_ls = 4;
@@ -1153,33 +1153,65 @@ void add_eofa_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup->add_option("--eofa-mq3", eofa_mq1, "Set mq3 for EOFA operator (default 1.0)");
 }
 
-void add_dd_option_group(std::shared_ptr<QUDAApp> quda_app)
+// Options for the domain decomposition of the operator: the dslash tests apply
+// D, M or MdagM to a field that only carries data in a subset of the domains and
+// check the result against the projected reference, see
+// doc/domain_decomposition.dox
+void add_dd_operator_option_group(std::shared_ptr<QUDAApp> quda_app, bool time_based)
 {
-  auto opgroup = quda_app->add_option_group("DD", "Options controlling Domain Decomposition parameters");
+  auto opgroup = quda_app->add_option_group("DD", "Options controlling the domain decomposition of the operator");
   opgroup
     ->add_option("--dd-block-size", dd_block_size,
                  "Set the domain decomposition block size in all four dimension (default 4 4 4 4).  For the "
                  "time-based DD only the time component is used, the spatial entries are ignored.")
     ->expected(4);
   opgroup->add_option("--dd-red-black", dd_red_black, "Enable red-black domain decomposition (default false)");
-  opgroup->add_option("--dd-time", dd_time,
-                      "Enable the time-based domain decomposition of the operator in dslash_test (default false).  "
-                      "Requires the time-based DD to be compiled in (QUDA_DOMAIN_DECOMPOSITION bit 1); the time "
-                      "component of --dd-block-size is the time block size T, which must be even with 2*T dividing "
-                      "the global time extent.");
-  opgroup->add_option("--dd-regions", dd_regions,
-                      "Which DD domains to invert/keep active: 0 = all active domains (even+odd, or red+black), "
-                      "1 = even (red), 2 = odd (black) (default 0)")
-    ->check(CLI::Range(0, 2));
-  opgroup->add_option("--dd-no-spatial-hopping", dd_no_spatial_hopping,
-                      "Disable spatial hopping for the time-based DD, i.e. act only in the time direction");
+  if (time_based) {
+    opgroup->add_option("--dd-time", dd_time,
+                        "Enable the time-based domain decomposition of the operator (default false).  Requires the "
+                        "time-based DD to be compiled in (QUDA_DOMAIN_DECOMPOSITION bit 1); the time component of "
+                        "--dd-block-size is the width T0 of the active (even and odd) time regions, i.e. the "
+                        "thickness of the thick time slices, so the pattern is [even T0][frozen T1][odd T0][frozen "
+                        "T1] with the frozen width T1 of --dd-frozen-width.  Its period, 2*(T0 + T1), must divide "
+                        "the global time extent.");
+    opgroup->add_option("--dd-regions", dd_regions,
+                        "Which time regions the time-based DD keeps active (see --dd-time): 0 = the even and the "
+                        "odd regions (default), 1 = even, 2 = odd, 3 = omega0 (frozen+even+frozen), 4 = omega1 "
+                        "(frozen+odd+frozen).  The omega cases are additive-Schwarz cases: their two domains "
+                        "overlap on the frozen regions and, while the frozen width is zero, they coincide with "
+                        "1 (even) and 2 (odd).")
+      ->check(CLI::Range(0, 4));
+    opgroup->add_option("--dd-frozen-width", dd_frozen_width,
+                        "Width T1 of the frozen time regions of the time-based DD (default 0, see --dd-time).  "
+                        "With T1 = 0 the even and the odd regions are adjacent, so the even_odd case (regions 0) "
+                        "keeps every slice active, i.e. its decomposition is the identity; a positive value gives "
+                        "the active/frozen pattern and makes the omega cases (regions 3/4) distinct from 1/2.")
+      ->check(CLI::Range(0, 1024));
+    opgroup->add_option("--dd-no-spatial-hopping", dd_no_spatial_hopping,
+                        "Disable spatial hopping for the time-based DD, i.e. act only in the time direction");
+  }
+}
+
+// Options for the domain decomposition of the solver: the block-Schwarz
+// preconditioners decompose the lattice and solve the blocks, see
+// doc/domain_decomposition.dox
+void add_dd_solver_option_group(std::shared_ptr<QUDAApp> quda_app)
+{
+  auto opgroup = quda_app->add_option_group("DD", "Options controlling the domain decomposition of the solver");
   opgroup
     ->add_option("--dd-schwarz-block", dd_schwarz_block,
                  "Set the block-Schwarz block size per direction (default 0 0 0 0, i.e. disabled).  Combined with "
-                 "--precon-schwarz-type this requests the block-Schwarz solvers: a positive time component selects "
-                 "the time-based DD in the solver, a positive spatial component the red-black one.")
+                 "--precon-schwarz-type this requests the block-Schwarz solvers: positive spatial entries with a "
+                 "zero time entry select the red-black DD (e.g. 4 8 8 0 on an 8 16 16 16 lattice), a positive time "
+                 "entry with zero spatial entries the time-based DD (e.g. 0 0 0 4).")
     ->expected(4);
-  opgroup->add_option("--dd-test-projection", dd_test_projection, "Compare against the projected result (default false)");
+  opgroup->add_option("--dd-regions", dd_regions,
+                      "Which DD domains the solver keeps active: 0 = all active domains (even+odd, or "
+                      "red+black), 1 = even (red), 2 = odd (black), 3 = omega0 (frozen+even+frozen), 4 = omega1 "
+                      "(frozen+odd+frozen) (default 0).  The omega cases are for the time-based DD only and are "
+                      "additive-Schwarz cases: they overlap on the frozen regions and coincide with 1/2 while the "
+                      "frozen width is zero.")
+    ->check(CLI::Range(0, 4));
 }
 
 void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app)

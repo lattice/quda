@@ -252,7 +252,12 @@ void add_eigen_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_deflation_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_multigrid_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_eofa_option_group(std::shared_ptr<QUDAApp> quda_app);
-void add_dd_option_group(std::shared_ptr<QUDAApp> quda_app);
+// domain decomposition of the operator (dslash tests): the time-based options
+// are only added if time_based, since only the Wilson dslash test implements
+// that decomposition
+void add_dd_operator_option_group(std::shared_ptr<QUDAApp> quda_app, bool time_based = true);
+// domain decomposition of the solver (block-Schwarz, invert_test)
+void add_dd_solver_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_madwf_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app);
 void add_heatbath_option_group(std::shared_ptr<QUDAApp> quda_app);
@@ -347,9 +352,9 @@ extern std::array<int, 4> dd_block_size;
 extern bool dd_red_black;
 extern bool dd_time;
 extern int dd_regions;
+extern int dd_frozen_width;
 extern bool dd_no_spatial_hopping;
 extern std::array<int, 4> dd_schwarz_block;
-extern bool dd_test_projection;
 
 extern double madwf_diagonal_suppressor;
 extern int madwf_ls;

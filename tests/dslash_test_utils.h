@@ -850,7 +850,14 @@ struct DslashTestWrapper {
      The red-black variant distinguishes the colour of the input (@a input == true)
      and of the output (see dd_col), while the time-based variant keeps the same
      time regions active in both.  --dd-regions selects the active domains:
-     0 = all active domains (even+odd / red+black), 1 = even (red), 2 = odd (black).
+     0 = all active domains (even+odd / red+black), 1 = even (red), 2 = odd (black),
+     3 = omega0 (frozen+even+frozen) and 4 = omega1 (frozen+odd+frozen), the last
+     two being time-based DD cases (see DDTimeCase).  The time-based variant uses
+     the same DDParam as the block-Schwarz solvers (see time_schwarz_dd_param), so
+     that the operator-level and the solver-level decompositions agree; its frozen
+     width is --dd-frozen-width (zero by default, which makes the even and the odd
+     regions adjacent: regions 0 then keeps every slice active and regions 3/4
+     coincide with 1/2).
   */
   static void set_dd_flags(ColorSpinorField &a, bool input)
   {
@@ -859,7 +866,7 @@ struct DslashTestWrapper {
       // operator-level and the solver-level decompositions agree
       int block_dim[QUDA_MAX_DIM] = {};
       block_dim[DD_TIME_DIM] = dd_block_size[DD_TIME_DIM];
-      DDParam dd = time_schwarz_dd_param(block_dim, dd_regions);
+      DDParam dd = time_schwarz_dd_param(block_dim, dd_regions, dd_frozen_width);
       if (dd_no_spatial_hopping) dd.set(DD::no_spatial_hopping);
       a.DD(dd);
     } else {

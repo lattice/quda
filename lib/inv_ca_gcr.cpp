@@ -166,15 +166,20 @@ namespace quda
       const bool time_dd = param.do_time_schwarz();
 
       if (time_dd) {
-        // Which of the time regions are inverted: 0 = even and odd (default),
-        // 1 = even only, 2 = odd only.  Unlike the red-black flags below, no
-        // per-iteration alternation is applied here (the multiplicative Schwarz
-        // alternation between the two regions is implemented by the MR solver,
-        // which reattaches the decomposition at every step).
-        const int regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
-          0 :
-          (param.schwarz_blocks == 1 ? 1 : (param.schwarz_blocks == 2 ? 2 : 0));
-        const DDParam dd = time_schwarz_dd_param(param.schwarz_block, regions);
+        // Which of the time regions are inverted: the region selection of the DD
+        // (see DDTimeCase), i.e. schwarz_blocks 0 = even and odd (default),
+        // 1 = even, 2 = odd, 3 = omega0, 4 = omega1; a decomposition the interface
+        // requested brings its own selection, which time_schwarz_dd uses instead
+        // (the constructor derives schwarz_blocks from it, so the two agree).  For
+        // multiplicative Schwarz the two regions have to be independent, so the
+        // even-odd selection is used for the decomposition of the Krylov vectors
+        // here (the alternation between the two regions is implemented by the MR
+        // solver, which reattaches the decomposition at every step, and the
+        // overlapping omega cases are rejected by SolverParam).
+        const DDTimeCase regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
+          DDTimeCase::even_odd :
+          static_cast<DDTimeCase>(param.schwarz_blocks);
+        const DDParam dd = param.time_schwarz_dd(regions);
         for (auto i = 0u; i < r.size(); i++) r[i].DD(dd);
       } else if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
         // For multiplicative Schwarz, set DD flags (alternating is handled in operator)

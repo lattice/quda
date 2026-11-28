@@ -643,10 +643,28 @@ typedef enum QudaExtLibType_s {
 typedef enum QudaDDType_s {
   QUDA_DD_NO,
   QUDA_DD_RED_BLACK,
-  QUDA_DD_TIME_BASIC,     // Basic time decomposition (all slices active)
-  QUDA_DD_TIME_EVEN_ODD,  // Even+odd regions with frozen separation (2*T0 + 2*T1)
+  QUDA_DD_TIME_BASIC,     // Basic time decomposition (no frozen region, T1 = 0, period 2*T0)
+  QUDA_DD_TIME_EVEN_ODD,  // Even+odd regions separated by frozen ones (period 2*(T0 + T1))
   QUDA_DD_INVALID = QUDA_INVALID_ENUM
 } QudaDDType;
+
+/** Which regions of the time-based decomposition the active domain is taken
+    from, i.e. the cases of quda::DDTimeCase, whose region numbers these values
+    are (see QudaDDParam::time_case and @ref domain_decomposition).  The pattern
+    of the decomposition is
+
+      [ even T0 ][ frozen T1 ][ odd T0 ][ frozen T1 ]
+
+    with period 2*(T0 + T1); everything a case does not mention is inactive. */
+typedef enum QudaDDTimeCase_s {
+  QUDA_DD_TIME_CASE_EVEN_ODD = 0, // the even and the odd regions (the frozen ones are inactive)
+  QUDA_DD_TIME_CASE_EVEN = 1,     // only the even regions: active [ even T0 ]
+  QUDA_DD_TIME_CASE_ODD = 2,      // only the odd regions: active [ odd T0 ]
+  QUDA_DD_TIME_CASE_OMEGA0 = 3,   // omega_0 = [ frozen T1 ][ even T0 ][ frozen T1 ]
+  QUDA_DD_TIME_CASE_OMEGA1 = 4,   // omega_1 = [ frozen T1 ][ odd T0 ][ frozen T1 ]
+  QUDA_DD_TIME_CASE_ALL = 5,      // every time slice (the basic variant, which has T1 = 0)
+  QUDA_DD_TIME_CASE_INVALID = QUDA_INVALID_ENUM
+} QudaDDTimeCase;
 
 typedef enum QudaWFlowStepType_s {
   WFLOW_STEP_W1,
