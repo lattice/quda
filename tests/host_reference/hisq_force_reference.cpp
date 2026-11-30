@@ -92,300 +92,6 @@ void computeStaggeredOprodCPU(std::array<quda::GaugeField, 2> &out, const quda::
 #define RETURN_IF_ERR                                                                                                  \
   if (err) return;
 
-extern int Vh;
-extern int Vh_ex;
-
-template <int N> struct Sign {
-  static const int result = 1;
-};
-
-template <> struct Sign<1> {
-  static const int result = -1;
-};
-
-template <typename real_> class LoadStore
-{
-  using real = real_;
-  using complex = std::complex<real>;
-  using matrix = Matrix<3, complex>;
-
-private:
-  const int volume;
-  const int half_volume;
-
-public:
-  LoadStore(int vol) : volume(vol), half_volume(vol / 2) { }
-
-  void loadMatrixFromField(const real *const field, int oddBit, int half_lattice_index, matrix *const mat) const;
-
-  void loadMatrixFromField(const real *const *const field, int oddBit, int dir, int half_lattice_index,
-                           matrix *const mat) const;
-
-  void loadMatrixFromField(const matrix *const field, int oddBit, int half_lattice_index, matrix *const mat) const;
-
-  void loadMatrixFromField(const matrix *const *const field, int oddBit, int dir, int half_lattice_index,
-                           matrix *const mat) const;
-
-  void storeMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, real *const field) const;
-
-  void storeMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, matrix *const field) const;
-
-  void addMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, real coeff, real *const) const;
-
-  void addMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, real coeff, matrix *const) const;
-
-  void addMatrixToField(const matrix &mat, int oddBit, int dir, int half_lattice_index, real coeff,
-                        real *const *const) const;
-
-  void addMatrixToField(const matrix &mat, int oddBit, int dir, int half_lattice_index, real coeff,
-                        matrix *const *const) const;
-
-  void storeMatrixToMomentumField(const matrix &mat, int oddBit, int dir, int half_lattice_index, real coeff,
-                                  real *const) const;
-  real getData(const real *const *const field, int idx, int dir, int oddBit, int offset, int hfv) const;
-  void addData(real *const *const field, int idx, int dir, int oddBit, int offset, real, int hfv) const;
-};
-
-// The rest of this reference (field sizes, Vh_ex) also assumes this radius, so it must stay in sync
-constexpr int force_ref_r = is_multi_gpu() ? 2 : 0;
-constexpr std::array<int, 4> force_ref_R = {force_ref_r, force_ref_r, force_ref_r, force_ref_r};
-
-static void checkForceRefRadius(const quda::GaugeField &field, const char *name)
-{
-  for (int d = 0; d < 4; d++) {
-    if (field.R()[d] != force_ref_R[d])
-      errorQuda("%s has extension radius %d in dimension %d, but this reference requires %d", name, field.R()[d], d,
-                force_ref_R[d]);
-  }
-}
-
-template <class real>
-void LoadStore<real>::loadMatrixFromField(const typename LoadStore<real>::matrix *const field, int oddBit,
-                                          int half_lattice_index, typename LoadStore<real>::matrix *const mat) const
-{
-  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
-  *mat = field[oddBit * hfv + half_lattice_index];
-}
-
-template <class real>
-void LoadStore<real>::loadMatrixFromField(const typename LoadStore<real>::matrix *const *const field, int oddBit, int dir,
-                                          int half_lattice_index, typename LoadStore<real>::matrix *const mat) const
-{
-  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
-  *mat = field[dir][oddBit * hfv + half_lattice_index];
-}
-
-template <class real>
-void LoadStore<real>::storeMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit,
-                                         int half_lattice_index, typename LoadStore<real>::matrix *const field) const
-{
-  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
-  field[oddBit * hfv + half_lattice_index] = mat;
-}
-
-template <class real>
-void LoadStore<real>::addMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit, int half_lattice_index,
-                                       real coeff, typename LoadStore<real>::matrix *const field) const
-{
-  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
-  field[oddBit * hfv + half_lattice_index] += coeff * mat;
-}
-
-template <class real>
-void LoadStore<real>::addMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit, int dir,
-                                       int half_lattice_index, real coeff,
-                                       typename LoadStore<real>::matrix *const *const field) const
-{
-  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
-  field[dir][oddBit * hfv + half_lattice_index] += coeff * mat;
-}
-
-template <class real>
-void LoadStore<real>::storeMatrixToMomentumField(const typename LoadStore<real>::matrix &mat, int oddBit, int dir,
-                                                 int half_lattice_index, real coeff, real *const field) const
-{
-  real *const mom_field = field + ((oddBit * half_volume + half_lattice_index) * 4 + dir) * 10;
-  mom_field[0] = (mat(0, 1).real() - mat(1, 0).real()) * 0.5 * coeff;
-  mom_field[1] = (mat(0, 1).imag() + mat(1, 0).imag()) * 0.5 * coeff;
-
-  mom_field[2] = (mat(0, 2).real() - mat(2, 0).real()) * 0.5 * coeff;
-  mom_field[3] = (mat(0, 2).imag() + mat(2, 0).imag()) * 0.5 * coeff;
-
-  mom_field[4] = (mat(1, 2).real() - mat(2, 1).real()) * 0.5 * coeff;
-  mom_field[5] = (mat(1, 2).imag() + mat(2, 1).imag()) * 0.5 * coeff;
-
-  const real temp = (mat(0, 0).imag() + mat(1, 1).imag() + mat(2, 2).imag()) * 0.3333333333333333333;
-  mom_field[6] = (mat(0, 0).imag() - temp) * coeff;
-  mom_field[7] = (mat(1, 1).imag() - temp) * coeff;
-  mom_field[8] = (mat(2, 2).imag() - temp) * coeff;
-  mom_field[9] = 0.0;
-}
-
-template <int oddBit> struct Locator {
-private:
-  int local_dim[4];
-  int volume;
-  int half_index;
-  int full_index;
-  int full_coord[4];
-  void getCoordsFromHalfIndex(int half_index, int coord[4]);
-  void getCoordsFromFullIndex(int full_index, int coord[4]);
-  void cache(int half_lattice_index); // caches the half-lattice index, full-lattice index,
-                                      // and full-lattice coordinates
-
-public:
-  Locator(const int dim[4]);
-  int getFullFromHalfIndex(int half_lattice_index);
-  int getNeighborFromFullIndex(int full_lattice_index, int dir, int *err = NULL);
-};
-
-template <int oddBit> Locator<oddBit>::Locator(const int dim[4]) : half_index(-1), full_index(-1)
-{
-  volume = 1;
-  for (int dir = 0; dir < 4; ++dir) {
-    local_dim[dir] = dim[dir];
-    volume *= local_dim[dir];
-  }
-}
-
-// Store the half_lattice index, works out and stores the full lattice index
-// and the coordinates.
-template <int oddBit> void Locator<oddBit>::getCoordsFromHalfIndex(int half_lattice_index, int coord[4])
-{
-  int E1 = local_dim[0] + (is_multi_gpu() ? 4 : 0);
-  int E2 = local_dim[1] + (is_multi_gpu() ? 4 : 0);
-  int E3 = local_dim[2] + (is_multi_gpu() ? 4 : 0);
-  // int E4 = local_dim[3] + (is_multi_gpu() ? 4 : 0);
-  int E1h = E1 / 2;
-
-  int z1 = half_lattice_index / E1h;
-  int x1h = half_lattice_index - z1 * E1h;
-  int z2 = z1 / E2;
-  coord[1] = z1 - z2 * E2;
-  coord[3] = z2 / E3;
-  coord[2] = z2 - coord[3] * E3;
-  int x1odd = (coord[1] + coord[2] + coord[3] + oddBit) & 1;
-  coord[0] = 2 * x1h + x1odd;
-}
-
-template <int oddBit> void Locator<oddBit>::getCoordsFromFullIndex(int full_lattice_index, int coord[4])
-{
-  int D1 = local_dim[0] + (is_multi_gpu() ? 4 : 0);
-  int D2 = local_dim[1] + (is_multi_gpu() ? 4 : 0);
-  int D3 = local_dim[2] + (is_multi_gpu() ? 4 : 0);
-  // int D4 = local_dim[3] + (is_multi_gpu() ? 4 : 0);
-  // int D1h = D1 / 2;
-
-  int z1 = full_lattice_index / D1;
-  coord[0] = full_lattice_index - z1 * D1;
-  int z2 = z1 / D2;
-  coord[1] = z1 - z2 * D2;
-  coord[3] = z2 / D3;
-  coord[2] = z2 - coord[3] * D3;
-}
-
-template <int oddBit> void Locator<oddBit>::cache(int half_lattice_index)
-{
-  half_index = half_lattice_index;
-  getCoordsFromHalfIndex(half_lattice_index, full_coord);
-  int x1odd = (full_coord[1] + full_coord[2] + full_coord[3] + oddBit) & 1;
-  full_index = 2 * half_lattice_index + x1odd;
-}
-
-template <int oddBit> int Locator<oddBit>::getFullFromHalfIndex(int half_lattice_index)
-{
-  if (half_index != half_lattice_index) cache(half_lattice_index);
-  return full_index;
-}
-
-// From full index return the neighbouring full index
-template <int oddBit> int Locator<oddBit>::getNeighborFromFullIndex(int full_lattice_index, int dir, int *err)
-{
-  if (err) *err = 0;
-
-  int coord[4];
-  int neighbor_index = 0;
-  getCoordsFromFullIndex(full_lattice_index, coord);
-  if constexpr (is_multi_gpu()) {
-    int E1 = local_dim[0] + 4;
-    int E2 = local_dim[1] + 4;
-    int E3 = local_dim[2] + 4;
-    int E4 = local_dim[3] + 4;
-    switch (dir) {
-    case 0: //+X
-      neighbor_index = full_lattice_index + 1;
-      if (err && (coord[0] == E1 - 1)) *err = 1;
-      break;
-    case 1: //+Y
-      neighbor_index = full_lattice_index + E1;
-      if (err && (coord[1] == E2 - 1)) *err = 1;
-      break;
-    case 2: //+Z
-      neighbor_index = full_lattice_index + E2 * E1;
-      if (err && (coord[2] == E3 - 1)) *err = 1;
-      break;
-    case 3: //+T
-      neighbor_index = full_lattice_index + E3 * E2 * E1;
-      if (err && (coord[3] == E4 - 1)) *err = 1;
-      break;
-    case 7: //-X
-      neighbor_index = full_lattice_index - 1;
-      if (err && (coord[0] == 0)) *err = 1;
-      break;
-    case 6: //-Y
-      neighbor_index = full_lattice_index - E1;
-      if (err && (coord[1] == 0)) *err = 1;
-      break;
-    case 5: //-Z
-      neighbor_index = full_lattice_index - E2 * E1;
-      if (err && (coord[2] == 0)) *err = 1;
-      break;
-    case 4: //-T
-      neighbor_index = full_lattice_index - E3 * E2 * E1;
-      if (err && (coord[3] == 0)) *err = 1;
-      break;
-    default: errorQuda("Neighbor index could not be determined"); break;
-    } // switch(dir)
-  } else {
-    switch (dir) {
-    case 0:
-      neighbor_index = (coord[0] == local_dim[0] - 1) ? full_lattice_index + 1 - local_dim[0] : full_lattice_index + 1;
-      break;
-    case 1:
-      neighbor_index = (coord[1] == local_dim[1] - 1) ? full_lattice_index + local_dim[0] * (1 - local_dim[1]) :
-                                                        full_lattice_index + local_dim[0];
-      break;
-    case 2:
-      neighbor_index = (coord[2] == local_dim[2] - 1) ?
-        full_lattice_index + local_dim[0] * local_dim[1] * (1 - local_dim[2]) :
-        full_lattice_index + local_dim[0] * local_dim[1];
-      break;
-    case 3:
-      neighbor_index = (coord[3] == local_dim[3] - 1) ?
-        full_lattice_index + local_dim[0] * local_dim[1] * local_dim[2] * (1 - local_dim[3]) :
-        full_lattice_index + local_dim[0] * local_dim[1] * local_dim[2];
-      break;
-    case 7: neighbor_index = (coord[0] == 0) ? full_lattice_index - 1 + local_dim[0] : full_lattice_index - 1; break;
-    case 6:
-      neighbor_index
-        = (coord[1] == 0) ? full_lattice_index - local_dim[0] * (1 - local_dim[1]) : full_lattice_index - local_dim[0];
-      break;
-    case 5:
-      neighbor_index = (coord[2] == 0) ? full_lattice_index - local_dim[0] * local_dim[1] * (1 - local_dim[2]) :
-                                         full_lattice_index - local_dim[0] * local_dim[1];
-      break;
-    case 4:
-      neighbor_index = (coord[3] == 0) ?
-        full_lattice_index - local_dim[0] * local_dim[1] * local_dim[2] * (1 - local_dim[3]) :
-        full_lattice_index - local_dim[0] * local_dim[1] * local_dim[2];
-      break;
-    default: errorQuda("Neighbor index could not be determined"); break;
-    } // switch(dir)
-    if (err) *err = 0;
-  }
-  return neighbor_index;
-}
-
 template <class real> struct PathCoefficients {
   real one;
   real three;
@@ -406,7 +112,7 @@ template <typename real> struct HisqStaplesForce {
     if (GOES_FORWARDS(sig)) {
       matrix colorMatW;
 
-      int idx = getIndexExtended(half_lattice_index, dim, oddBit, force_ref_R);
+      int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
       ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatW);
       ls.addMatrixToField(colorMatW, oddBit, sig, idx, coeff, output);
@@ -817,9 +523,9 @@ template <typename real> struct HisqStaplesForce {
 void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda::GaugeField &link,
                          quda::GaugeField *newOprod)
 {
-  checkForceRefRadius(oprod, "oprod");
-  checkForceRefRadius(link, "link");
-  checkForceRefRadius(*newOprod, "newOprod");
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
+  checkHostRefRadius(*newOprod, "newOprod");
 
   int X_[4];
   for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
@@ -853,7 +559,7 @@ template <class real> struct ComputeLongLinkField {
       matrix colorMatU, colorMatV, colorMatW, colorMatX, colorMatY, colorMatZ;
 
       int point_a, point_b, point_c, point_d, point_e;
-      int idx = getIndexExtended(half_lattice_index, dim, oddBit, force_ref_R);
+      int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
       int X = locator.getFullFromHalfIndex(idx);
       point_c = idx;
@@ -914,9 +620,9 @@ template <class real> struct ComputeLongLinkField {
 
 void hisqLongLinkForceCPU(double coeff, quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *newOprod)
 {
-  checkForceRefRadius(oprod, "oprod");
-  checkForceRefRadius(link, "link");
-  checkForceRefRadius(*newOprod, "newOprod");
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
+  checkHostRefRadius(*newOprod, "newOprod");
 
   int X_[4];
   for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
@@ -937,7 +643,7 @@ template <class real> struct CompleteForceField {
   {
     matrix colorMatX, colorMatY, linkW;
 
-    int idx = getIndexExtended(half_lattice_index, dim, oddBit, force_ref_R);
+    int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
     ls.loadMatrixFromField(link, oddBit, sig, idx, &linkW);
     ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatX);
@@ -969,8 +675,8 @@ template <class real> struct CompleteForceField {
 
 void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *mom)
 {
-  checkForceRefRadius(oprod, "oprod");
-  checkForceRefRadius(link, "link");
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
 
   int X_[4];
   for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
