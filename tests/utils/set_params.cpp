@@ -239,15 +239,40 @@ void setInvertParam(QudaInvertParam &inv_param)
   // together with a Schwarz preconditioner (see SolverParam::do_block_schwarz),
   // so without one the block sizes would be silently ignored and the solve would
   // not be decomposed at all: reject that combination instead.
+  //
+  // These are the options of a solve, not of the operator: the decomposition of
+  // the operator of a dslash test is requested with --dd-time / --dd-red-black /
+  // --dd-block-size (see add_dd_operator_option_group), which needs no
+  // preconditioner.  The two descriptions are set separately, so that a
+  // decomposition of the operator does not leak into the (unused) solver
+  // description through the region selector the two option groups share.
   if (precon_schwarz_type == QUDA_INVALID_SCHWARZ) {
-    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+    // dd_schwarz_block is a four-dimensional block size (std::array<int, 4>): the
+    // loop must not run to QUDA_MAX_DIM (6), since its entries beyond the fourth
+    // are the neighbouring globals of this translation unit
+    for (int i = 0; i < 4; i++) {
       if (dd_schwarz_block[i] > 0)
-        errorQuda("--dd-schwarz-block requires a Schwarz preconditioner, i.e. --precon-schwarz-type "
-                  "additive|multiplicative (without one the blocks are ignored)");
+        errorQuda("--dd-schwarz-block describes the decomposition of the block-Schwarz preconditioner, i.e. of a "
+                  "--precon-type gcr|ca-gcr|mr solve with --precon-schwarz-type additive|multiplicative: without such "
+                  "a preconditioner the blocks are ignored (the decomposition of the operator, e.g. of dslash_test, is "
+                  "requested with --dd-time / --dd-red-black / --dd-block-size instead)");
     }
+  } else {
+    // the block-Schwarz cycles are implemented by the GCR, CA-GCR and MR solvers
+    // (lib/inv_gcr_quda.cpp, lib/inv_ca_gcr.cpp and lib/inv_mr_quda.cpp): any
+    // other inner solver would ignore the block sizes, i.e. run undecomposed, so
+    // reject that combination as well
+    bool decomposed = false;
+    for (int i = 0; i < 4; i++) decomposed = decomposed || dd_schwarz_block[i] > 0;
+    if (decomposed && precon_type != QUDA_GCR_INVERTER && precon_type != QUDA_CA_GCR_INVERTER
+        && precon_type != QUDA_MR_INVERTER)
+      errorQuda("--dd-schwarz-block is only used by the block-Schwarz cycles of the GCR, CA-GCR and MR solvers, "
+                "i.e. --precon-type gcr|ca-gcr|mr: without one of them the blocks are ignored%s",
+                precon_type == QUDA_INVALID_INVERTER ? " (no --precon-type was given)" :
+                                                      " (the current --precon-type does not implement them)");
+    for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
+    inv_param.schwarz_blocks = dd_regions;
   }
-  for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
-  inv_param.schwarz_blocks = dd_regions;
 
   inv_param.madwf_diagonal_suppressor = madwf_diagonal_suppressor;
   inv_param.madwf_ls = madwf_ls;

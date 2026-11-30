@@ -119,7 +119,9 @@ extern "C" {
         QudaDDTimeCase).  The even-odd variant needs one of the four region cases
         or QUDA_DD_TIME_CASE_EVEN_ODD, the basic variant (every time slice
         active) always QUDA_DD_TIME_CASE_ALL; the type and the case have to
-        agree.  Ignored by the other types. */
+        agree.  newQudaInvertParam() initialises the case to the one of the basic
+        variant (QUDA_DD_TIME_CASE_ALL), so a request for the even-odd variant
+        selects its regions itself.  Ignored by the other types. */
     QudaDDTimeCase time_case;
 
     /** The block size per direction: a zero entry means that the direction is
@@ -147,9 +149,13 @@ extern "C" {
         any value is accepted.  Ignored by the other types. */
     int time_offset;
 
-    /** The red-black decomposition: whether the red blocks (default
-        QUDA_BOOLEAN_TRUE) and the black blocks are part of the active domain; at
-        least one of the two has to be active.  Ignored by the other types. */
+    /** The red-black decomposition: whether the red blocks and the black blocks
+        are part of the active domain; at least one of the two has to be active
+        (a decomposition without an active block colour would project away the
+        whole field).  newQudaInvertParam() sets both to QUDA_BOOLEAN_TRUE, while
+        a zero-initialised request has QUDA_BOOLEAN_FALSE (zero) in both members
+        and therefore has to name its active colour itself.  Ignored by the other
+        types. */
     QudaBoolean red_active;
     QudaBoolean black_active;
 

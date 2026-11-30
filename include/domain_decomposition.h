@@ -166,6 +166,7 @@ namespace quda
       case QUDA_DD_RED_BLACK: type_str = "red_black"; break;
       case QUDA_DD_TIME_BASIC: type_str = "time_basic"; break;
       case QUDA_DD_TIME_EVEN_ODD: type_str = "time_even_odd"; break;
+      case QUDA_DD_INVALID: type_str = "invalid"; break;
       }
       printfQuda("type = %d (%s)\n", type, type_str);
       for (int i = 0; i < (int)DD::size; i++)
@@ -399,7 +400,9 @@ namespace quda
 
     if (dd.type == QUDA_DD_RED_BLACK) {
       if (dd.red_active != QUDA_BOOLEAN_TRUE && dd.black_active != QUDA_BOOLEAN_TRUE)
-        errorQuda("A red-black domain decomposition needs an active block colour (red_active or black_active)");
+        errorQuda("A red-black domain decomposition needs an active block colour, i.e. red_active and/or black_active "
+                  "set to QUDA_BOOLEAN_TRUE (a zero-initialised request has QUDA_BOOLEAN_FALSE in both members; "
+                  "newQudaInvertParam() sets both)");
       bool decomposed = false;
       for (int i = 0; i < QUDA_MAX_DIM; i++) {
         if (dd.block_dim[i] < 0) errorQuda("Invalid block_dim[%d] = %d (must be non-negative)", i, dd.block_dim[i]);

@@ -327,6 +327,7 @@ TEST(DomainDecomposition, InterfaceParam)
   EXPECT_EQ(defaults.dd.type, QUDA_DD_NO);
   EXPECT_TRUE(!quda::dd_param(defaults.dd));
   for (int i = 0; i < QUDA_MAX_DIM; i++) EXPECT_EQ(defaults.dd.block_dim[i], 0) << i;
+  EXPECT_EQ(defaults.dd.time_case, QUDA_DD_TIME_CASE_ALL); // the case of the basic variant
   EXPECT_EQ(defaults.dd.time_frozen_width, 0);
   EXPECT_EQ(defaults.dd.time_offset, 0);
   EXPECT_EQ(defaults.dd.red_active, QUDA_BOOLEAN_TRUE);
@@ -350,12 +351,16 @@ TEST(DomainDecomposition, InterfaceParam)
   EXPECT_EQ(static_cast<int>(QUDA_DD_TIME_CASE_ALL), 5);
 
   // A red-black request maps onto the flags of the red-black decomposition, i.e.
-  // it is the decomposition the equivalent DD flags describe
-  QudaDDParam red_black = {};
+  // it is the decomposition the equivalent DD flags describe.  The request starts
+  // from the defaults of newQudaInvertParam(), which activates both block colours;
+  // a zero-initialised request has QUDA_BOOLEAN_FALSE (zero) in both of them, so it
+  // has to name its active colours itself: a decomposition without an active colour
+  // would project away the whole field, which check_dd_param rejects
+  QudaDDParam red_black = newQudaInvertParam().dd;
   red_black.type = QUDA_DD_RED_BLACK;
   red_black.block_dim[0] = 4;
   red_black.block_dim[1] = 8;
-  red_black.black_active = QUDA_BOOLEAN_FALSE;
+  red_black.black_active = QUDA_BOOLEAN_FALSE; // red blocks only
   red_black.no_block_hopping = QUDA_BOOLEAN_TRUE;
   const quda::DDParam red_black_dd = quda::dd_param(red_black);
   EXPECT_EQ(red_black_dd.type, QUDA_DD_RED_BLACK);
