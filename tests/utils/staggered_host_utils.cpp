@@ -5,7 +5,7 @@
 #include <short.h>
 
 // QUDA headers
-#include <unitarization_links.h>
+#include <gauge_field.h>
 #include <qio_field.h>
 
 // External headers
@@ -15,6 +15,7 @@
 #include "host_utils.h"
 #include "command_line_params.h"
 #include "dslash_reference.h"
+#include "unitarize_reference.h"
 
 #define XUP 0
 #define YUP 1
@@ -488,7 +489,7 @@ void computeHISQLinksCPU(void **fatlink, void **longlink, void **fatlink_eps, vo
   quda::GaugeField *cpuWLink = quda::GaugeField::Create(gParam);
 
   // unitarize
-  unitarizeLinksCPU(*cpuWLink, *cpuVLink);
+  unitarize_links_reference(*cpuWLink, *cpuVLink);
 
   // Copy back into "w_reflink"
   reorderMILCtoQDP(w_reflink, cpuWLink->data(), V, gauge_site_size, prec, prec);

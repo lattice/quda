@@ -7,7 +7,6 @@
 #include <quda.h>
 #include <quda_internal.h>
 #include <gauge_field.h>
-#include <unitarization_links.h>
 
 #include "index_utils.hpp"
 #include "host_utils.h"

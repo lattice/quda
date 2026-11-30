@@ -483,6 +483,25 @@ bool is_unitary(const Matrix<3, std::complex<real>> &inv, const Matrix<3, std::c
 }
 
 /**
+ * @brief Project a complex 3x3 matrix onto U(3), u -> u (u^dagger u)^{-1/2}, using the Newton iteration for the
+ * unitary factor of its polar decomposition.
+ *
+ * @param[in,out] u Matrix to project, which must be non-singular.
+ * @param[in] tol Unitarity tolerance.
+ * @return Whether the projection reached the tolerance within 100 iterations.
+ */
+template <typename real> bool polar_u3(Matrix<3, std::complex<real>> &u, real tol)
+{
+  auto inv = u.inverse();
+  for (int i = 0; i < 100; i++) {
+    u = static_cast<real>(0.5) * (u + conj(inv));
+    inv = u.inverse();
+    if (is_unitary(inv, u, tol)) return true;
+  }
+  return false;
+}
+
+/**
  * @brief Project a complex 3x3 matrix onto SU(3) using polar decomposition.
  *
  * @param[in,out] u Matrix to project.
@@ -490,17 +509,11 @@ bool is_unitary(const Matrix<3, std::complex<real>> &inv, const Matrix<3, std::c
  */
 template <typename real> void polar_su3(Matrix<3, std::complex<real>> &u, real tol)
 {
-  auto out = u;
-  auto inv = u.inverse();
-  int i = 0;
-  do {
-    out = static_cast<real>(0.5) * (out + conj(inv));
-    inv = out.inverse();
-  } while (!is_unitary(inv, out, tol) && ++i < 100);
+  polar_u3(u, tol);
 
-  const auto det = out.determinant();
+  const auto det = u.determinant();
   const auto mod = std::pow(std::norm(det), static_cast<real>(-1.0 / 6.0));
-  u = std::polar(mod, -std::arg(det) / static_cast<real>(3.0)) * out;
+  u = std::polar(mod, -std::arg(det) / static_cast<real>(3.0)) * u;
 }
 
 template <int N, class T> struct Identity {

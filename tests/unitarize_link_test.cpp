@@ -10,6 +10,7 @@
 #include <command_line_params.h>
 #include "misc.h"
 #include "test.h"
+#include "unitarize_reference.h"
 #include "util_quda.h"
 #include "llfat.h"
 #include <unitarization_links.h>
@@ -40,7 +41,7 @@ const double unittol = (prec == QUDA_DOUBLE_PRECISION) ? 1e-10 : 1e-6;
 
 TEST(unitarization, verify)
 {
-  unitarizeLinksCPU(*cpuULink, *cpuFatLink);
+  unitarize_links_reference(*cpuULink, *cpuFatLink);
   cudaResult->copy(*cudaULink);
 
   int res = compare_floats(cudaResult->data(), cpuULink->data(), 4 * cudaResult->Volume() * gauge_site_size, unittol,
