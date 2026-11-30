@@ -187,7 +187,18 @@ namespace quda
           dd_param = fdd;
           dd = BlasDD(fdd);
         } else if (!dd_param.match(fdd)) {
-          errorQuda("Inconsistent domain decomposition in BLAS (type %d != %d)", fdd.type, dd_param.type);
+          errorQuda("Inconsistent domain decomposition in BLAS: the fields describe different decompositions "
+                    "(type %d vs %d; block sizes, widths, offsets or cases differ)",
+                    fdd.type, dd_param.type);
+        } else if (dd_param.type == QUDA_DD_RED_BLACK &&
+                   (dd_param.is(DD::red_active) != fdd.is(DD::red_active) ||
+                    dd_param.is(DD::black_active) != fdd.is(DD::black_active))) {
+          // DDParam::match does not compare the active block colours (upstream
+          // semantics): they define the active domain, so two fields that differ
+          // in them would make the skipped sites ill-defined
+          errorQuda("Inconsistent block colours in BLAS (red_active %d vs %d, black_active %d vs %d)",
+                    dd_param.is(DD::red_active), fdd.is(DD::red_active), dd_param.is(DD::black_active),
+                    fdd.is(DD::black_active));
         }
       }
     }
