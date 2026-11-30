@@ -1,39 +1,28 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <sys/time.h>
+
+#include <gtest/gtest.h>
 
 #include "quda.h"
 #include "host_utils.h"
-#include "llfat_utils.h"
 #include <command_line_params.h>
+#include "index_utils.hpp"
+#include "llfat_reference.h"
 #include "misc.h"
 #include "util_quda.h"
 #include "malloc_quda.h"
 
-#ifdef MULTI_GPU
-#include "comm_quda.h"
-#endif
-
 #define TDIFF(a, b) (b.tv_sec - a.tv_sec + 0.000001 * (b.tv_usec - a.tv_usec))
 
-// Note: this test manually overrides the precision to double precision
-//       because the reference code is written in double precision...
 static QudaGaugeFieldOrder gauge_order = QUDA_MILC_GAUGE_ORDER;
 
-static void llfat_test()
+TEST(llfat, verify)
 {
-  QudaGaugeParam qudaGaugeParam;
-#ifdef MULTI_GPU
-  void *ghost_sitelink[4];
-  void *ghost_sitelink_diag[n_ghost_diag];
-#endif
-
-  initQuda(device_ordinal);
-
   cpu_prec = prec;
   host_gauge_data_type_size = cpu_prec;
-  qudaGaugeParam = newQudaGaugeParam();
+  QudaGaugeParam qudaGaugeParam = newQudaGaugeParam();
 
   qudaGaugeParam.anisotropy = 1.0;
 
@@ -54,72 +43,18 @@ static void llfat_test()
   qudaGaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   qudaGaugeParam.gauge_fix = QUDA_GAUGE_FIXED_NO;
 
-  void *fatlink = host_pinned_malloc(4 * V * gauge_site_size * host_gauge_data_type_size);
-  void *longlink = host_pinned_malloc(4 * V * gauge_site_size * host_gauge_data_type_size);
+  const size_t bytes = V * gauge_site_size * host_gauge_data_type_size;
+
+  void *fatlink = host_pinned_malloc(4 * bytes);
+  void *longlink = host_pinned_malloc(4 * bytes);
 
   void *sitelink[4];
-  for (int i = 0; i < 4; i++) sitelink[i] = host_pinned_malloc(V * gauge_site_size * host_gauge_data_type_size);
-
-  void *sitelink_ex[4];
-  for (int i = 0; i < 4; i++) sitelink_ex[i] = host_pinned_malloc(V_ex * gauge_site_size * host_gauge_data_type_size);
-
-  void *milc_sitelink;
-  milc_sitelink = (void *)safe_malloc(4 * V * gauge_site_size * host_gauge_data_type_size);
-
-  void *milc_sitelink_ex;
-  milc_sitelink_ex = (void *)safe_malloc(4 * V_ex * gauge_site_size * host_gauge_data_type_size);
-
+  for (int i = 0; i < 4; i++) sitelink[i] = host_pinned_malloc(bytes);
   createSiteLinkCPU(sitelink, qudaGaugeParam.cpu_prec, SiteLinkType::SITELINK_PHASE_MILC);
+
+  void *milc_sitelink = safe_malloc(4 * bytes);
   if (gauge_order == QUDA_MILC_GAUGE_ORDER)
     reorderQDPtoMILC(milc_sitelink, sitelink, V, gauge_site_size, qudaGaugeParam.cpu_prec, qudaGaugeParam.cpu_prec);
-
-  int X1 = Z[0];
-  int X2 = Z[1];
-  int X3 = Z[2];
-  int X4 = Z[3];
-
-#pragma omp parallel for
-  for (int i = 0; i < V_ex; i++) {
-    int sid = i;
-    int oddBit = 0;
-    if (i >= Vh_ex) {
-      sid = i - Vh_ex;
-      oddBit = 1;
-    }
-
-    int za = sid / E1h;
-    int x1h = sid - za * E1h;
-    int zb = za / E2;
-    int x2 = za - zb * E2;
-    int x4 = zb / E3;
-    int x3 = zb - x4 * E3;
-    int x1odd = (x2 + x3 + x4 + oddBit) & 1;
-    int x1 = 2 * x1h + x1odd;
-
-    if (x1 < 2 || x1 >= X1 + 2 || x2 < 2 || x2 >= X2 + 2 || x3 < 2 || x3 >= X3 + 2 || x4 < 2 || x4 >= X4 + 2) {
-#ifdef MULTI_GPU
-      continue;
-#endif
-    }
-
-    x1 = (x1 - 2 + X1) % X1;
-    x2 = (x2 - 2 + X2) % X2;
-    x3 = (x3 - 2 + X3) % X3;
-    x4 = (x4 - 2 + X4) % X4;
-
-    int idx = (x4 * X3 * X2 * X1 + x3 * X2 * X1 + x2 * X1 + x1) >> 1;
-    if (oddBit) { idx += Vh; }
-    for (int dir = 0; dir < 4; dir++) {
-      char *src = (char *)sitelink[dir];
-      char *dst = (char *)sitelink_ex[dir];
-      memcpy(dst + i * gauge_site_size * host_gauge_data_type_size,
-             src + idx * gauge_site_size * host_gauge_data_type_size, gauge_site_size * host_gauge_data_type_size);
-
-      // milc ordering
-      memcpy((char *)milc_sitelink_ex + (i * 4 + dir) * gauge_site_size * host_gauge_data_type_size,
-             src + idx * gauge_site_size * host_gauge_data_type_size, gauge_site_size * host_gauge_data_type_size);
-    } // dir
-  }   // i
 
   double act_path_coeff[6];
   for (int i = 0; i < 6; i++) { act_path_coeff[i] = 0.1 * i; }
@@ -128,122 +63,52 @@ static void llfat_test()
   // the first one is for creating the cpu/cuda data structures
   struct timeval t0, t1;
 
-  void *longlink_ptr = longlink;
-  {
-    printfQuda("Tuning...\n");
-    computeKSLinkQuda(fatlink, longlink_ptr, NULL, milc_sitelink, act_path_coeff, &qudaGaugeParam);
-  }
+  printfQuda("Tuning...\n");
+  computeKSLinkQuda(fatlink, longlink, NULL, milc_sitelink, act_path_coeff, &qudaGaugeParam);
 
   printfQuda("Running %d iterations of computation\n", niter);
   gettimeofday(&t0, NULL);
   for (int i = 0; i < niter; i++)
-    computeKSLinkQuda(fatlink, longlink_ptr, NULL, milc_sitelink, act_path_coeff, &qudaGaugeParam);
+    computeKSLinkQuda(fatlink, longlink, NULL, milc_sitelink, act_path_coeff, &qudaGaugeParam);
   gettimeofday(&t1, NULL);
 
   double secs = TDIFF(t0, t1);
 
-  void *fat_reflink[4];
-  void *long_reflink[4];
-  for (int i = 0; i < 4; i++) {
-    fat_reflink[i] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
-    long_reflink[i] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
-  }
-
   if (verify_results) {
+    quda::GaugeFieldParam param(qudaGaugeParam, nullptr, QUDA_GENERAL_LINKS);
+    param.location = QUDA_CPU_FIELD_LOCATION;
+    param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    param.create = QUDA_NULL_FIELD_CREATE;
+    param.order = QUDA_QDP_GAUGE_ORDER;
+    param.reconstruct = QUDA_RECONSTRUCT_NO;
 
-    // FIXME: we have this complication because references takes coeff as float/double
-    //        depending on the precision while the GPU code aways take coeff as double
-    void *coeff;
-    double coeff_dp[6];
-    float coeff_sp[6];
-    for (int i = 0; i < 6; i++) coeff_sp[i] = coeff_dp[i] = act_path_coeff[i];
-    coeff = (prec == QUDA_DOUBLE_PRECISION) ? (void *)coeff_dp : (void *)coeff_sp;
-
-#ifdef MULTI_GPU
-    int optflag = 0;
-    // we need x,y,z site links in the back and forward T slice
-    // so it is 3*2*Vs_t
-    int Vs[4] = {Vs_x, Vs_y, Vs_z, Vs_t};
-    for (int i = 0; i < 4; i++)
-      ghost_sitelink[i] = safe_malloc(8 * Vs[i] * gauge_site_size * host_gauge_data_type_size);
-
-    /*
-       nu |     |
-          |_____|
-            mu
-    */
-
-    for (int nu = 0; nu < 4; nu++) {
-      for (int mu = 0; mu < 4; mu++) {
-        if (nu == mu) {
-          ghost_sitelink_diag[nu * 4 + mu] = NULL;
-        } else {
-          // the other directions
-          int dir1, dir2;
-          for (dir1 = 0; dir1 < 4; dir1++) {
-            if (dir1 != nu && dir1 != mu) { break; }
-          }
-          for (dir2 = 0; dir2 < 4; dir2++) {
-            if (dir2 != nu && dir2 != mu && dir2 != dir1) { break; }
-          }
-          ghost_sitelink_diag[nu * 4 + mu] = safe_malloc(Z[dir1] * Z[dir2] * gauge_site_size * host_gauge_data_type_size);
-          memset(ghost_sitelink_diag[nu * 4 + mu], 0, Z[dir1] * Z[dir2] * gauge_site_size * host_gauge_data_type_size);
-        }
-      }
+    quda::GaugeFieldParam param_ex(param);
+    param_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+    for (int d = 0; d < 4; d++) {
+      param_ex.r[d] = host_ref_R[d];
+      param_ex.x[d] = param.x[d] + 2 * param_ex.r[d];
     }
 
-    quda::lat_dim_t X = {qudaGaugeParam.X[0], qudaGaugeParam.X[1], qudaGaugeParam.X[2], qudaGaugeParam.X[3]};
-    exchange_cpu_sitelink(X, sitelink, ghost_sitelink, ghost_sitelink_diag, qudaGaugeParam.cpu_prec, &qudaGaugeParam,
-                          optflag);
-    llfat_reference_mg(fat_reflink, sitelink, ghost_sitelink, ghost_sitelink_diag, qudaGaugeParam.cpu_prec, coeff);
+    quda::GaugeField link(param), reference(param), result(param);
+    quda::GaugeField link_ex(param_ex), reference_ex(param_ex);
+    for (int d = 0; d < 4; d++) memcpy(link.data(d), sitelink[d], bytes);
+    copyExtendedGauge(link_ex, link, QUDA_CPU_FIELD_LOCATION);
+    link_ex.exchangeExtendedGhost(link_ex.R(), true);
 
-    {
-      quda::lat_dim_t R = {2, 2, 2, 2};
-      exchange_cpu_sitelink_ex(X, R, sitelink_ex, QUDA_QDP_GAUGE_ORDER, qudaGaugeParam.cpu_prec, 0, 4);
-      computeLongLinkCPU(long_reflink, sitelink_ex, qudaGaugeParam.cpu_prec, coeff);
-    }
-#else
-    llfat_reference(fat_reflink, sitelink, qudaGaugeParam.cpu_prec, coeff);
-    computeLongLinkCPU(long_reflink, sitelink, qudaGaugeParam.cpu_prec, coeff);
-#endif
+    const double tol = getTolerance(prec);
+    auto result_array = result.data_array<void *>();
 
-  } // verify_results
+    computeFatLinkCPU(reference_ex, link_ex, act_path_coeff);
+    copyExtendedGauge(reference, reference_ex, QUDA_CPU_FIELD_LOCATION);
+    reorderMILCtoQDP(result_array.data, fatlink, V, gauge_site_size, qudaGaugeParam.cpu_prec, qudaGaugeParam.cpu_prec);
+    auto [fat_pass, fat_level] = compare_link_fields(result, "GPU results: ", reference, "CPU reference results:", tol);
+    EXPECT_TRUE(fat_pass) << "Fat links do not agree with the CPU reference (accuracy level " << fat_level << ")";
 
-  // format change for fatlink and longlink
-  void *myfatlink[4];
-  void *mylonglink[4];
-  for (int i = 0; i < 4; i++) {
-    myfatlink[i] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
-    mylonglink[i] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
-    memset(myfatlink[i], 0, V * gauge_site_size * host_gauge_data_type_size);
-    memset(mylonglink[i], 0, V * gauge_site_size * host_gauge_data_type_size);
-  }
-
-  reorderMILCtoQDP(myfatlink, fatlink, V, gauge_site_size, qudaGaugeParam.cpu_prec, qudaGaugeParam.cpu_prec);
-  reorderMILCtoQDP(mylonglink, longlink, V, gauge_site_size, qudaGaugeParam.cpu_prec, qudaGaugeParam.cpu_prec);
-
-  if (verify_results) {
-    double tol = 1e-3;
-
-    printfQuda("Checking fat links...\n");
-    int res = 1;
-    for (int dir = 0; dir < 4; dir++) {
-      res &= compare_floats(fat_reflink[dir], myfatlink[dir], V * gauge_site_size, tol, qudaGaugeParam.cpu_prec);
-    }
-
-    strong_check_link(myfatlink, "GPU results: ", fat_reflink, "CPU reference results:", V, qudaGaugeParam.cpu_prec);
-
-    printfQuda("Fat-link test %s\n\n", (1 == res) ? "PASSED" : "FAILED");
-
-    printfQuda("Checking long links...\n");
-    res = 1;
-    for (int dir = 0; dir < 4; ++dir) {
-      res &= compare_floats(long_reflink[dir], mylonglink[dir], V * gauge_site_size, tol, qudaGaugeParam.cpu_prec);
-    }
-
-    strong_check_link(mylonglink, "GPU results: ", long_reflink, "CPU reference results:", V, qudaGaugeParam.cpu_prec);
-
-    printfQuda("Long-link test %s\n\n", (1 == res) ? "PASSED" : "FAILED");
+    computeLongLinkCPU(reference_ex, link_ex, act_path_coeff);
+    copyExtendedGauge(reference, reference_ex, QUDA_CPU_FIELD_LOCATION);
+    reorderMILCtoQDP(result_array.data, longlink, V, gauge_site_size, qudaGaugeParam.cpu_prec, qudaGaugeParam.cpu_prec);
+    auto [long_pass, long_level] = compare_link_fields(result, "GPU results: ", reference, "CPU reference results:", tol);
+    EXPECT_TRUE(long_pass) << "Long links do not agree with the CPU reference (accuracy level " << long_level << ")";
   }
 
   int volume = qudaGaugeParam.X[0] * qudaGaugeParam.X[1] * qudaGaugeParam.X[2] * qudaGaugeParam.X[3];
@@ -253,37 +118,10 @@ static void llfat_test()
   double perf = flops * volume / (secs * 1024 * 1024 * 1024);
   printfQuda("link computation time =%.2f ms, flops= %.2f Gflops\n", (secs * 1000) / niter, perf);
 
-  for (int i = 0; i < 4; i++) {
-    host_free(myfatlink[i]);
-    host_free(mylonglink[i]);
-  }
-
-#ifdef MULTI_GPU
-  if (verify_results) {
-    for (int i = 0; i < 4; i++) {
-      host_free(ghost_sitelink[i]);
-      for (int j = 0; j < 4; j++) {
-        if (i == j) continue;
-        host_free(ghost_sitelink_diag[i * 4 + j]);
-      }
-    }
-  }
-#endif
-
-  for (int i = 0; i < 4; i++) {
-    host_free(sitelink[i]);
-    host_free(sitelink_ex[i]);
-    host_free(fat_reflink[i]);
-    host_free(long_reflink[i]);
-  }
+  for (int i = 0; i < 4; i++) host_free(sitelink[i]);
   host_free(fatlink);
   host_free(longlink);
-  if (milc_sitelink) host_free(milc_sitelink);
-  if (milc_sitelink_ex) host_free(milc_sitelink_ex);
-#ifdef MULTI_GPU
-  exchange_llfat_cleanup();
-#endif
-  endQuda();
+  host_free(milc_sitelink);
 }
 
 static void display_test_info()
@@ -297,23 +135,18 @@ static void display_test_info()
   printfQuda("Grid partition info:     X  Y  Z  T\n");
   printfQuda("                         %d  %d  %d  %d\n", dimPartitioned(0), dimPartitioned(1), dimPartitioned(2),
              dimPartitioned(3));
-
-  return;
 }
 
 int main(int argc, char **argv)
 {
+  ::testing::InitGoogleTest(&argc, argv);
 
   // default to 18 reconstruct, 8^3 x 8
   link_recon = QUDA_RECONSTRUCT_NO;
   xdim = ydim = zdim = tdim = 8;
   cpu_prec = prec = QUDA_DOUBLE_PRECISION;
 
-  // command line options
   auto app = make_app();
-  // add_eigen_option_group(app);
-  // add_deflation_option_group(app);
-  // add_multigrid_option_group(app);
   CLI::TransformPairs<QudaGaugeFieldOrder> gauge_order_map {{"milc", QUDA_MILC_GAUGE_ORDER},
                                                             {"qdp", QUDA_QDP_GAUGE_ORDER}};
   app->add_option("--gauge-order", gauge_order, "")->transform(CLI::QUDACheckedTransformer(gauge_order_map));
@@ -324,7 +157,15 @@ int main(int argc, char **argv)
   }
 
   initComms(argc, argv, gridsize_from_cmdline);
+  initQuda(device_ordinal);
   display_test_info();
-  llfat_test();
+
+  ::testing::TestEventListeners &listeners = ::testing::UnitTest::GetInstance()->listeners();
+  if (quda::comm_rank() != 0) { delete listeners.Release(listeners.default_result_printer()); }
+
+  int test_rc = RUN_ALL_TESTS();
+
+  endQuda();
   finalizeComms();
+  return test_rc;
 }

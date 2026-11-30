@@ -21,6 +21,7 @@
 #include "hisq_force_reference.h"
 #include "momentum_force_reference.h"
 #include "momentum_utils.h"
+#include "llfat_reference.h"
 #include "unitarize_reference.h"
 
 using namespace quda;
@@ -269,8 +270,6 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
     reorderMILCtoQDP(qdp_fatlink_eps, fatlink_eps, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
     reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
   }
-
-  if constexpr (is_multi_gpu()) exchange_llfat_cleanup();
 
   links_valid = true;
 }
@@ -816,7 +815,6 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   host_free(milc_u_tp);
   host_free(vlink_milc);
   host_free(wlink_milc);
-  if constexpr (is_multi_gpu()) exchange_llfat_cleanup();
 
   // ---- 3. Spinor and outer products ----
   ColorSpinorParam qParam(interfaceQuark);

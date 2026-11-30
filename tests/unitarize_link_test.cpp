@@ -183,9 +183,6 @@ static int unitarize_link_test(int &test_rc)
   host_free(num_failures_h);
 
   host_free(inlink);
-#ifdef MULTI_GPU
-  exchange_llfat_cleanup();
-#endif
 
   printfQuda("Unitarization time: %g ms\n", TDIFF(t0, t1) * 1000);
   return num_failures;

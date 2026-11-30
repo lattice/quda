@@ -10,6 +10,7 @@
 #include <host_utils.h>
 #include <command_line_params.h>
 #include <misc.h>
+#include <llfat_reference.h>
 #include <unitarization_links.h>
 #include <ks_improved_force.h>
 
@@ -227,10 +228,6 @@ struct HisqStencilTestWrapper {
         qdp_longlink_eps[i] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
       }
     }
-
-#ifdef MULTI_GPU
-    exchange_llfat_cleanup();
-#endif
 
     eps_naik = eps_naik_test;
     n_naiks = n_naiks_test;

@@ -1691,6 +1691,11 @@ add_test(NAME su3
 foreach(prec IN LISTS TEST_PRECS)
 
   if(QUDA_DIRAC_STAGGERED)
+    add_test(NAME llfat_${prec}
+             COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:llfat_test> ${MPIEXEC_POSTFLAGS}
+                     --dim 2 4 6 8 --prec ${prec}
+                     --gtest_output=xml:llfat_test_${prec}.xml)
+
     add_test(NAME unitarize_link_${prec}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:unitarize_link_test> ${MPIEXEC_POSTFLAGS}
                      --dim 2 4 6 8 --prec ${prec}

@@ -7,10 +7,6 @@ template <typename real> struct su3_vector {
   std::complex<real> e[3];
 };
 
-void llfat_reference(void **fatlink, void **sitelink, QudaPrecision prec, void *act_path_coeff);
-void llfat_reference_mg(void **fatlink, void **sitelink, void **ghost_sitelink, void **ghost_sitelink_diag,
-                        QudaPrecision prec, void *act_path_coeff);
-
 template <typename su3_matrix, typename Real> void llfat_scalar_mult_su3_matrix(su3_matrix *a, Real s, su3_matrix *b)
 {
   for (int i = 0; i < 3; i++)

@@ -7,7 +7,6 @@ target_sources(
   host_blas.cpp
   host_utils.cpp
   index_utils.cpp
-  llfat_utils.cpp
   misc.cpp
   momentum_utils.cpp
   set_params.cpp
