@@ -21,6 +21,7 @@
 #include "hisq_force_reference.h"
 #include "momentum_force_reference.h"
 #include "momentum_utils.h"
+#include "unitarize_reference.h"
 
 using namespace quda;
 
@@ -28,6 +29,8 @@ using namespace quda;
 // occasionally make the fattened V nearly singular, and the force reunitarization then amplifies GPU/CPU rounding
 // differences beyond the check's tolerance. A moderately rough Gaussian field avoids this.
 static constexpr GaugeInputMode default_gauge_input = GaugeInputMode::GAUSSIAN_SU3;
+
+static constexpr double hisq_force_filter = 5e-5;
 
 static std::array<std::array<double, 6>, 3> act_paths;
 
@@ -370,7 +373,7 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
   if (cuda_link_recon != QUDA_RECONSTRUCT_NO && cuda_link_recon != QUDA_RECONSTRUCT_13)
     cuda_link_recon = QUDA_RECONSTRUCT_NO;
 
-  fermion_force::setUnitarizeForceConstants(1e-14, 5e-5, 1e-10, true, false, 1e-8, 1e-8);
+  fermion_force::setUnitarizeForceConstants(1e-14, hisq_force_filter, 1e-10, true, false, 1e-8, 1e-8);
 
   QudaGaugeParam forceGaugeParam = newQudaGaugeParam();
   for (int d = 0; d < 4; d++) forceGaugeParam.X[d] = gauge_param.X[d];
@@ -776,7 +779,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   size_t gsize = V * gauge_site_size * host_prec;
   size_t field_bytes_hp = 4 * gsize;
 
-  fermion_force::setUnitarizeForceConstants(1e-14, 5e-5, 1e-10, true, false, 1e-8, 1e-8);
+  fermion_force::setUnitarizeForceConstants(1e-14, hisq_force_filter, 1e-10, true, false, 1e-8, 1e-8);
 
   // ---- 1. Fresh U links (QDP order, host precision) ----
   void *qdp_u[4];
@@ -982,7 +985,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   GaugeFieldParam unitResParam(gParam);
   unitResParam.create = QUDA_NULL_FIELD_CREATE;
   GaugeField cpuUnitResult(unitResParam);
-  fermion_force::unitarizeForceCPU(cpuUnitResult, localForce, cpuV);
+  unitarize_force_reference(cpuUnitResult, localForce, cpuV, hisq_force_filter);
 
   // Fat7 staples
   localForce_ex.zero();
@@ -1104,7 +1107,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   GaugeFieldParam cpuResultParam(*cpuForce);
   cpuResultParam.create = QUDA_NULL_FIELD_CREATE;
   GaugeField cpuUnitResult(cpuResultParam);
-  fermion_force::unitarizeForceCPU(cpuUnitResult, *cpuForce, *cpuGauge);
+  unitarize_force_reference(cpuUnitResult, *cpuForce, *cpuGauge, hisq_force_filter);
 
   {
     SCOPED_TRACE("force_unitarize");
