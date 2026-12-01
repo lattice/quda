@@ -45,8 +45,6 @@ struct GSmearTime { // DslashTime
 
 struct StaggeredGSmearTestWrapper { //
 
-  bool is_ctest = false;
-
   // Allocate host staggered gauge fields
   void *qdp_inlink[4] = {nullptr, nullptr, nullptr, nullptr};
   void *qdp_twolnk[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -100,21 +98,6 @@ struct StaggeredGSmearTestWrapper { //
     }
     default: errorQuda("Test type not defined");
     }
-  }
-
-  void init_ctest_once()
-  {
-    static bool has_been_called = false;
-    if (has_been_called) { errorQuda("This function is not supposed to be called twice.\n"); }
-    is_ctest = true; // Is being used in dslash_ctest.
-    has_been_called = true;
-  }
-
-  void end_ctest_once()
-  {
-    static bool has_been_called = false;
-    if (has_been_called) { errorQuda("This function is not supposed to be called twice.\n"); }
-    has_been_called = true;
   }
 
   /**

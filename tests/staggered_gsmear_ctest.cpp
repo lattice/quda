@@ -118,7 +118,6 @@ int main(int argc, char **argv)
   if (link_recon != QUDA_RECONSTRUCT_NO) errorQuda("Reconstruct %d is not supported", link_recon);
 
   initComms(argc, argv, gridsize_from_cmdline);
-  // initialized once for all three test suites, since host reductions fail after QUDA is ended and reinitialized
   initQuda(device_ordinal);
 
   argc_copy = argc;
