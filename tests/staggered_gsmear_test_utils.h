@@ -117,7 +117,15 @@ struct StaggeredGSmearTestWrapper { //
     has_been_called = true;
   }
 
-  void init_ctest(int argc, char **argv, int precision, QudaReconstructType link_recon_)
+  /**
+   * @brief Set up a test case of staggered_gsmear_ctest, with the device precision of the case and the remaining
+   * options from the command-line globals.
+   *
+   * @param[in] argc Command-line argument count
+   * @param[in] argv Command-line arguments
+   * @param[in] prec Device precision
+   */
+  void init_ctest(int argc, char **argv, QudaPrecision prec)
   {
     gauge_param = newQudaGaugeParam();
     inv_param = newQudaInvertParam();
@@ -130,17 +138,12 @@ struct StaggeredGSmearTestWrapper { //
 
     setStaggeredInvertParam(inv_param);
 
-    auto prec = getPrecision(precision);
-    setVerbosity(QUDA_SUMMARIZE);
-
     gauge_param.cuda_prec = prec;
     gauge_param.cuda_prec_sloppy = prec;
     gauge_param.cuda_prec_precondition = prec;
     gauge_param.cuda_prec_refinement_sloppy = prec;
 
     inv_param.cuda_prec = prec;
-
-    link_recon = link_recon_;
 
     init(argc, argv);
   }
