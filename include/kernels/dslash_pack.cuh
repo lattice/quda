@@ -396,7 +396,7 @@ namespace quda
         case 2: this->operator()<2, n_src_tile>(arg, src_s_idx, parity); break;
         }
       } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<n_src_tile - 1>(arg, src_s_block, parity);
+        operator()<n_src_tile - 1>(arg, src_s_block, parity, twist_pack);
       }
     }
   };
