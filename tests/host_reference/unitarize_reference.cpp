@@ -9,44 +9,6 @@
 
 template <typename real> using matrix = Matrix<3, std::complex<real>>;
 
-/**
- * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
- *
- * @tparam real Floating-point type of the field.
- * @param[in] u Host gauge field.
- * @param[in] i Site index, in [0, u.Volume()).
- * @param[in] dir Direction of the link.
- * @return Pointer to the link at site i in direction dir.
- */
-template <typename real> matrix<real> *get_link(quda::GaugeField &u, size_t i, int dir)
-{
-  switch (u.Order()) {
-  case QUDA_QDP_GAUGE_ORDER: return u.data<matrix<real> *>(dir) + i;
-  case QUDA_MILC_GAUGE_ORDER: return u.data<matrix<real> *>() + 4 * i + dir;
-  default: errorQuda("Unsupported gauge order %d", u.Order());
-  }
-  return nullptr;
-}
-
-/**
- * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
- *
- * @tparam real Floating-point type of the field.
- * @param[in] u Host gauge field.
- * @param[in] i Site index, in [0, u.Volume()).
- * @param[in] dir Direction of the link.
- * @return Pointer to the link at site i in direction dir.
- */
-template <typename real> const matrix<real> *get_link(const quda::GaugeField &u, size_t i, int dir)
-{
-  switch (u.Order()) {
-  case QUDA_QDP_GAUGE_ORDER: return u.data<const matrix<real> *>(dir) + i;
-  case QUDA_MILC_GAUGE_ORDER: return u.data<const matrix<real> *>() + 4 * i + dir;
-  default: errorQuda("Unsupported gauge order %d", u.Order());
-  }
-  return nullptr;
-}
-
 template <typename real> struct UnitarizeLinksReference {
   void operator()(quda::GaugeField &out, const quda::GaugeField &in)
   {

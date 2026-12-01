@@ -341,6 +341,44 @@ template <int N, class T> Matrix<N, std::complex<T>> conj(const Matrix<N, std::c
 }
 
 /**
+ * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
+ *
+ * @tparam real Floating-point type of the field.
+ * @param[in] u Host gauge field.
+ * @param[in] i Site index, in [0, u.Volume()).
+ * @param[in] dir Direction of the link, in [0, u.Geometry()).
+ * @return Pointer to the link at site i in direction dir.
+ */
+template <typename real> Matrix<3, std::complex<real>> *get_link(quda::GaugeField &u, size_t i, int dir)
+{
+  switch (u.Order()) {
+  case QUDA_QDP_GAUGE_ORDER: return u.data<Matrix<3, std::complex<real>> *>(dir) + i;
+  case QUDA_MILC_GAUGE_ORDER: return u.data<Matrix<3, std::complex<real>> *>() + u.Geometry() * i + dir;
+  default: errorQuda("Unsupported gauge order %d", u.Order());
+  }
+  return nullptr;
+}
+
+/**
+ * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
+ *
+ * @tparam real Floating-point type of the field.
+ * @param[in] u Host gauge field.
+ * @param[in] i Site index, in [0, u.Volume()).
+ * @param[in] dir Direction of the link, in [0, u.Geometry()).
+ * @return Pointer to the link at site i in direction dir.
+ */
+template <typename real> const Matrix<3, std::complex<real>> *get_link(const quda::GaugeField &u, size_t i, int dir)
+{
+  switch (u.Order()) {
+  case QUDA_QDP_GAUGE_ORDER: return u.data<const Matrix<3, std::complex<real>> *>(dir) + i;
+  case QUDA_MILC_GAUGE_ORDER: return u.data<const Matrix<3, std::complex<real>> *>() + u.Geometry() * i + dir;
+  default: errorQuda("Unsupported gauge order %d", u.Order());
+  }
+  return nullptr;
+}
+
+/**
  * @brief Replace a matrix with its traceless Hermitian projection.
  *
  * @param[in,out] m Matrix to project.
