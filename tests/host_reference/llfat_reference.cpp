@@ -1,3 +1,4 @@
+#include <array>
 #include <complex>
 #include <cstring>
 #include <vector>
@@ -9,6 +10,19 @@
 #include "misc.h"
 #include "unitarize_reference.h"
 #include "llfat_reference.h"
+
+/**
+ * @brief Return the local, non-extended lattice dimensions of an extended field.
+ *
+ * @param[in] field Extended gauge field
+ * @return Local lattice dimensions, X() - 2 R() in each dimension
+ */
+static std::array<int, 4> localDims(const quda::GaugeField &field)
+{
+  std::array<int, 4> dim;
+  for (int d = 0; d < 4; d++) dim[d] = field.X()[d] - 2 * field.R()[d];
+  return dim;
+}
 
 /**
  * @brief Host fat-link computation, instantiated on the host precision real by instantiate_host.
@@ -102,13 +116,14 @@ template <typename real> struct ComputeFatLink {
   /**
    * @brief Compute the fat links: the one-link term plus the three-, five- and seven-staple and Lepage terms.
    *
-   * @param[in] dim Local, non-extended lattice dimensions
    * @param[in] path_coeff Path coefficients: one-link, Naik (unused here), three-, five- and seven-staple, Lepage
    * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
    * @param[out] fat_ QDP-ordered host fat links, extended by host_ref_r; only their interior is valid
    */
-  void operator()(const int dim[4], const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &fat_)
+  void operator()(const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &fat_)
   {
+    const auto dimArray = localDims(link_);
+    const auto dim = dimArray.data();
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
     const auto fatArray = fat_.data_array<matrix *>();
@@ -195,13 +210,14 @@ template <typename real> struct ComputeLongLink {
    * @brief Compute the long links in every direction at every site of the extended lattice whose long link stays
    * inside it.
    *
-   * @param[in] dim Local, non-extended lattice dimensions
    * @param[in] path_coeff Path coefficients, of which only the Naik coefficient path_coeff[1] is used
    * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
    * @param[out] lng_ QDP-ordered host long links, extended by host_ref_r
    */
-  void operator()(const int dim[4], const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &lng_)
+  void operator()(const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &lng_)
   {
+    const auto dimArray = localDims(link_);
+    const auto dim = dimArray.data();
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
     const auto lngArray = lng_.data_array<matrix *>();
@@ -260,12 +276,13 @@ template <typename real> struct ComputeTwoLink {
    * @brief Compute the two-links in every direction at every site of the extended lattice whose two-link stays inside
    * it.
    *
-   * @param[in] dim Local, non-extended lattice dimensions
    * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
    * @param[out] twolink_ QDP-ordered host two-links, extended by host_ref_r
    */
-  void operator()(const int dim[4], const quda::GaugeField &link_, quda::GaugeField &twolink_)
+  void operator()(const quda::GaugeField &link_, quda::GaugeField &twolink_)
   {
+    const auto dimArray = localDims(link_);
+    const auto dim = dimArray.data();
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
     const auto twolinkArray = twolink_.data_array<matrix *>();
@@ -286,14 +303,12 @@ template <typename real> struct ComputeTwoLink {
 };
 
 /**
- * @brief Check that an output and an input link field fit the references in this file, and return the local, non-
- * extended dimensions.
+ * @brief Check that an output and an input link field fit the references in this file.
  *
  * @param[in] out Output field: QDP-ordered, on the host, and extended by host_ref_r
  * @param[in] in Input field: QDP-ordered, on the host, extended by host_ref_r, and in the same precision as out
- * @param[out] dim Local, non-extended lattice dimensions of in
  */
-static void checkLinkFields(const quda::GaugeField &out, const quda::GaugeField &in, int dim[4])
+static void checkLinkFields(const quda::GaugeField &out, const quda::GaugeField &in)
 {
   checkHostRefRadius(out, "out");
   checkHostRefRadius(in, "link");
@@ -303,28 +318,24 @@ static void checkLinkFields(const quda::GaugeField &out, const quda::GaugeField 
   }
   if (out.Precision() != in.Precision())
     errorQuda("Precisions %d and %d do not match", out.Precision(), in.Precision());
-  for (int d = 0; d < 4; d++) dim[d] = in.X()[d] - 2 * in.R()[d];
 }
 
 void computeFatLinkCPU(quda::GaugeField &fat, const quda::GaugeField &link, const double *path_coeff)
 {
-  int dim[4];
-  checkLinkFields(fat, link, dim);
-  instantiate_host<ComputeFatLink>(link.Precision(), dim, path_coeff, link, fat);
+  checkLinkFields(fat, link);
+  instantiate_host<ComputeFatLink>(link.Precision(), path_coeff, link, fat);
 }
 
 void computeLongLinkCPU(quda::GaugeField &lng, const quda::GaugeField &link, const double *path_coeff)
 {
-  int dim[4];
-  checkLinkFields(lng, link, dim);
-  instantiate_host<ComputeLongLink>(link.Precision(), dim, path_coeff, link, lng);
+  checkLinkFields(lng, link);
+  instantiate_host<ComputeLongLink>(link.Precision(), path_coeff, link, lng);
 }
 
 void computeTwoLinkCPU(quda::GaugeField &twolink, const quda::GaugeField &link)
 {
-  int dim[4];
-  checkLinkFields(twolink, link, dim);
-  instantiate_host<ComputeTwoLink>(link.Precision(), dim, link, twolink);
+  checkLinkFields(twolink, link);
+  instantiate_host<ComputeTwoLink>(link.Precision(), link, twolink);
 }
 
 void setHostRefLinkParams(const QudaGaugeParam &gauge_param, quda::GaugeFieldParam &param, quda::GaugeFieldParam &param_ex)
