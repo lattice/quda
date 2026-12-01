@@ -2606,6 +2606,10 @@ QudaMultigridParam* openQCD_qudaMGSetInOutVecs(const int id, void** in_vecs, voi
   auto n_vec = mg_param->n_vec[0];
 
   if (in_vecs != nullptr) {
+    /* replaces the vector of a previous call (e.g. one call per MG-LMA level on the same solver); the MG instance
+       reads vec_copy_in through its reference to mg_param, so nothing else points to the old vector */
+    delete static_cast<std::vector<ColorSpinorField> *>(mg_param->vec_copy_in[level]);
+    mg_param->vec_copy_in[level] = nullptr;
     auto *d_vecs = new std::vector<ColorSpinorField>();
     for (i = 0; i < n_vec; ++i) {
       //d_vecs->push_back(std::move(CSFactory(in_vecs[i], QUDA_DOUBLE_PRECISION)));
@@ -2617,10 +2621,12 @@ QudaMultigridParam* openQCD_qudaMGSetInOutVecs(const int id, void** in_vecs, voi
   }
 
   if (out_vecs != nullptr) {
+    delete static_cast<std::vector<ColorSpinorField> *>(mg_param->vec_copy_out[level]);
+    mg_param->vec_copy_out[level] = nullptr;
     auto *d_vecs = new std::vector<ColorSpinorField>();
     for (j = 0; j < n_vec; ++j) {
-      //d_vecs->push_back(std::move(CSFactory(out_vecs[i], QUDA_DOUBLE_PRECISION)));
-      d_vecs->push_back(std::move(HostCSFactory(out_vecs[i], i+j+2))); //FIXME: buffer field index
+      //d_vecs->push_back(std::move(CSFactory(out_vecs[j], QUDA_DOUBLE_PRECISION)));
+      d_vecs->push_back(std::move(HostCSFactory(out_vecs[j], i+j+2))); //FIXME: buffer field index
     }
     mg_param->vec_copy_out[level] = static_cast<void*>(d_vecs);
   }
