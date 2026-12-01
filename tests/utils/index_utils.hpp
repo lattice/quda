@@ -233,6 +233,19 @@ inline void checkHostRefRadius(const quda::GaugeField &field, const char *name)
 }
 
 /**
+ * @brief Return the local, non-extended lattice dimensions of an extended field.
+ *
+ * @param[in] field Extended gauge field
+ * @return Local lattice dimensions, X() - 2 R() in each dimension
+ */
+inline std::array<int, 4> localDims(const quda::GaugeField &field)
+{
+  std::array<int, 4> dim;
+  for (int d = 0; d < 4; d++) dim[d] = field.X()[d] - 2 * field.R()[d];
+  return dim;
+}
+
+/**
  * @brief Parity sign of a site: result is 1 for even sites (N = 0) and -1 for odd sites (N = 1).
  *
  * @tparam N Site parity.

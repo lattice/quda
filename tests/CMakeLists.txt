@@ -1698,7 +1698,7 @@ foreach(prec IN LISTS TEST_PRECS)
 
     add_test(NAME hisq_paths_force_${prec}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_paths_force_test> ${MPIEXEC_POSTFLAGS}
-                     --dim 2 4 6 8 --prec ${prec}
+                     --dim 8 8 8 8 --prec ${prec}
                      --gtest_output=xml:hisq_paths_force_test_${prec}.xml)
 
     add_test(NAME hisq_unitarize_force_${prec}

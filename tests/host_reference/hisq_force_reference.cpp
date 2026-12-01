@@ -433,14 +433,16 @@ template <typename real> struct HisqStaplesForce {
     }
   }
 
-  void operator()(const int dim[4], PathCoefficients<double> staple_coeff, quda::GaugeField &oprod_,
-                  quda::GaugeField &link_, quda::GaugeField *newOprod_)
+  void operator()(PathCoefficients<double> staple_coeff, const quda::GaugeField &oprod_, const quda::GaugeField &link_,
+                  quda::GaugeField &newOprod_)
   {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
     const auto oprodArray = oprod_.data_array<const matrix *>();
     const auto oprod = oprodArray.data;
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
-    const auto newOprodArray = newOprod_->data_array<matrix *>();
+    const auto newOprodArray = newOprod_.data_array<matrix *>();
     const auto newOprod = newOprodArray.data;
 
     real OneLink, ThreeSt, FiveSt, SevenSt, Lepage, coeff;
@@ -527,8 +529,6 @@ void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda
   checkHostRefRadius(link, "link");
   checkHostRefRadius(*newOprod, "newOprod");
 
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
   QudaPrecision precision = oprod.Precision();
 
   PathCoefficients<double> act_path_coeff;
@@ -539,7 +539,7 @@ void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda
   act_path_coeff.seven = path_coeff[4];
   act_path_coeff.lepage = path_coeff[5];
 
-  instantiate_host<HisqStaplesForce>(precision, X_, act_path_coeff, oprod, link, newOprod);
+  instantiate_host<HisqStaplesForce>(precision, act_path_coeff, oprod, link, *newOprod);
 }
 
 template <class real> struct ComputeLongLinkField {
@@ -591,14 +591,16 @@ template <class real> struct ComputeLongLinkField {
     }
   }
 
-  void operator()(const int dim[4], quda::GaugeField &oprod_, quda::GaugeField &link_, int sig, real coeff,
-                  quda::GaugeField *output_)
+  void operator()(const quda::GaugeField &oprod_, const quda::GaugeField &link_, int sig, real coeff,
+                  quda::GaugeField &output_)
   {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
     const auto oprodArray = oprod_.data_array<const matrix *>();
     const auto oprod = oprodArray.data;
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
-    const auto outputArray = output_->data_array<matrix *>();
+    const auto outputArray = output_.data_array<matrix *>();
     const auto output = outputArray.data;
 
     int volume = 1;
@@ -624,12 +626,10 @@ void hisqLongLinkForceCPU(double coeff, quda::GaugeField &oprod, quda::GaugeFiel
   checkHostRefRadius(link, "link");
   checkHostRefRadius(*newOprod, "newOprod");
 
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
   QudaPrecision precision = oprod.Precision();
 
   for (int sig = 0; sig < 4; ++sig) {
-    instantiate_host<ComputeLongLinkField>(precision, X_, oprod, link, sig, coeff, newOprod);
+    instantiate_host<ComputeLongLinkField>(precision, oprod, link, sig, coeff, *newOprod);
   } // sig
 }
 
@@ -654,13 +654,15 @@ template <class real> struct CompleteForceField {
     ls.storeMatrixToMomentumField(colorMatY, oddBit, sig, half_lattice_index, coeff, mom);
   }
 
-  void operator()(const int dim[4], quda::GaugeField &oprod_, quda::GaugeField &link_, int sig, quda::GaugeField *mom_)
+  void operator()(const quda::GaugeField &oprod_, const quda::GaugeField &link_, int sig, quda::GaugeField &mom_)
   {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
     const auto oprodArray = oprod_.data_array<const matrix *>();
     const auto oprod = oprodArray.data;
     const auto linkArray = link_.data_array<const matrix *>();
     const auto link = linkArray.data;
-    const auto mom = mom_->data<real *>();
+    const auto mom = mom_.data<real *>();
 
     int volume = dim[0] * dim[1] * dim[2] * dim[3];
     const int half_volume = volume / 2;
@@ -678,11 +680,9 @@ void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda:
   checkHostRefRadius(oprod, "oprod");
   checkHostRefRadius(link, "link");
 
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
   QudaPrecision precision = oprod.Precision();
 
   for (int sig = 0; sig < 4; ++sig) {
-    instantiate_host<CompleteForceField>(precision, X_, oprod, link, sig, mom);
+    instantiate_host<CompleteForceField>(precision, oprod, link, sig, *mom);
   } // loop over sig
 }

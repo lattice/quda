@@ -12,19 +12,6 @@
 #include "llfat_reference.h"
 
 /**
- * @brief Return the local, non-extended lattice dimensions of an extended field.
- *
- * @param[in] field Extended gauge field
- * @return Local lattice dimensions, X() - 2 R() in each dimension
- */
-static std::array<int, 4> localDims(const quda::GaugeField &field)
-{
-  std::array<int, 4> dim;
-  for (int d = 0; d < 4; d++) dim[d] = field.X()[d] - 2 * field.R()[d];
-  return dim;
-}
-
-/**
  * @brief Host fat-link computation, instantiated on the host precision real by instantiate_host.
  */
 template <typename real> struct ComputeFatLink {
