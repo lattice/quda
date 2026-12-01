@@ -233,3 +233,119 @@ void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFi
          Vh * stag_spinor_site_size);
   }
 }
+
+/**
+ * @brief Ghost depth of the input spinor for the two-link hops. Two would suffice, but the ghost packer only handles
+ * depths 1 and 3 (see indexFromFaceIndex in color_spinor_pack.cuh) and packs the wrong sites for a depth of 2.
+ */
+constexpr int stag_two_link_nface = 3;
+
+/**
+ * @brief Apply the two-link hopping term of the staggered Gaussian smearing operator to one parity: at each site x,
+ * the sum over the smeared dimensions mu of W_mu(x) in(x + 2 mu) + W_mu(x - 2 mu)^dagger in(x - 2 mu), where W is the
+ * two-link field. Two hops connect sites of the same parity.
+ *
+ * @tparam real The data type of the fields (e.g., float or double)
+ */
+template <typename real> struct StaggeredTwoLinkHopReference {
+  /**
+   * @param[out] res_ Result on parity oddBit; zero at sites skipped because of the time slice
+   * @param[in] twolink_ QDP-ordered host two-link field, with its backward ghost zone exchanged in multi-GPU builds
+   * @param[in] in_ Input on parity oddBit, with its ghost zone exchanged to depth stag_two_link_nface
+   * @param[in] oddBit Parity of res_ and in_
+   * @param[in] laplace3D Dimension left out of the smearing, or 4 to smear in all four dimensions
+   * @param[in] time_slice Whether to compute only the sites on global time slice t0
+   * @param[in] t0 Global time slice computed when time_slice is set
+   */
+  void operator()(ColorSpinorField &res_, const GaugeField &twolink_, const ColorSpinorField &in_, int oddBit,
+                  int laplace3D, bool time_slice, int t0)
+  {
+    const auto res = res_.data<real *>();
+    const auto twolinkArray = twolink_.data_array<const real *>();
+    const auto twolink = twolinkArray.data;
+    const auto ghostTwolink = typed_ptr_array<const real *>(twolink_.Ghost());
+    const auto in = in_.data<const real *>();
+    const auto fwd_nbr_spinor = typed_ptr_array<const real *>(in_.fwdGhostFaceBuffer);
+    const auto back_nbr_spinor = typed_ptr_array<const real *>(in_.backGhostFaceBuffer);
+    const int nFace = twolink_.Nface();
+
+    const real *twolinkEven[4], *twolinkOdd[4];
+    const real *ghostTwolinkEven[4] = {nullptr, nullptr, nullptr, nullptr};
+    const real *ghostTwolinkOdd[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int dir = 0; dir < 4; dir++) {
+      twolinkEven[dir] = twolink[dir];
+      twolinkOdd[dir] = twolink[dir] + Vh * gauge_site_size;
+      if (is_multi_gpu()) {
+        ghostTwolinkEven[dir] = ghostTwolink[dir];
+        ghostTwolinkOdd[dir] = ghostTwolink[dir] + nFace * (faceVolume[dir] / 2) * gauge_site_size;
+      }
+    }
+
+#pragma omp parallel for
+    for (int sid = 0; sid < Vh; sid++) {
+      const int offset = stag_spinor_site_size * sid;
+      for (auto s = 0lu; s < stag_spinor_site_size; s++) res[offset + s] = 0.0;
+
+      const int t = fullLatticeIndex(sid, oddBit) / (Z[2] * Z[1] * Z[0]);
+      if (time_slice && quda::comm_coord(3) * Z[3] + t != t0) continue;
+
+      for (int dir = 0; dir < 8; dir++) {
+        if (laplace3D == dir / 2) continue;
+        // gaugeLink assumes an odd hop distance, for which the backward link sits on the opposite parity; the link at
+        // x - 2 mu has the same parity as x, so backward hops get the parity arrays swapped
+        const bool fwd = dir % 2 == 0;
+        const real *twolnk
+          = gaugeLink(sid, dir, oddBit, fwd ? twolinkEven : twolinkOdd, fwd ? twolinkOdd : twolinkEven,
+                      fwd ? ghostTwolinkEven : ghostTwolinkOdd, fwd ? ghostTwolinkOdd : ghostTwolinkEven, nFace, 2);
+        const real *nbr = spinorNeighbor(sid, dir, oddBit, in, fwd_nbr_spinor.data(), back_nbr_spinor.data(), 2,
+                                         stag_two_link_nface, stag_spinor_site_size);
+
+        real gaugedSpinor[stag_spinor_site_size];
+        if (fwd)
+          su3Mul(gaugedSpinor, twolnk, nbr);
+        else
+          su3Tmul(gaugedSpinor, twolnk, nbr);
+        sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+      }
+    }
+  }
+};
+
+void stag_two_link_gaussian_smear(ColorSpinorField &out, const GaugeField &two_link, const ColorSpinorField &in,
+                                  double width, int n_steps, int t0, int laplace3D)
+{
+  checkPrecision(in, two_link);
+  if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
+    errorQuda("Unexpected site subsets for stag_two_link_gaussian_smear, out %d in %d", out.SiteSubset(),
+              in.SiteSubset());
+  if (two_link.Location() != QUDA_CPU_FIELD_LOCATION || two_link.Order() != QUDA_QDP_GAUGE_ORDER)
+    errorQuda("Two-link field must be a QDP-ordered host field (location %d, order %d)", two_link.Location(),
+              two_link.Order());
+  if (is_multi_gpu() && (two_link.GhostExchange() != QUDA_GHOST_EXCHANGE_PAD || two_link.Nface() < 2))
+    errorQuda("Two-link field needs a ghost zone of depth at least 2 (ghost exchange %d, nFace %d)",
+              two_link.GhostExchange(), two_link.Nface());
+  if (laplace3D != 3 && laplace3D != 4) errorQuda("Unsupported laplace3D = %d (must be 3 or 4)", laplace3D);
+
+  out = in;
+  if (n_steps == 0) return;
+
+  const bool time_slice = laplace3D == 3 && t0 >= 0 && t0 < quda::comm_dim(3) * Z[3];
+  const double ftmp = -(width * width) / (4.0 * n_steps * 4.0);
+  const double a = laplace3D * 2.0 + 1.0 / ftmp;
+
+  quda::ColorSpinorParam param(in);
+  param.create = QUDA_NULL_FIELD_CREATE;
+  quda::ColorSpinorField hop(param);
+
+  for (int step = 0; step < n_steps; step++) {
+    for (int parity = 0; parity < 2; parity++) {
+      const auto &x = parity == 0 ? out.Even() : out.Odd();
+      x.exchangeGhost(static_cast<QudaParity>(parity), stag_two_link_nface, 0);
+      instantiate_host<StaggeredTwoLinkHopReference>(in.Precision(), parity == 0 ? hop.Even() : hop.Odd(), two_link, x,
+                                                     parity, laplace3D, time_slice, t0);
+    }
+    ax(-ftmp, hop.data(), hop.Length(), hop.Precision());
+    axpy(a * ftmp, out.data(), hop.data(), hop.Length(), hop.Precision());
+    out = hop;
+  }
+}

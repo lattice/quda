@@ -18,7 +18,9 @@
 #include <host_utils.h>
 #include "gauge_utils.h"
 #include "command_line_params.h"
+#include "index_utils.hpp"
 #include "llfat_reference.h"
+#include "staggered_dslash_reference.h"
 
 using namespace quda;
 
@@ -59,10 +61,27 @@ struct StaggeredGSmearTestWrapper { //
   QudaGaugeSmearParam smear_param;
   QudaInvertParam inv_param;
 
+  ColorSpinorField source;
   ColorSpinorField spinor;
   ColorSpinorField spinorRef;
-  ColorSpinorField tmp;
-  ColorSpinorField tmp2;
+
+  /**
+   * @brief Zero every site of a full-parity host spinor that is off global time slice t.
+   *
+   * @param[in,out] v Host spinor
+   * @param[in] t Global time slice to keep
+   */
+  static void restrictToTimeSlice(ColorSpinorField &v, int t)
+  {
+    const size_t site_bytes = stag_spinor_site_size * v.Precision();
+    for (int parity = 0; parity < 2; parity++) {
+      auto data = static_cast<char *>(parity == 0 ? v.Even().data() : v.Odd().data());
+      for (int i = 0; i < Vh; i++) {
+        const int local_t = fullLatticeIndex(i, parity) / (Z[2] * Z[1] * Z[0]);
+        if (comm_coord(3) * Z[3] + local_t != t) memset(data + i * site_bytes, 0, site_bytes);
+      }
+    }
+  }
 
   void staggeredGSmearRef()
   {
@@ -75,28 +94,8 @@ struct StaggeredGSmearTestWrapper { //
       break;
     }
     case gsmear_test_type::GaussianSmear: {
-      const double ftmp = -(smear_coeff * smear_coeff) / (4.0 * smear_n_steps * 4.0);
-      const double msq = 1. / ftmp;
-      const double a = inv_param.laplace3D * 2.0 + msq;
-
-      for (int i = 0; i < smear_n_steps; i++) {
-        if (i > 0) std::swap(tmp, spinorRef);
-
-        quda::blas::ax(ftmp, tmp);
-        quda::blas::axpy(a, tmp, tmp2);
-
-        staggeredTwoLinkGaussianSmear(spinorRef.Even(), qdp_twolnk, *cpuTwoLink, tmp.Even(), &gauge_param, &inv_param,
-                                      0, smear_coeff, smear_t0, gauge_param.cpu_prec);
-        staggeredTwoLinkGaussianSmear(spinorRef.Odd(), qdp_twolnk, *cpuTwoLink, tmp.Odd(), &gauge_param, &inv_param, 1,
-                                      smear_coeff, smear_t0, gauge_param.cpu_prec);
-
-        // blas::xpay(*tmp2, -1.0, *spinorRef);
-        xpay(tmp2.Even().data(), -1.0, spinorRef.Even().data(), spinor.Even().Length(), gauge_param.cpu_prec);
-        xpay(tmp2.Odd().data(), -1.0, spinorRef.Odd().data(), spinor.Odd().Length(), gauge_param.cpu_prec);
-        //
-        memset(tmp2.Even().data(), 0, spinor.Even().Length() * gauge_param.cpu_prec);
-        memset(tmp2.Odd().data(), 0, spinor.Odd().Length() * gauge_param.cpu_prec);
-      }
+      stag_two_link_gaussian_smear(spinorRef, *cpuTwoLink, source, smear_coeff, smear_n_steps, smear_t0,
+                                   inv_param.laplace3D);
       break;
     }
     default: errorQuda("Test type not defined");
@@ -207,13 +206,12 @@ struct StaggeredGSmearTestWrapper { //
     loadGaugeQuda(milc_inlink, &gauge_param);
     //
     if (gtest_type == gsmear_test_type::GaussianSmear) {
-      // Create ghost gauge fields in case of multi GPU builds.
-      reorderQDPtoMILC(milc_twolnk, qdp_twolnk, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
-      //
+      // QUDA_ASQTAD_LONG_LINKS gives the host two-links a ghost zone of depth 3, filled on creation
       gauge_param.type = QUDA_ASQTAD_LONG_LINKS;
       gauge_param.location = QUDA_CPU_FIELD_LOCATION;
 
-      GaugeFieldParam cpuTwoLinkParam(gauge_param, milc_twolnk);
+      GaugeFieldParam cpuTwoLinkParam(gauge_param, qdp_twolnk);
+      cpuTwoLinkParam.order = QUDA_QDP_GAUGE_ORDER;
       cpuTwoLinkParam.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
       cpuTwoLink = GaugeField::Create(cpuTwoLinkParam);
 
@@ -221,14 +219,15 @@ struct StaggeredGSmearTestWrapper { //
 
       constructStaggeredTestSpinorParam(&cs_param, &inv_param, &gauge_param);
 
+      source = ColorSpinorField(cs_param);
       spinor = ColorSpinorField(cs_param);
       spinorRef = ColorSpinorField(cs_param);
-      tmp = ColorSpinorField(cs_param);
-      tmp2 = ColorSpinorField(cs_param);
 
-      spinor.Source(QUDA_RANDOM_SOURCE);
-
-      tmp = spinor;
+      source.Source(QUDA_RANDOM_SOURCE);
+      // the GPU only smears time slice t0 of a 3-d smearing, and only agrees with the reference off t0 for a source
+      // that vanishes there
+      if (inv_param.laplace3D == 3 && smear_t0 >= 0 && smear_t0 < comm_dim(3) * Z[3])
+        restrictToTimeSlice(source, smear_t0);
     }
   }
 
@@ -264,6 +263,9 @@ struct StaggeredGSmearTestWrapper { //
 
     for (int i = 0; i < niter; i++) {
 
+      // the smearing is done in place, so every call starts again from the unsmeared source
+      if (gtest_type == gsmear_test_type::GaussianSmear) spinor = source;
+
       host_timer.start();
 
       switch (gtest_type) {
@@ -275,9 +277,8 @@ struct StaggeredGSmearTestWrapper { //
         QudaQuarkSmearParam qsm_param;
         qsm_param.inv_param = &inv_param;
 
-        double omega = 2.0;
         qsm_param.n_steps = smear_n_steps;
-        qsm_param.width = -1.0 * omega * omega / (4 * smear_n_steps);
+        qsm_param.width = smear_coeff;
 
         qsm_param.compute_2link = smear_compute_two_link;
         qsm_param.delete_2link = smear_delete_two_link;
@@ -314,8 +315,6 @@ struct StaggeredGSmearTestWrapper { //
     GSmearTime gsmear_time = gsmearQUDA(niter);
     auto flops = (quda::Tunable::flops_global() - flops0);
 
-    if (gtest_type == gsmear_test_type::GaussianSmear) spinorRef = spinor;
-
     if (print_metrics) {
       printfQuda("%fus per kernel call\n", 1e6 * gsmear_time.event_time / niter);
 
@@ -346,6 +345,16 @@ struct StaggeredGSmearTestWrapper { //
   double verify()
   {
     double deviation = 0.0;
+
+    if (gtest_type == gsmear_test_type::GaussianSmear) {
+      auto spinor_ref_norm = blas::norm2(spinorRef);
+      auto spinor_out_norm = blas::norm2(spinor);
+      auto max_deviation = blas::max_deviation(spinorRef, spinor);
+      printfQuda("Results: reference = %f, QUDA = %f, max deviation = %e\n", double(spinor_ref_norm),
+                 double(spinor_out_norm), double(max_deviation[0]));
+      if (std::isnan(double(spinor_ref_norm)) || std::isnan(double(spinor_out_norm))) return 1.0;
+      return std::pow(10, -(double)(ColorSpinorField::Compare(spinorRef, spinor)));
+    }
 
     for (int i = 0; i < V; i++) {
       for (int dir = 0; dir < 4; dir++) {

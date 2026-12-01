@@ -13,7 +13,6 @@
 #include "staggered_gauge_utils.h"
 #include "host_utils.h"
 #include "command_line_params.h"
-#include "dslash_reference.h"
 
 #define XUP 0
 #define YUP 1
@@ -84,104 +83,6 @@ void loadFatLongGaugeQuda(void *milc_fatlink, void *milc_longlink, QudaGaugePara
     loadGaugeQuda(milc_longlink, &gauge_param);
   }
 }
-
-#ifdef MULTI_GPU
-template <typename sFloat, typename gFloat>
-void staggeredTwoLinkGaussianSmear(sFloat *res, gFloat **twolink, gFloat **ghostTwolink, sFloat *spinorField,
-                                   sFloat **fwd_nbr_spinor, sFloat **back_nbr_spinor, int t0, int oddBit)
-{
-  for (auto i = 0lu; i < Vh * stag_spinor_site_size; i++) res[i] = 0.0;
-
-  gFloat *twolinkEven[4], *twolinkOdd[4];
-
-  gFloat *ghostTwolinkEven[4], *ghostTwolinkOdd[4];
-
-  for (int dir = 0; dir < 4; dir++) {
-    twolinkEven[dir] = twolink[dir];
-    twolinkOdd[dir]  = twolink[dir] + Vh * gauge_site_size;
-
-    ghostTwolinkEven[dir] = ghostTwolink ? ghostTwolink[dir] : nullptr;
-    ghostTwolinkOdd[dir]  = ghostTwolink ? ghostTwolink[dir] + 3 * (faceVolume[dir] / 2) * gauge_site_size : nullptr;
-  }
-
-  {
-#pragma omp parallel for
-    for (int i = 0; i < Vh; i++) {
-      // Get local time-slice index:
-      const int local_t = i / Vsh_t;
-      const int glob_t = quda::comm_coord(3) * Z[3] + local_t;
-
-      if (glob_t != t0) continue;
-
-      int offset = stag_spinor_site_size * i;
-
-      for (int dir = 0; dir < 8; dir++) {
-
-        const int nFace = 3;//3->2??
-        const gFloat *twolnk
-          = gaugeLink(i, dir, oddBit, twolinkEven, twolinkOdd, ghostTwolinkEven, ghostTwolinkOdd, 3, 2); //?
-
-        const sFloat *second_neighbor_spinor = spinorNeighbor_5d<QUDA_4D_PC>(
-          i, dir, oddBit, spinorField, fwd_nbr_spinor, back_nbr_spinor, 2, nFace, stag_spinor_site_size);
-
-        sFloat gaugedSpinor[stag_spinor_site_size];
-
-        if (dir % 2 == 0) {
-        
-          su3Mul(gaugedSpinor, twolnk, second_neighbor_spinor);
-          sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-         
-        } else {
-          su3Tmul(gaugedSpinor,twolnk, second_neighbor_spinor);
-          
-          sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-          
-        }
-      }
-    } // 4-d volume
-  }   // right-hand-side
-  return;
-}
-
-void staggeredTwoLinkGaussianSmear(quda::ColorSpinorField &out, void *qdp_twolnk[], const quda::GaugeField &twolnk,
-                                   quda::ColorSpinorField &in, QudaGaugeParam * /*qudaGaugeParam*/,
-                                   QudaInvertParam * /*inv_param*/, const int oddBit, const double /*width*/,
-                                   const int t0, QudaPrecision prec)
-{
-  QudaParity otherparity = QUDA_INVALID_PARITY;
-  if (oddBit == QUDA_EVEN_PARITY) {
-    otherparity = QUDA_ODD_PARITY;
-  } else if (oddBit == QUDA_ODD_PARITY) {
-    otherparity = QUDA_EVEN_PARITY;
-  } else {
-    errorQuda("Full parity not supported");
-  }
-  const int nFace = 3;
-
-  in.exchangeGhost(otherparity, nFace, 0/*daggerBit*/);
-
-  if (prec == QUDA_DOUBLE_PRECISION) {
-    auto link = typed_ptr_array<double *>(qdp_twolnk);
-    auto ghost = typed_ptr_array<double *>(twolnk.Ghost());
-    auto fwd_nbr_spinor = typed_ptr_array<double *>(in.fwdGhostFaceBuffer);
-    auto back_nbr_spinor = typed_ptr_array<double *>(in.backGhostFaceBuffer);
-    staggeredTwoLinkGaussianSmear((double *)out.data(), link.data(), ghost.data(), (double *)in.data(),
-                                  fwd_nbr_spinor.data(), back_nbr_spinor.data(), t0, oddBit);
-  } else {
-    auto link = typed_ptr_array<float *>(qdp_twolnk);
-    auto ghost = typed_ptr_array<float *>(twolnk.Ghost());
-    auto fwd_nbr_spinor = typed_ptr_array<float *>(in.fwdGhostFaceBuffer);
-    auto back_nbr_spinor = typed_ptr_array<float *>(in.backGhostFaceBuffer);
-    staggeredTwoLinkGaussianSmear((float *)out.data(), link.data(), ghost.data(), (float *)in.data(),
-                                  fwd_nbr_spinor.data(), back_nbr_spinor.data(), t0, oddBit);
-  }
-  return;
-}
-#else
-void staggeredTwoLinkGaussianSmear(quda::ColorSpinorField &, void **, const quda::GaugeField &, quda::ColorSpinorField &,
-                                   QudaGaugeParam *, QudaInvertParam *, const int, const double, const int, QudaPrecision)
-{}
-#endif
 
 void constructStaggeredTestSpinorParam(quda::ColorSpinorParam *cs_param, const QudaInvertParam *inv_param,
                                        const QudaGaugeParam *gauge_param)

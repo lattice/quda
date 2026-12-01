@@ -1711,9 +1711,11 @@ foreach(prec IN LISTS TEST_PRECS)
       if(${kerneltp} STREQUAL "TwoLink")
 	set(laplace3D 4)
 	set(smear_t0 -1)
+	set(smear_args "")
       elseif(${kerneltp} STREQUAL "GaussianSmear")
 	set(laplace3D 3)
 	set(smear_t0 1)
+	set(smear_args --smear-coeff 2 --smear-nsteps 5)
       endif()	    
       add_test(NAME staggered_gsmear_${kerneltp}_${prec}
         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_gsmear_test> ${MPIEXEC_POSTFLAGS}
@@ -1721,6 +1723,7 @@ foreach(prec IN LISTS TEST_PRECS)
         --test ${kerneltp}
 	--laplace3D ${laplace3D}
 	--smear-t0 ${smear_t0}
+	${smear_args}
         --gtest_output=xml:staggered_gsmear_test_${kerneltp}_${prec}.xml)
     endforeach(kerneltp)
   endif()
