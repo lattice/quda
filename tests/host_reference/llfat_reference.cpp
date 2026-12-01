@@ -166,6 +166,69 @@ template <typename real> struct ComputeLongLink {
 };
 
 /**
+ * @brief Host two-link computation, instantiated on the host precision real by instantiate_host.
+ */
+template <typename real> struct ComputeTwoLink {
+  using matrix = Matrix<3, std::complex<real>>;
+
+  /**
+   * @brief Compute U_mu(x) U_mu(x + mu) at a site. Sites whose two-link would reach outside the extended lattice are
+   * skipped.
+   *
+   * @tparam oddBit Parity of the site
+   * @param[in] half_lattice_index Checkerboard index of the site within its parity, in the extended lattice
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] mu Direction of the two-link
+   * @param[in] link Per-direction pointers to the extended links
+   * @param[in] ls Accessor for the extended fields
+   * @param[out] twolink Per-direction pointers to the extended two-links
+   */
+  template <int oddBit>
+  void computeTwoLinkSite(int half_lattice_index, const int dim[4], int mu, const matrix *const *const link,
+                          const LoadStore<real> &ls, matrix *const *const twolink)
+  {
+    Locator<oddBit> locator(dim);
+    int err = 0;
+    const int x = locator.getFullFromHalfIndex(half_lattice_index);
+    const int x_mu = locator.getNeighborFromFullIndex(x, mu, &err);
+    if (err) return;
+
+    matrix a, b;
+    ls.loadMatrixFromField(link, oddBit, mu, half_lattice_index, &a);
+    ls.loadMatrixFromField(link, 1 - oddBit, mu, x_mu >> 1, &b);
+    ls.storeMatrixToField(a * b, oddBit, half_lattice_index, twolink[mu]);
+  }
+
+  /**
+   * @brief Compute the two-links in every direction at every site of the extended lattice whose two-link stays inside
+   * it.
+   *
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
+   * @param[out] twolink_ QDP-ordered host two-links, extended by host_ref_r
+   */
+  void operator()(const int dim[4], const quda::GaugeField &link_, quda::GaugeField &twolink_)
+  {
+    const auto linkArray = link_.data_array<const matrix *>();
+    const auto link = linkArray.data;
+    const auto twolinkArray = twolink_.data_array<matrix *>();
+    const auto twolink = twolinkArray.data;
+
+    int volume = 1;
+    for (int d = 0; d < 4; d++) volume *= dim[d];
+    const int loop_count = is_multi_gpu() ? Vh_ex : volume / 2;
+    LoadStore<real> ls(volume);
+
+    for (int mu = 0; mu < 4; mu++) {
+#pragma omp parallel for
+      for (int site = 0; site < loop_count; ++site) { computeTwoLinkSite<0>(site, dim, mu, link, ls, twolink); }
+#pragma omp parallel for
+      for (int site = 0; site < loop_count; ++site) { computeTwoLinkSite<1>(site, dim, mu, link, ls, twolink); }
+    }
+  }
+};
+
+/**
  * @brief Check that an output and an input link field fit the references in this file, and return the local, non-
  * extended dimensions.
  */
@@ -196,10 +259,32 @@ void computeLongLinkCPU(quda::GaugeField &lng, const quda::GaugeField &link, con
   instantiate_host<ComputeLongLink>(link.Precision(), dim, path_coeff, link, lng);
 }
 
-/**
- * @brief Copy a non-extended host gauge field into the interior of an extended one, and fill its halo.
- */
-static void extendLinks(quda::GaugeField &out_ex, const quda::GaugeField &in)
+void computeTwoLinkCPU(quda::GaugeField &twolink, const quda::GaugeField &link)
+{
+  int dim[4];
+  checkLinkFields(twolink, link, dim);
+  instantiate_host<ComputeTwoLink>(link.Precision(), dim, link, twolink);
+}
+
+void setHostRefLinkParams(const QudaGaugeParam &gauge_param, quda::GaugeFieldParam &param, quda::GaugeFieldParam &param_ex)
+{
+  // the link type must be given to the constructor, which derives nFace from it
+  param = quda::GaugeFieldParam(gauge_param, nullptr, QUDA_GENERAL_LINKS);
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  param.create = QUDA_NULL_FIELD_CREATE;
+  param.order = QUDA_QDP_GAUGE_ORDER;
+  param.reconstruct = QUDA_RECONSTRUCT_NO;
+
+  param_ex = param;
+  param_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+  for (int d = 0; d < 4; d++) {
+    param_ex.r[d] = host_ref_R[d];
+    param_ex.x[d] = param.x[d] + 2 * param_ex.r[d];
+  }
+}
+
+void extendHostRefLinks(quda::GaugeField &out_ex, const quda::GaugeField &in)
 {
   copyExtendedGauge(out_ex, in, QUDA_CPU_FIELD_LOCATION);
   out_ex.exchangeExtendedGhost(out_ex.R(), true);
@@ -233,20 +318,8 @@ void computeHISQLinksCPU(void **fatlink, void **longlink, void **fatlink_eps, vo
   const QudaPrecision prec = gauge_param.cpu_prec;
   const int n_naiks = eps_naik == 0.0 ? 1 : 2;
 
-  // the link type must be given to the constructor, which derives nFace from it
-  quda::GaugeFieldParam param(gauge_param, nullptr, QUDA_GENERAL_LINKS);
-  param.location = QUDA_CPU_FIELD_LOCATION;
-  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-  param.create = QUDA_NULL_FIELD_CREATE;
-  param.order = QUDA_QDP_GAUGE_ORDER;
-  param.reconstruct = QUDA_RECONSTRUCT_NO;
-
-  quda::GaugeFieldParam param_ex(param);
-  param_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  for (int d = 0; d < 4; d++) {
-    param_ex.r[d] = host_ref_R[d];
-    param_ex.x[d] = param.x[d] + 2 * param_ex.r[d];
-  }
+  quda::GaugeFieldParam param, param_ex;
+  setHostRefLinkParams(gauge_param, param, param_ex);
 
   quda::GaugeField u(param), v(param), w(param), tmp(param);
   quda::GaugeField u_ex(param_ex), v_ex(param_ex), w_ex(param_ex), tmp_ex(param_ex);
@@ -254,13 +327,13 @@ void computeHISQLinksCPU(void **fatlink, void **longlink, void **fatlink_eps, vo
 
   // V links: fat7 links of U with the first path table
   for (int d = 0; d < 4; d++) memcpy(u.data(d), sitelink[d], bytes);
-  extendLinks(u_ex, u);
+  extendHostRefLinks(u_ex, u);
   computeFatLinkCPU(v_ex, u_ex, act_path_coeffs[0].data());
   copyExtendedGauge(v, v_ex, QUDA_CPU_FIELD_LOCATION);
 
   // W links: unitarized V links
   unitarize_links_reference(w, v);
-  extendLinks(w_ex, w);
+  extendHostRefLinks(w_ex, w);
 
   // Naik-corrected fat and long links of W with the third path table, scaled by eps_naik
   if (n_naiks > 1) {
@@ -285,4 +358,20 @@ void computeHISQLinksCPU(void **fatlink, void **longlink, void **fatlink_eps, vo
     for (int d = 0; d < 4; d++) memcpy(vlink[d], v.data(d), bytes);
   if (wlink)
     for (int d = 0; d < 4; d++) memcpy(wlink[d], w.data(d), bytes);
+}
+
+void computeTwoLinkCPU(void **twolink, void **sitelink, const QudaGaugeParam &gauge_param)
+{
+  quda::GaugeFieldParam param, param_ex;
+  setHostRefLinkParams(gauge_param, param, param_ex);
+
+  quda::GaugeField u(param), tmp(param);
+  quda::GaugeField u_ex(param_ex), tmp_ex(param_ex);
+  const size_t bytes = V * gauge_site_size * gauge_param.cpu_prec;
+
+  for (int d = 0; d < 4; d++) memcpy(u.data(d), sitelink[d], bytes);
+  extendHostRefLinks(u_ex, u);
+  computeTwoLinkCPU(tmp_ex, u_ex);
+  copyExtendedGauge(tmp, tmp_ex, QUDA_CPU_FIELD_LOCATION);
+  for (int d = 0; d < 4; d++) memcpy(twolink[d], tmp.data(d), bytes);
 }

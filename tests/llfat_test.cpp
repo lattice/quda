@@ -8,7 +8,6 @@
 #include "quda.h"
 #include "host_utils.h"
 #include <command_line_params.h>
-#include "index_utils.hpp"
 #include "llfat_reference.h"
 #include "misc.h"
 #include "util_quda.h"
@@ -75,25 +74,13 @@ TEST(llfat, verify)
   double secs = TDIFF(t0, t1);
 
   if (verify_results) {
-    quda::GaugeFieldParam param(qudaGaugeParam, nullptr, QUDA_GENERAL_LINKS);
-    param.location = QUDA_CPU_FIELD_LOCATION;
-    param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-    param.create = QUDA_NULL_FIELD_CREATE;
-    param.order = QUDA_QDP_GAUGE_ORDER;
-    param.reconstruct = QUDA_RECONSTRUCT_NO;
-
-    quda::GaugeFieldParam param_ex(param);
-    param_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-    for (int d = 0; d < 4; d++) {
-      param_ex.r[d] = host_ref_R[d];
-      param_ex.x[d] = param.x[d] + 2 * param_ex.r[d];
-    }
+    quda::GaugeFieldParam param, param_ex;
+    setHostRefLinkParams(qudaGaugeParam, param, param_ex);
 
     quda::GaugeField link(param), reference(param), result(param);
     quda::GaugeField link_ex(param_ex), reference_ex(param_ex);
     for (int d = 0; d < 4; d++) memcpy(link.data(d), sitelink[d], bytes);
-    copyExtendedGauge(link_ex, link, QUDA_CPU_FIELD_LOCATION);
-    link_ex.exchangeExtendedGhost(link_ex.R(), true);
+    extendHostRefLinks(link_ex, link);
 
     const double tol = getTolerance(prec);
     auto result_array = result.data_array<void *>();

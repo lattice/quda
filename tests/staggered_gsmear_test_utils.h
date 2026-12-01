@@ -18,6 +18,7 @@
 #include <host_utils.h>
 #include "gauge_utils.h"
 #include "command_line_params.h"
+#include "llfat_reference.h"
 
 using namespace quda;
 
@@ -25,52 +26,6 @@ enum class gsmear_test_type {
   TwoLink = 0,
   GaussianSmear
 };
-
-void initExtendedField(void *sitelink_ex[4], void *sitelink[4])
-{
-  int X1 = Z[0];
-  int X2 = Z[1];
-  int X3 = Z[2];
-  int X4 = Z[3];
-
-  for (int i = 0; i < V_ex; i++) {
-    int sid = i;
-    int oddBit = 0;
-    if (i >= Vh_ex) {
-      sid = i - Vh_ex;
-      oddBit = 1;
-    }
-
-    int za = sid / E1h;
-    int x1h = sid - za * E1h;
-    int zb = za / E2;
-    int x2 = za - zb * E2;
-    int x4 = zb / E3;
-    int x3 = zb - x4 * E3;
-    int x1odd = (x2 + x3 + x4 + oddBit) & 1;
-    int x1 = 2 * x1h + x1odd;
-
-    if (x1 < 2 || x1 >= X1 + 2 || x2 < 2 || x2 >= X2 + 2 || x3 < 2 || x3 >= X3 + 2 || x4 < 2 || x4 >= X4 + 2) {
-
-      continue;
-    }
-
-    x1 = (x1 - 2 + X1) % X1;
-    x2 = (x2 - 2 + X2) % X2;
-    x3 = (x3 - 2 + X3) % X3;
-    x4 = (x4 - 2 + X4) % X4;
-
-    int idx = (x4 * X3 * X2 * X1 + x3 * X2 * X1 + x2 * X1 + x1) >> 1;
-    if (oddBit) { idx += Vh; }
-    for (int dir = 0; dir < 4; dir++) {
-      char *src = (char *)sitelink[dir];
-      char *dst = (char *)sitelink_ex[dir];
-      memcpy(dst + i * gauge_site_size * host_gauge_data_type_size,
-             src + idx * gauge_site_size * host_gauge_data_type_size, gauge_site_size * host_gauge_data_type_size);
-    } // dir
-  }   // i
-  return;
-}
 
 gsmear_test_type gtest_type = gsmear_test_type::TwoLink;
 
@@ -94,7 +49,6 @@ struct StaggeredGSmearTestWrapper { //
   void *qdp_inlink[4] = {nullptr, nullptr, nullptr, nullptr};
   void *qdp_twolnk[4] = {nullptr, nullptr, nullptr, nullptr};
   void *qdp_ref_twolnk[4] = {nullptr, nullptr, nullptr, nullptr};
-  void *qdp_inlink_ex[4] = {nullptr, nullptr, nullptr, nullptr}; // sitelink_ex
 
   void *milc_inlink = nullptr;
   void *milc_twolnk = nullptr;
@@ -117,7 +71,7 @@ struct StaggeredGSmearTestWrapper { //
     switch (gtest_type) {
     case gsmear_test_type::TwoLink: {
       printfQuda("Doing Twolink..\n");
-      computeTwoLinkCPU(qdp_twolnk, qdp_inlink_ex, &gauge_param);
+      computeTwoLinkCPU(qdp_twolnk, qdp_inlink, gauge_param);
       break;
     }
     case gsmear_test_type::GaussianSmear: {
@@ -222,7 +176,6 @@ struct StaggeredGSmearTestWrapper { //
       qdp_inlink[dir] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
       qdp_twolnk[dir] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
       qdp_ref_twolnk[dir] = safe_malloc(V * gauge_site_size * host_gauge_data_type_size);
-      qdp_inlink_ex[dir] = safe_malloc(V_ex * gauge_site_size * host_gauge_data_type_size);
     }
     //
     milc_inlink = safe_malloc(4 * V * gauge_site_size * host_gauge_data_type_size);
@@ -231,10 +184,9 @@ struct StaggeredGSmearTestWrapper { //
     gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
     constructHostGaugeField(qdp_inlink, gauge_param, argc, argv);
-    initExtendedField(qdp_inlink_ex, qdp_inlink);
     // Prepare two link field:
     if (verify_results or (gtest_type == gsmear_test_type::GaussianSmear and smear_compute_two_link == false))
-      computeTwoLinkCPU(qdp_twolnk, qdp_inlink_ex, &gauge_param);
+      computeTwoLinkCPU(qdp_twolnk, qdp_inlink, gauge_param);
 
     // Reorder gauge fields to MILC order
     if (smear_compute_two_link or gtest_type == gsmear_test_type::TwoLink)
@@ -285,7 +237,6 @@ struct StaggeredGSmearTestWrapper { //
     // Clean up gauge fields
     for (int dir = 0; dir < 4; dir++) {
       host_free(qdp_inlink[dir]);
-      host_free(qdp_inlink_ex[dir]);
       host_free(qdp_twolnk[dir]);
       host_free(qdp_ref_twolnk[dir]);
     }
