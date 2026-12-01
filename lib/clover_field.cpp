@@ -204,7 +204,7 @@ namespace quda {
     for (auto &b : backup_h) b = quda_ptr(BackupMemType(), bytes, BackupMemPool());
 
     backup(false);
-    if (backup_h.size() > 1) backup(true);
+    if (inverse) backup(true);
   }
 
   void CloverField::restore(bool which) const
@@ -216,7 +216,7 @@ namespace quda {
   {
     if (!backup_h.size()) errorQuda("Cannot restore since not backed up");
     restore(false);
-    if (backup_h.size() > 1) restore(true);
+    if (inverse) restore(true);
 
     backup_h.resize(0);
   }
