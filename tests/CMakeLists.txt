@@ -223,6 +223,11 @@ target_link_libraries(pack_test ${TEST_LIBS})
 quda_checkbuildtest(pack_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS pack_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+add_executable(gauge_exchange_test gauge_exchange_test.cpp)
+target_link_libraries(gauge_exchange_test ${TEST_LIBS})
+quda_checkbuildtest(gauge_exchange_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS gauge_exchange_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 if(QUDA_DIRAC_COVDEV)
   add_executable(covdev_test covdev_test.cpp)
   target_link_libraries(covdev_test ${TEST_LIBS})
@@ -1736,6 +1741,11 @@ add_test(NAME gauge_alg
   COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_alg_test> ${MPIEXEC_POSTFLAGS}
   --dim 4 6 8 10
   --gtest_output=xml:gauge_alg_test.xml)
+
+add_test(NAME gauge_exchange
+  COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_exchange_test> ${MPIEXEC_POSTFLAGS}
+  --dim 4 6 8 10
+  --gtest_output=xml:gauge_exchange_test.xml)
 
 if (TARGET dilution_test)
   add_test(NAME dilution_test
