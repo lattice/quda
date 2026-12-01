@@ -320,25 +320,56 @@ static void checkLinkFields(const quda::GaugeField &out, const quda::GaugeField 
     errorQuda("Precisions %d and %d do not match", out.Precision(), in.Precision());
 }
 
-void computeFatLinkCPU(quda::GaugeField &fat, const quda::GaugeField &link, const double *path_coeff)
+/**
+ * @brief Compute the fat links of the asqtad/HISQ fattening on the host: the one-link, three-, five- and seven-staple
+ * and Lepage terms, CPU version of the fat-link part of fatLongKSLink.
+ *
+ * @param[out] fat QDP-ordered host gauge field for the fat links, extended by host_ref_r; only its interior is valid
+ * @param[in] link QDP-ordered host gauge field of the links to fatten, extended by host_ref_r with its halo filled
+ * @param[in] path_coeff Path coefficients: one-link, Naik (unused here), three-, five- and seven-staple, Lepage
+ */
+static void computeFatLinkCPU(quda::GaugeField &fat, const quda::GaugeField &link, const double *path_coeff)
 {
   checkLinkFields(fat, link);
   instantiate_host<ComputeFatLink>(link.Precision(), path_coeff, link, fat);
 }
 
-void computeLongLinkCPU(quda::GaugeField &lng, const quda::GaugeField &link, const double *path_coeff)
+/**
+ * @brief Compute the long (Naik) links on the host, CPU version of the long-link part of fatLongKSLink.
+ *
+ * @param[out] lng QDP-ordered host gauge field for the long links, extended by host_ref_r; only its interior is valid
+ * @param[in] link QDP-ordered host gauge field of the links, extended by host_ref_r with its halo filled
+ * @param[in] path_coeff Path coefficients, of which only the Naik coefficient path_coeff[1] is used
+ */
+static void computeLongLinkCPU(quda::GaugeField &lng, const quda::GaugeField &link, const double *path_coeff)
 {
   checkLinkFields(lng, link);
   instantiate_host<ComputeLongLink>(link.Precision(), path_coeff, link, lng);
 }
 
-void computeTwoLinkCPU(quda::GaugeField &twolink, const quda::GaugeField &link)
+/**
+ * @brief Compute the two-links U_mu(x) U_mu(x + mu) used by two-link Gaussian smearing on the host, CPU version of
+ * computeTwoLink.
+ *
+ * @param[out] twolink QDP-ordered host gauge field for the two-links, extended by host_ref_r; only its interior is valid
+ * @param[in] link QDP-ordered host gauge field of the links, extended by host_ref_r with its halo filled
+ */
+static void computeTwoLinkCPU(quda::GaugeField &twolink, const quda::GaugeField &link)
 {
   checkLinkFields(twolink, link);
   instantiate_host<ComputeTwoLink>(link.Precision(), link, twolink);
 }
 
-void setHostRefLinkParams(const QudaGaugeParam &gauge_param, quda::GaugeFieldParam &param, quda::GaugeFieldParam &param_ex)
+/**
+ * @brief Set up the parameters of QDP-ordered, unreconstructed host link fields for the references in this file:
+ * param for fields with the local dimensions of gauge_param, and param_ex for the same fields extended by host_ref_r.
+ *
+ * @param[in] gauge_param QudaGaugeParam with the local dimensions and host precision
+ * @param[out] param Parameters of the non-extended host link fields
+ * @param[out] param_ex Parameters of the same fields extended by host_ref_r
+ */
+static void setHostRefLinkParams(const QudaGaugeParam &gauge_param, quda::GaugeFieldParam &param,
+                                 quda::GaugeFieldParam &param_ex)
 {
   // the link type must be given to the constructor, which derives nFace from it
   param = quda::GaugeFieldParam(gauge_param, nullptr, QUDA_GENERAL_LINKS);
@@ -356,7 +387,13 @@ void setHostRefLinkParams(const QudaGaugeParam &gauge_param, quda::GaugeFieldPar
   }
 }
 
-void extendHostRefLinks(quda::GaugeField &out_ex, const quda::GaugeField &in)
+/**
+ * @brief Copy a non-extended host gauge field into the interior of an extended one, and fill its halo.
+ *
+ * @param[out] out_ex Host gauge field extended by host_ref_r, for example created with setHostRefLinkParams
+ * @param[in] in Non-extended host gauge field with the same local dimensions
+ */
+static void extendHostRefLinks(quda::GaugeField &out_ex, const quda::GaugeField &in)
 {
   copyExtendedGauge(out_ex, in, QUDA_CPU_FIELD_LOCATION);
   out_ex.exchangeExtendedGhost(out_ex.R(), true);

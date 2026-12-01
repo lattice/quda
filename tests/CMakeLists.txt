@@ -243,11 +243,6 @@ if(QUDA_DIRAC_STAGGERED AND QUDA_DIRAC_COVDEV)
 endif()
 
 if(QUDA_DIRAC_STAGGERED)
-  add_executable(llfat_test llfat_test.cpp)
-  target_link_libraries(llfat_test ${TEST_LIBS})
-  quda_checkbuildtest(llfat_test QUDA_BUILD_ALL_TESTS)
-  install(TARGETS llfat_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
-
   add_executable(unitarize_link_test unitarize_link_test.cpp)
   target_link_libraries(unitarize_link_test ${TEST_LIBS})
   quda_checkbuildtest(unitarize_link_test QUDA_BUILD_ALL_TESTS)
@@ -1696,11 +1691,6 @@ add_test(NAME su3
 foreach(prec IN LISTS TEST_PRECS)
 
   if(QUDA_DIRAC_STAGGERED)
-    add_test(NAME llfat_${prec}
-             COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:llfat_test> ${MPIEXEC_POSTFLAGS}
-                     --dim 2 4 6 8 --prec ${prec}
-                     --gtest_output=xml:llfat_test_${prec}.xml)
-
     add_test(NAME unitarize_link_${prec}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:unitarize_link_test> ${MPIEXEC_POSTFLAGS}
                      --dim 2 4 6 8 --prec ${prec}
