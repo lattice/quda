@@ -33,7 +33,7 @@ namespace quda
   */
   template <typename Float, int nColor_, int nDim, typename DDArg, QudaReconstructType reconstruct_u_,
             QudaReconstructType reconstruct_l_, bool improved_, QudaStaggeredPhase phase_ = QUDA_STAGGERED_PHASE_MILC,
-            int n_src_tile = MAX_MULTI_RHS_TILE>
+            int n_src_tile = max_multi_rhs_tile<Float>()>
   struct StaggeredArg : DslashArg<Float, nDim, DDArg, improved_ ? 3 : 1, n_src_tile> {
     typedef typename mapper<Float>::type real;
     static constexpr int nColor = nColor_;
@@ -373,16 +373,24 @@ namespace quda
       }
     }
 
-    template <KernelType mykernel_type = kernel_type, int n_src_tile = Arg::n_src_tile>
+    /** @brief Apply the operator to n consecutive sources, n <= Arg::n_src_tile chosen at run time */
+    template <KernelType mykernel_type, int n_src_tile = Arg::n_src_tile>
+    __device__ __host__ __forceinline__ void dispatch(int idx, int src_idx, int parity, int n)
+    {
+      if (n == n_src_tile) {
+        apply<mykernel_type, n_src_tile>(idx, src_idx, parity);
+      } else if constexpr (n_src_tile - 1 > 0) {
+        dispatch<mykernel_type, n_src_tile - 1>(idx, src_idx, parity, n);
+      }
+    }
+
+    template <KernelType mykernel_type = kernel_type>
     __device__ __host__ __forceinline__ void operator()(int idx, int src_idx_block_, int parity)
     {
       int src_idx_block = MAX_MULTI_RHS == 1 ? 0 : src_idx_block_;
-      int src_idx = src_idx_block * Arg::n_src_tile;
-      if (src_idx + n_src_tile <= arg.n_src) {
-        apply<mykernel_type, n_src_tile>(idx, src_idx, parity);
-      } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<mykernel_type, n_src_tile - 1>(idx, src_idx_block, parity);
-      }
+      int src_idx = src_idx_block * arg.src_tile;
+      int n = arg.n_src - src_idx < arg.src_tile ? arg.n_src - src_idx : arg.src_tile; // the last block may be partial
+      if (n > 0) dispatch<mykernel_type>(idx, src_idx, parity, n);
     }
   };
 

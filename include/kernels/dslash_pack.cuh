@@ -523,15 +523,21 @@ namespace quda
     }
 
     template <int n_src_tile = Arg::n_src_tile>
+    __device__ __forceinline__ void dispatch(const Arg &arg, int src_idx, int parity, int n)
+    {
+      if (n == n_src_tile) {
+        apply<n_src_tile>(arg, src_idx, parity);
+      } else if constexpr (n_src_tile - 1 > 0) {
+        dispatch<n_src_tile - 1>(arg, src_idx, parity, n);
+      }
+    }
+
     __device__ __forceinline__ void operator()(const Arg &arg, int src_idx_block_, int parity, int = 0)
     {
       int src_idx_block = MAX_MULTI_RHS == 1 ? 0 : src_idx_block_;
-      int src_idx = src_idx_block * Arg::n_src_tile;
-      if (src_idx + n_src_tile <= arg.n_src) {
-        apply<n_src_tile>(arg, src_idx, parity);
-      } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<n_src_tile - 1>(arg, src_idx_block, parity);
-      }
+      int src_idx = src_idx_block * arg.src_tile;
+      int n = arg.n_src - src_idx < arg.src_tile ? arg.n_src - src_idx : arg.src_tile; // the last block may be partial
+      if (n > 0) dispatch(arg, src_idx, parity, n);
     }
   };
 

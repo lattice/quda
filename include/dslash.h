@@ -69,7 +69,7 @@ namespace quda
       if (arg.xpay) strcat(aux_base, ",xpay");
       if (arg.dagger) strcat(aux_base, ",dagger");
       setRHSstring(aux_base, in.size());
-      strcat(aux_base, ",n_rhs_tile=");
+      strcat(aux_base, ",n_rhs_tile_max="); // the tile itself is tuned (TuneParam::aux.z)
       char tile_str[16];
       i32toa(tile_str, Arg::n_src_tile);
       strcat(aux_base, tile_str);
@@ -253,14 +253,61 @@ namespace quda
         return TunableKernel3D::advanceBlockDim(param);
     }
 
+    /** largest multi-RHS tile compiled; the tuned tile (param.aux.z, set in arg.src_tile) is any value from 1 to
+        this, all run by the same kernel */
+    static constexpr int max_tile = Arg::n_src_tile;
+
+    /** @return the tile (sources per thread) selected by this TuneParam */
+    int getTile(const TuneParam &param) const
+    {
+      if constexpr (max_tile == 1) {
+        return 1;
+      } else {
+        const int tile = param.aux.z;
+        if (tile < 1 || tile > max_tile) errorQuda("Invalid multi-RHS tile %d (max %d)", tile, max_tile);
+        return tile;
+      }
+    }
+
+    /** @brief Resize the y-dimension of the launch (source blocks) for the given tile */
+    void setTile(int tile) const { resizeVector((halo.X(4) + tile - 1) / tile, arg.nParity); }
+
+    /**
+       @brief Whether the tile is tuned.  Not for the nvshmem uber kernel, whose y-dimension block step is tied to the
+       vector length (see initTuneParam): it keeps the largest tile.
+    */
+    bool tuneTile() const { return max_tile > 1 && !(arg.shmem & 64); }
+
+    /**
+       @brief Advance the multi-RHS tile: the outermost tuning dimension, stepped once the launch dimensions for
+       the current tile are exhausted.  Tiles larger than the number of sources are skipped.
+    */
+    bool advanceTile(TuneParam &param) const
+    {
+      if (!tuneTile()) {
+        return false;
+      } else {
+        const int next = param.aux.z + 1;
+        const bool ret = next <= max_tile && next <= halo.X(4);
+        param.aux.z = ret ? next : 1;
+        setTile(param.aux.z);
+        param.grid.y = (vector_length_y + param.block.y - 1) / param.block.y;
+        return ret;
+      }
+    }
+
     virtual bool advanceTuneParam(TuneParam &param) const override
     {
       return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param);
+        || advanceGridDim(param) || advanceTile(param);
     }
 
     virtual void initTuneParam(TuneParam &param) const override
     {
+      // tuning starts from one source per thread
+      param.aux.z = tuneTile() ? 1 : max_tile;
+      setTile(param.aux.z);
+
       /* for nvshmem uber kernels the current synchronization requires us to keep the y and z dimension local to the
        * block. This can be removed when we introduce a finer grained synchronization which takes into account the y and
        * z components explicitly */
@@ -290,6 +337,12 @@ namespace quda
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
       param.shared_carve_out = 100; // historical optimal value
+
+      // without tuning use the largest tile (the behaviour before the tile was tunable); set after the base call,
+      // which goes through initTuneParam
+      param.aux.z = max_tile;
+      setTile(max_tile);
+      param.grid.y = (vector_length_y + param.block.y - 1) / param.block.y;
     }
 
     /**
@@ -303,6 +356,8 @@ namespace quda
     {
       tp.set_max_shared_bytes = true;
       if (dslash_prefetch_tma() && tp.block.z > 1) errorQuda("Z-dimension block size must be 1 when using TMA");
+      arg.src_tile = getTile(tp);
+      setTile(arg.src_tile);
       launch_device<dslash_functor>(
         tp, stream, dslash_functor_arg<D, P, dagger, xpay, kernel_type, Arg>(arg, tp.block.x * tp.grid.x));
     }

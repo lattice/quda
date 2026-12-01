@@ -333,13 +333,31 @@ namespace quda
    */
   template <typename real> constexpr int wilson_dslash_hop_unroll = is_floatfloat_v<real> ? 1 : 4;
 
+  /**
+     @brief Maximum multi-RHS register tile (RHS per thread) compiled for a given storage precision, set by
+     QUDA_MAX_MULTI_RHS_TILE or its per-precision overrides.  The tile used is autotuned up to this value.
+     @tparam Float Storage type (double and the multi-word double emulations count as double)
+  */
+  template <typename Float> constexpr int max_multi_rhs_tile()
+  {
+    if constexpr (std::is_same_v<Float, int8_t>)
+      return MAX_MULTI_RHS_TILE_QUARTER;
+    else if constexpr (std::is_same_v<Float, short>)
+      return MAX_MULTI_RHS_TILE_HALF;
+    else if constexpr (std::is_same_v<Float, float>)
+      return MAX_MULTI_RHS_TILE_SINGLE;
+    else
+      return MAX_MULTI_RHS_TILE_DOUBLE;
+  }
+
   template <typename Float_, int nDim_, typename DDArg, int nFace_ = 1, int n_src_tile_ = 1> struct DslashArg {
 
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nDim = nDim_;
     static constexpr int nFace = nFace_;
-    static constexpr int n_src_tile = n_src_tile_; // how many RHS per thread
+    static constexpr int n_src_tile = n_src_tile_; // largest number of RHS per thread compiled
+    int src_tile = n_src_tile_;                    // RHS per thread used at run time (tuned), <= n_src_tile
     static constexpr int max_regs = 0;             // by default we don't limit register count
     static constexpr bool spill_shared = false;    // whether a given kernel should use shared memory spilling
     static constexpr int prefetch_distance = 0;    // whether we are using prefetching in the dslash

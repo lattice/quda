@@ -42,10 +42,19 @@
 #cmakedefine QUDA_64BIT_INDEXING
 
 /**
- * @def   MAX_MULTI_BLAS_N
- * @brief This macro sets the register tile size for MRHS kernels
+ * @def   MAX_MULTI_RHS_TILE
+ * @brief The default maximum register tile size (RHS per thread) for MRHS kernels
  */
 #define MAX_MULTI_RHS_TILE @QUDA_MAX_MULTI_RHS_TILE@
+
+/**
+ * @def   MAX_MULTI_RHS_TILE_DOUBLE, MAX_MULTI_RHS_TILE_SINGLE, MAX_MULTI_RHS_TILE_HALF, MAX_MULTI_RHS_TILE_QUARTER
+ * @brief The maximum register tile size for MRHS kernels per precision (MAX_MULTI_RHS_TILE unless overridden)
+ */
+#define MAX_MULTI_RHS_TILE_DOUBLE @QUDA_MAX_MULTI_RHS_TILE_DOUBLE_VALUE@
+#define MAX_MULTI_RHS_TILE_SINGLE @QUDA_MAX_MULTI_RHS_TILE_SINGLE_VALUE@
+#define MAX_MULTI_RHS_TILE_HALF @QUDA_MAX_MULTI_RHS_TILE_HALF_VALUE@
+#define MAX_MULTI_RHS_TILE_QUARTER @QUDA_MAX_MULTI_RHS_TILE_QUARTER_VALUE@
 
 /**
  * @def   QUDA_ALTERNATIVE_I_TO_F
