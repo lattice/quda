@@ -183,15 +183,11 @@ struct StaggeredGSmearTestWrapper { //
     gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
     constructHostGaugeField(qdp_inlink, gauge_param, argc, argv);
-    // Prepare two link field:
-    if (verify_results or (gtest_type == gsmear_test_type::GaussianSmear and smear_compute_two_link == false))
-      computeTwoLinkCPU(qdp_twolnk, qdp_inlink, gauge_param);
+    if (verify_results) computeTwoLinkCPU(qdp_twolnk, qdp_inlink, gauge_param);
 
-    // Reorder gauge fields to MILC order
-    if (smear_compute_two_link or gtest_type == gsmear_test_type::TwoLink)
-      reorderQDPtoMILC(milc_inlink, qdp_inlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
-    else
-      reorderQDPtoMILC(milc_inlink, qdp_twolnk, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
+    // QUDA always builds the two-links from the thin links; smear_compute_two_link = false only reuses the two-links
+    // left on the device by a previous smearing with smear_delete_two_link = false
+    reorderQDPtoMILC(milc_inlink, qdp_inlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
 
     if (gtest_type == gsmear_test_type::GaussianSmear) {
       // Specific gauge parameters for MILC

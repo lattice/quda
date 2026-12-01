@@ -1361,8 +1361,11 @@ void add_testing_option_group(std::shared_ptr<QUDAApp> quda_app)
 void add_quark_smear_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Quark smearing", "Options controlling quark smearing testing");
-  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link, "Compute two link field (default true)");
-  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link, "Delete two link field (default true)");
+  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link,
+                      "Compute the two-link field for every smearing; if false, reuse the two-link field kept by the "
+                      "previous smearing (default true)");
+  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link,
+                      "Delete the two-link field after each smearing; set false to keep it for reuse (default true)");
   opgroup->add_option("--smear-coeff", smear_coeff, "Set smearing coefficient (default 0.1)");
   opgroup->add_option("--smear-nsteps", smear_n_steps, "Number of smearing steps (default 50)");
   opgroup->add_option("--smear-t0", smear_t0, "Index of the time slice (default -1)");
