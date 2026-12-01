@@ -10,12 +10,28 @@
 #include "unitarize_reference.h"
 #include "llfat_reference.h"
 
+/**
+ * @brief Host fat-link computation, instantiated on the host precision real by instantiate_host.
+ */
 template <typename real> struct ComputeFatLink {
   using matrix = Matrix<3, std::complex<real>>;
 
   /**
    * @brief Compute the upper plus lower staple of mulink in direction nu at a site, store it in staple if given, and
    * add coeff times it to fat_mu. Sites whose staple would reach outside the extended lattice are skipped.
+   *
+   * @tparam oddBit Parity of the site
+   * @param[in] half_lattice_index Checkerboard index of the site within its parity, in the extended lattice
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] mu Direction of the fat link being built
+   * @param[in] nu Direction of the staple, different from mu
+   * @param[in] mulink Extended field in direction mu that the staple is built around: the links in direction mu, or a
+   * lower-order staple
+   * @param[in] link Per-direction pointers to the extended links
+   * @param[in] coeff Coefficient of the staple in the fat link
+   * @param[in] ls Accessor for the extended fields
+   * @param[out] staple Extended field for the staple, or nullptr to not store it
+   * @param[in,out] fat_mu Extended fat link in direction mu, which coeff times the staple is added to
    */
   template <int oddBit>
   void computeStapleSite(int half_lattice_index, const int dim[4], int mu, int nu, const matrix *const mulink,
@@ -53,6 +69,18 @@ template <typename real> struct ComputeFatLink {
     ls.addMatrixToField(s, oddBit, half_lattice_index, coeff, fat_mu);
   }
 
+  /**
+   * @brief Compute the staple of mulink in direction nu at every site of both parities, as in computeStapleSite.
+   *
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] mu Direction of the fat link being built
+   * @param[in] nu Direction of the staple, different from mu
+   * @param[in] mulink Extended field in direction mu that the staple is built around
+   * @param[in] link Per-direction pointers to the extended links
+   * @param[in] coeff Coefficient of the staple in the fat link
+   * @param[out] staple Extended field for the staple, or nullptr to not store it
+   * @param[in,out] fat_mu Extended fat link in direction mu, which coeff times the staple is added to
+   */
   void computeStapleField(const int dim[4], int mu, int nu, const matrix *const mulink, const matrix *const *const link,
                           real coeff, matrix *const staple, matrix *const fat_mu)
   {
@@ -71,6 +99,14 @@ template <typename real> struct ComputeFatLink {
     }
   }
 
+  /**
+   * @brief Compute the fat links: the one-link term plus the three-, five- and seven-staple and Lepage terms.
+   *
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] path_coeff Path coefficients: one-link, Naik (unused here), three-, five- and seven-staple, Lepage
+   * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
+   * @param[out] fat_ QDP-ordered host fat links, extended by host_ref_r; only their interior is valid
+   */
   void operator()(const int dim[4], const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &fat_)
   {
     const auto linkArray = link_.data_array<const matrix *>();
@@ -116,12 +152,24 @@ template <typename real> struct ComputeFatLink {
   }
 };
 
+/**
+ * @brief Host long-link computation, instantiated on the host precision real by instantiate_host.
+ */
 template <typename real> struct ComputeLongLink {
   using matrix = Matrix<3, std::complex<real>>;
 
   /**
    * @brief Compute coeff U_mu(x) U_mu(x + mu) U_mu(x + 2 mu) at a site. Sites whose long link would reach outside the
    * extended lattice are skipped.
+   *
+   * @tparam oddBit Parity of the site
+   * @param[in] half_lattice_index Checkerboard index of the site within its parity, in the extended lattice
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] mu Direction of the long link
+   * @param[in] link Per-direction pointers to the extended links
+   * @param[in] coeff Naik coefficient
+   * @param[in] ls Accessor for the extended fields
+   * @param[out] lng Per-direction pointers to the extended long links
    */
   template <int oddBit>
   void computeLongLinkSite(int half_lattice_index, const int dim[4], int mu, const matrix *const *const link,
@@ -143,6 +191,15 @@ template <typename real> struct ComputeLongLink {
     ls.storeMatrixToField((coeff * a) * b * c, oddBit, half_lattice_index, lng[mu]);
   }
 
+  /**
+   * @brief Compute the long links in every direction at every site of the extended lattice whose long link stays
+   * inside it.
+   *
+   * @param[in] dim Local, non-extended lattice dimensions
+   * @param[in] path_coeff Path coefficients, of which only the Naik coefficient path_coeff[1] is used
+   * @param[in] link_ QDP-ordered host links, extended by host_ref_r with their halo filled
+   * @param[out] lng_ QDP-ordered host long links, extended by host_ref_r
+   */
   void operator()(const int dim[4], const double *path_coeff, const quda::GaugeField &link_, quda::GaugeField &lng_)
   {
     const auto linkArray = link_.data_array<const matrix *>();
@@ -231,6 +288,10 @@ template <typename real> struct ComputeTwoLink {
 /**
  * @brief Check that an output and an input link field fit the references in this file, and return the local, non-
  * extended dimensions.
+ *
+ * @param[in] out Output field: QDP-ordered, on the host, and extended by host_ref_r
+ * @param[in] in Input field: QDP-ordered, on the host, extended by host_ref_r, and in the same precision as out
+ * @param[out] dim Local, non-extended lattice dimensions of in
  */
 static void checkLinkFields(const quda::GaugeField &out, const quda::GaugeField &in, int dim[4])
 {
@@ -293,6 +354,13 @@ void extendHostRefLinks(quda::GaugeField &out_ex, const quda::GaugeField &in)
 /**
  * @brief Compute the fat and, if lng is not nullptr, the long links of the extended links w_ex, and copy them into
  * QDP-ordered arrays.
+ *
+ * @param[out] fat QDP-ordered arrays for the fat links
+ * @param[out] lng QDP-ordered arrays for the long links, or nullptr to skip them
+ * @param[in] w_ex Links to fatten, extended by host_ref_r with their halo filled
+ * @param[out] tmp Non-extended scratch field with the precision and local dimensions of w_ex, overwritten
+ * @param[out] tmp_ex Scratch field with the same parameters as w_ex, overwritten
+ * @param[in] path_coeff Path coefficients, as for computeFatLinkCPU
  */
 static void computeFatLongLinksCPU(void **fat, void **lng, const quda::GaugeField &w_ex, quda::GaugeField &tmp,
                                    quda::GaugeField &tmp_ex, const double *path_coeff)
