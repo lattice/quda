@@ -1,5 +1,7 @@
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
-#include <cstring>
+#include <string>
 #include <typeinfo>
 #include <quda_internal.h>
 #include <lattice_field.h>
@@ -638,12 +640,17 @@ namespace quda {
   {
     static const QudaMemoryType type = [] {
       const char *env = getenv("QUDA_TUNE_BACKUP_MEMORY");
-      if (!env || strcmp(env, "host") == 0) return QUDA_MEMORY_HOST;
-      if (strcmp(env, "pinned") == 0) {
+
+      // make the check case insensitive
+      std::string s = env ? env : "host";
+      std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+
+      if (s == "host") return QUDA_MEMORY_HOST;
+      if (s == "pinned") {
         logQuda(QUDA_SUMMARIZE, "Backing up device fields in pinned host memory while tuning\n");
         return QUDA_MEMORY_HOST_PINNED;
       }
-      if (strcmp(env, "device") == 0) {
+      if (s == "device") {
         logQuda(QUDA_SUMMARIZE, "Backing up device fields in device memory while tuning\n");
         return QUDA_MEMORY_DEVICE;
       }

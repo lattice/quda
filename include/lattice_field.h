@@ -803,7 +803,8 @@ namespace quda {
 
     /**
        @brief The memory type of the field's backups: host memory for a host field, and for a device field the one
-       set by the environment variable QUDA_TUNE_BACKUP_MEMORY, host (the default), pinned or device
+       set by the environment variable QUDA_TUNE_BACKUP_MEMORY, host (the default), pinned or device, matched
+       case-insensitively
     */
     QudaMemoryType BackupMemType() const;
 
