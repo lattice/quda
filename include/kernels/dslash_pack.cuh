@@ -522,6 +522,14 @@ namespace quda
 #endif
     }
 
+    /**
+       @brief Pack n consecutive sources, selecting the compiled body for n at run time
+       @tparam n_src_tile The body tried at this level of the recursion (from Arg::n_src_tile down to 1)
+       @param[in] arg Kernel argument
+       @param[in] src_idx Index of the first source
+       @param[in] parity Field parity
+       @param[in] n Number of sources, 1 <= n <= Arg::n_src_tile
+    */
     template <int n_src_tile = Arg::n_src_tile>
     __device__ __forceinline__ void dispatch(const Arg &arg, int src_idx, int parity, int n)
     {
@@ -532,6 +540,13 @@ namespace quda
       }
     }
 
+    /**
+       @brief Pack the block of arg.src_tile sources (the tuned tile) of this thread; the last block may hold fewer
+       sources
+       @param[in] arg Kernel argument
+       @param[in] src_idx_block_ Index of the block of sources
+       @param[in] parity Field parity
+    */
     __device__ __forceinline__ void operator()(const Arg &arg, int src_idx_block_, int parity, int = 0)
     {
       int src_idx_block = MAX_MULTI_RHS == 1 ? 0 : src_idx_block_;

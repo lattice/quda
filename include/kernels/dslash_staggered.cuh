@@ -373,7 +373,15 @@ namespace quda
       }
     }
 
-    /** @brief Apply the operator to n consecutive sources, n <= Arg::n_src_tile chosen at run time */
+    /**
+       @brief Apply the operator to n consecutive sources, selecting the compiled body for n at run time
+       @tparam mykernel_type The kernel type
+       @tparam n_src_tile The body tried at this level of the recursion (from Arg::n_src_tile down to 1)
+       @param[in] idx Thread index
+       @param[in] src_idx Index of the first source
+       @param[in] parity Site parity
+       @param[in] n Number of sources, 1 <= n <= Arg::n_src_tile
+    */
     template <KernelType mykernel_type, int n_src_tile = Arg::n_src_tile>
     __device__ __host__ __forceinline__ void dispatch(int idx, int src_idx, int parity, int n)
     {
@@ -384,6 +392,14 @@ namespace quda
       }
     }
 
+    /**
+       @brief Apply the operator to the block of arg.src_tile sources (the tuned tile) of this thread; the last block
+       may hold fewer sources
+       @tparam mykernel_type The kernel type
+       @param[in] idx Thread index
+       @param[in] src_idx_block_ Index of the block of sources
+       @param[in] parity Site parity
+    */
     template <KernelType mykernel_type = kernel_type>
     __device__ __host__ __forceinline__ void operator()(int idx, int src_idx_block_, int parity)
     {

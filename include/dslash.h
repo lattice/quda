@@ -257,7 +257,11 @@ namespace quda
         this, all run by the same kernel */
     static constexpr int max_tile = Arg::n_src_tile;
 
-    /** @return the tile (sources per thread) selected by this TuneParam */
+    /**
+       @brief The multi-RHS tile selected by a set of tuning parameters
+       @param[in] param The tuning parameters
+       @return The number of sources per thread
+    */
     int getTile(const TuneParam &param) const
     {
       if constexpr (max_tile == 1) {
@@ -269,18 +273,24 @@ namespace quda
       }
     }
 
-    /** @brief Resize the y-dimension of the launch (source blocks) for the given tile */
+    /**
+       @brief Resize the y-dimension of the launch (source blocks) for the given tile
+       @param[in] tile Number of sources per thread
+    */
     void setTile(int tile) const { resizeVector((halo.X(4) + tile - 1) / tile, arg.nParity); }
 
     /**
        @brief Whether the tile is tuned.  Not for the nvshmem uber kernel, whose y-dimension block step is tied to the
        vector length (see initTuneParam): it keeps the largest tile.
+       @return Whether the tile is tuned
     */
     bool tuneTile() const { return max_tile > 1 && !(arg.shmem & 64); }
 
     /**
        @brief Advance the multi-RHS tile: the outermost tuning dimension, stepped once the launch dimensions for
        the current tile are exhausted.  Tiles larger than the number of sources are skipped.
+       @param[in,out] param The tuning parameters, whose tile (aux.z) and y-dimension grid are advanced
+       @return Whether the tile advanced without wrapping around to one source per thread
     */
     bool advanceTile(TuneParam &param) const
     {
