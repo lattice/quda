@@ -212,7 +212,7 @@ static void hisq_force_startup()
   cpuGauge = new GaugeField(gParam);
 
   gParam_ex = GaugeFieldParam(qudaGaugeParam_ex);
-  gParam.location = QUDA_CPU_FIELD_LOCATION;
+  gParam_ex.location = QUDA_CPU_FIELD_LOCATION;
   gParam_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   gParam_ex.create = QUDA_NULL_FIELD_CREATE;
   gParam_ex.link_type = QUDA_GENERAL_LINKS;
