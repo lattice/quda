@@ -522,12 +522,12 @@ template <typename real> struct HisqStaplesForce {
   }
 };
 
-void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda::GaugeField &link,
-                         quda::GaugeField *newOprod)
+void hisqStaplesForceCPU(const double *path_coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                         quda::GaugeField &newOprod)
 {
   checkHostRefRadius(oprod, "oprod");
   checkHostRefRadius(link, "link");
-  checkHostRefRadius(*newOprod, "newOprod");
+  checkHostRefRadius(newOprod, "newOprod");
 
   QudaPrecision precision = oprod.Precision();
 
@@ -539,7 +539,7 @@ void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda
   act_path_coeff.seven = path_coeff[4];
   act_path_coeff.lepage = path_coeff[5];
 
-  instantiate_host<HisqStaplesForce>(precision, act_path_coeff, oprod, link, *newOprod);
+  instantiate_host<HisqStaplesForce>(precision, act_path_coeff, oprod, link, newOprod);
 }
 
 template <class real> struct ComputeLongLinkField {
@@ -620,16 +620,17 @@ template <class real> struct ComputeLongLinkField {
   }
 };
 
-void hisqLongLinkForceCPU(double coeff, quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *newOprod)
+void hisqLongLinkForceCPU(double coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                          quda::GaugeField &newOprod)
 {
   checkHostRefRadius(oprod, "oprod");
   checkHostRefRadius(link, "link");
-  checkHostRefRadius(*newOprod, "newOprod");
+  checkHostRefRadius(newOprod, "newOprod");
 
   QudaPrecision precision = oprod.Precision();
 
   for (int sig = 0; sig < 4; ++sig) {
-    instantiate_host<ComputeLongLinkField>(precision, oprod, link, sig, coeff, *newOprod);
+    instantiate_host<ComputeLongLinkField>(precision, oprod, link, sig, coeff, newOprod);
   } // sig
 }
 
@@ -675,7 +676,7 @@ template <class real> struct CompleteForceField {
   }
 };
 
-void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *mom)
+void hisqCompleteForceCPU(const quda::GaugeField &oprod, const quda::GaugeField &link, quda::GaugeField &mom)
 {
   checkHostRefRadius(oprod, "oprod");
   checkHostRefRadius(link, "link");
@@ -683,6 +684,6 @@ void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda:
   QudaPrecision precision = oprod.Precision();
 
   for (int sig = 0; sig < 4; ++sig) {
-    instantiate_host<CompleteForceField>(precision, oprod, link, sig, *mom);
+    instantiate_host<CompleteForceField>(precision, oprod, link, sig, mom);
   } // loop over sig
 }

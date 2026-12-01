@@ -446,7 +446,7 @@ static int hisq_force_test(bool lepage)
 
   if (verify_results) {
     host_timer.start();
-    hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+    hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
     host_timer.stop();
     host_time_sec = host_timer.last();
 
@@ -480,7 +480,7 @@ static int hisq_force_test(bool lepage)
 
     if (verify_results) {
       host_timer.start();
-      hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, cpuForce_ex);
+      hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
       host_timer.stop();
       host_time_sec += host_timer.last();
 
@@ -508,7 +508,7 @@ static int hisq_force_test(bool lepage)
 
   if (verify_results) {
     host_timer.start();
-    hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, refMom);
+    hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
     host_timer.stop();
     host_time_sec += host_timer.last();
 

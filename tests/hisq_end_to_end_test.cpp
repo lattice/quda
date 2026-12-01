@@ -969,13 +969,13 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   localOprod_ex.exchangeExtendedGhost(force_R, true);
   copyExtendedGauge(localForce_ex, oneLinkOprodCpuField, QUDA_CPU_FIELD_LOCATION);
   localForce_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, &localForce_ex);
+  hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Long link
   copyExtendedGauge(localOprod_ex, naikOprodCpuField, QUDA_CPU_FIELD_LOCATION);
   localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, &localForce_ex);
+  hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Unitarize
@@ -989,7 +989,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   localForce_ex.zero();
   copyExtendedGauge(localOprod_ex, cpuUnitResult, QUDA_CPU_FIELD_LOCATION);
   localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, &localForce_ex);
+  hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Complete force -> 18-real force field (matching GPU CompleteForce kernel)
@@ -1069,14 +1069,14 @@ TEST_P(HisqEndToEndTest, full_chain)
   // Step 1: Level-2 staples
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, d_act_path_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_staples_level2"); verify_force_result("Level-2 staples force"); }
 
   // Step 2: Long link (accumulates into existing force fields)
   fermion_force::hisqLongLinkForce(*cudaForce_ex, *cudaLongLinkOprod_ex, *cudaGauge_ex, d_act_path_coeff[1]);
   qudaDeviceSynchronize();
-  hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_long_link"); verify_force_result("Long link force"); }
 
@@ -1131,7 +1131,7 @@ TEST_P(HisqEndToEndTest, full_chain)
 
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, fat7_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqStaplesForceCPU(fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_staples_fat7"); verify_force_result("Chained fat7 staples force"); }
 
@@ -1140,7 +1140,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   updateMomentum(*cudaMom, 1.0, *cudaForce_ex, "full_chain");
   qudaDeviceSynchronize();
 
-  hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, refMom);
+  hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
   cpuMom->copy(*cudaMom);
 
   {
