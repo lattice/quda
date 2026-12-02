@@ -74,6 +74,7 @@ namespace quda
       i32toa(tile_str, Arg::n_src_tile);
       strcat(aux_base, tile_str);
       if constexpr (dslash_double_store()) strcat(aux_base, ",double_store");
+      if (!slabTuningEnabled()) strcat(aux_base, ",noslab");
       if constexpr (Arg::prefetch_distance > 0) {
         strcat(aux_base, ",prefetch=");
         i32toa(tile_str, Arg::prefetch_distance);
@@ -97,6 +98,23 @@ namespace quda
       strcpy(aux[kernel_type], kernel_str);
       strncat(aux[kernel_type], aux_base, TuneKey::aux_n - 1);
       if (kernel_type == INTERIOR_KERNEL) strcat(aux[kernel_type], comm_dim_partitioned_string());
+    }
+
+    /**
+       @brief Whether tuning of the interior site order (slabs, see slabOrder) is enabled: on by default, disabled by
+       setting the environment variable QUDA_ENABLE_TUNING_SLAB_DSLASH=0
+       @return Whether slab tuning is enabled
+    */
+    static bool slabTuningEnabled()
+    {
+      static bool enabled = true;
+      static bool init = false;
+      if (!init) {
+        char *enable_slab_env = getenv("QUDA_ENABLE_TUNING_SLAB_DSLASH");
+        if (enable_slab_env && strcmp(enable_slab_env, "0") == 0) enabled = false;
+        init = true;
+      }
+      return enabled;
     }
 
     bool tuneSharedCarveOut() const override
@@ -244,13 +262,99 @@ namespace quda
       }
     }
 
+    /**
+       @brief Advance the block size, skipping sizes that do not divide the current slab (see slabValid).  When the
+       sweep wraps around it is moved on to the first valid size, and false is returned so the next tuning dimension
+       advances.
+       @param[in,out] param The tuning parameters, whose block size is advanced
+       @return Whether the block size advanced without wrapping around
+    */
     virtual bool advanceBlockDim(TuneParam &param) const override
     {
-      // if TMA is enabled we must keep parity separate in the block (2-d tuning)
-      if constexpr (dslash_prefetch_tma())
-        return TunableKernel2D_base<false>::advanceBlockDim(param);
-      else
-        return TunableKernel3D::advanceBlockDim(param);
+      auto step = [this](TuneParam &p) {
+        // if TMA is enabled we must keep parity separate in the block (2-d tuning)
+        if constexpr (dslash_prefetch_tma())
+          return TunableKernel2D_base<false>::advanceBlockDim(p);
+        else
+          return TunableKernel3D::advanceBlockDim(p);
+      };
+      bool ret = step(param);
+      while (ret && !slabValid(param, param.aux.w)) ret = step(param);
+      if (!ret)
+        while (!slabValid(param, param.aux.w)) step(param);
+      return ret;
+    }
+
+    /**
+       @brief Number of checkerboard sites in one z-layer of the local lattice
+       @return The number of checkerboard sites per z-layer
+    */
+    int layerSites() const { return arg.dc.volume_4d_cb / (arg.dc.X[3] * arg.dc.X[2]); }
+
+    /**
+       @brief Whether a slab of nz z-layers can be used with the block size of param: every block must map to a
+       contiguous range of sites, which TMA prefetch relies on, so the slab must be a multiple of the block size.  This
+       also prunes the tuning space.
+       @param[in] param The tuning parameters (block size)
+       @param[in] nz Number of z-layers per slab (0 = lexicographic order)
+       @return Whether the combination is valid
+    */
+    bool slabValid(const TuneParam &param, int nz) const { return nz == 0 || (nz * layerSites()) % param.block.x == 0; }
+
+    /**
+       @brief Whether the interior site order is tuned: only if enabled (see slabTuningEnabled), for the interior (and
+       the interior part of the uber) kernel, and if the local Lz has a proper divisor whose slab is a multiple of the
+       minimum block size
+       @return Whether the slab is tuned
+    */
+    bool tuneSlab() const
+    {
+      if (!slabTuningEnabled()) return false;
+      if (arg.kernel_type != INTERIOR_KERNEL && arg.kernel_type != UBER_KERNEL) return false;
+      return nextSlab(0) > 0;
+    }
+
+    /**
+       @brief The next candidate slab after nz: a proper divisor of the local Lz whose slab is a multiple of the
+       minimum block size
+       @param[in] nz Current number of z-layers per slab (0 to get the first candidate)
+       @return The next number of z-layers per slab, or 0 if there is none
+    */
+    int nextSlab(int nz) const
+    {
+      const int Lz = arg.dc.X[2];
+      for (int k = nz + 1; k < Lz; k++)
+        if (Lz % k == 0 && (k * layerSites()) % blockMin() == 0) return k;
+      return 0;
+    }
+
+    /**
+       @brief Advance the interior site order: the outermost tuning dimension.  Starts from lexicographic order
+       (aux.w = 0) and steps through the candidate slabs, moving the block size on to one that divides the slab (one
+       exists since nextSlab only returns slabs that are a multiple of the minimum block size).
+       @param[in,out] param The tuning parameters, whose slab (aux.w) and if needed block size are advanced
+       @return Whether the slab advanced without wrapping around to lexicographic order
+    */
+    bool advanceSlab(TuneParam &param) const
+    {
+      if (!tuneSlab()) return false;
+      param.aux.w = nextSlab(param.aux.w);
+      if (!slabValid(param, param.aux.w)) advanceBlockDim(param);
+      return param.aux.w != 0;
+    }
+
+    /**
+       @brief The interior site order selected by a set of tuning parameters
+       @param[in] param The tuning parameters
+       @return The number of z-layers per slab (0 = lexicographic order)
+    */
+    int getSlab(const TuneParam &param) const
+    {
+      if (!tuneSlab()) return 0;
+      const int nz = param.aux.w;
+      if (nz < 0 || (nz > 0 && (nz >= arg.dc.X[2] || arg.dc.X[2] % nz != 0 || !slabValid(param, nz))))
+        errorQuda("Invalid slab %d for Lz = %d and block size %d", nz, (int)arg.dc.X[2], param.block.x);
+      return nz;
     }
 
     /** largest multi-RHS tile compiled; the tuned tile (param.aux.z, set in arg.src_tile) is any value from 1 to
@@ -287,8 +391,8 @@ namespace quda
     bool tuneTile() const { return max_tile > 1 && !(arg.shmem & 64); }
 
     /**
-       @brief Advance the multi-RHS tile: the outermost tuning dimension, stepped once the launch dimensions for
-       the current tile are exhausted.  Tiles larger than the number of sources are skipped.
+       @brief Advance the multi-RHS tile, stepped once the launch dimensions for the current tile are exhausted.
+       Tiles larger than the number of sources are skipped.
        @param[in,out] param The tuning parameters, whose tile (aux.z) and y-dimension grid are advanced
        @return Whether the tile advanced without wrapping around to one source per thread
     */
@@ -309,14 +413,15 @@ namespace quda
     virtual bool advanceTuneParam(TuneParam &param) const override
     {
       return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param) || advanceTile(param);
+        || advanceGridDim(param) || advanceTile(param) || advanceSlab(param);
     }
 
     virtual void initTuneParam(TuneParam &param) const override
     {
-      // tuning starts from one source per thread
+      // tuning starts from one source per thread and lexicographic site order
       param.aux.z = tuneTile() ? 1 : max_tile;
       setTile(param.aux.z);
+      param.aux.w = 0;
 
       /* for nvshmem uber kernels the current synchronization requires us to keep the y and z dimension local to the
        * block. This can be removed when we introduce a finer grained synchronization which takes into account the y and
@@ -353,6 +458,7 @@ namespace quda
       param.aux.z = max_tile;
       setTile(max_tile);
       param.grid.y = (vector_length_y + param.block.y - 1) / param.block.y;
+      param.aux.w = 0; // lexicographic site order
     }
 
     /**
@@ -368,6 +474,7 @@ namespace quda
       if (dslash_prefetch_tma() && tp.block.z > 1) errorQuda("Z-dimension block size must be 1 when using TMA");
       arg.src_tile = getTile(tp);
       setTile(arg.src_tile);
+      arg.setSlab(getSlab(tp));
       launch_device<dslash_functor>(
         tp, stream, dslash_functor_arg<D, P, dagger, xpay, kernel_type, Arg>(arg, tp.block.x * tp.grid.x));
     }
