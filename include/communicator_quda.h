@@ -266,10 +266,11 @@ namespace quda
           enable_p2p_max_access_rank = atoi(enable_p2p_max_access_rank_env);
           if (enable_p2p_max_access_rank < 0)
             errorQuda("Invalid QUDA_ENABLE_P2P_MAX_ACCESS_RANK=%d\n", enable_p2p_max_access_rank);
-          if (getVerbosity() > QUDA_SILENT)
-            printfQuda("Limiting peer-to-peer communication to a maximum access rank of %d (lower ranks have higher "
-                       "bandwidth)\n",
-                       enable_p2p_max_access_rank);
+          // printfQuda needs the communicator, which is still under construction
+          if (getVerbosity() > QUDA_SILENT && rank == 0)
+            printf("Limiting peer-to-peer communication to a maximum access rank of %d (lower ranks have higher "
+                   "bandwidth)\n",
+                   enable_p2p_max_access_rank);
         }
 
         const int gpuid = comm_gpuid();
