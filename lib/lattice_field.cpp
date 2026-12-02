@@ -512,9 +512,10 @@ namespace quda {
       comm_peer2peer_finalize_validation();
       for (int b = 0; b < 2; b++) { comm_create_local_event(ipcCopyEvent[b]); }
     } else {
+      if (ghostFaceBytes == 0) return;
       for (int b = 0; b < 2; b++) {
         // set remote send buffer to ghost receive buffers on neighboring processes
-        ghost_recv_buffer_d[b] = comm_create_local_neighbor_memory(ghost_remote_send_buffer_d[b], ghost_bytes);
+        ghost_recv_buffer_d[b] = comm_create_local_neighbor_memory(ghost_remote_send_buffer_d[b], ghostFaceBytes);
         from_face_d[b] = ghost_recv_buffer_d[b];
       }
       comm_peer2peer_finalize_validation();
@@ -592,6 +593,7 @@ namespace quda {
         comm_destroy_local_event(ipcCopyEvent[b]);
       } else {
         comm_destroy_local_neighbor_memory(ghost_recv_buffer_d[b], ghost_remote_send_buffer_d[b]);
+        ghost_recv_buffer_d[b] = nullptr;
         comm_destroy_local_event(ipcCopyEvent[b]);
       }
 #endif
