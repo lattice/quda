@@ -38,6 +38,7 @@ namespace quda
     return std::max(accessRank[0], accessRank[1]);
   }
 
+#ifdef MNNVL_COMMS
   /**
      @brief Map an allocation handle for device access, cleaning up the mapping on failure.
   */
@@ -80,12 +81,15 @@ namespace quda
     CU_CHECK(try_map_device_ptr_from_handle(&ptr, handle, bytes, device));
     return ptr;
   }
+#endif
 
+#if defined(MNNVL_COMMS) || defined(NVSHMEM_COMMS)
   /**
      @brief Collectively disable peer links without valid mappings at both endpoints.
   */
   static void validate_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, const char *mapping,
                                        bool release_invalid);
+#endif
 
   void comm_peer2peer_validate_nvshmem()
   {
@@ -123,6 +127,7 @@ namespace quda
 #endif
   }
 
+#ifdef MNNVL_COMMS
   void *comm_create_local_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, size_t bytes)
   {
     // Allocate local memory handle
@@ -243,9 +248,11 @@ namespace quda
       remote[dim][1] = nullptr;
     } // iterate over dim
   }
+#endif
 
+#if defined(MNNVL_COMMS) || defined(NVSHMEM_COMMS)
   static void validate_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, const char *mapping,
-                                       bool release_invalid)
+                                       [[maybe_unused]] bool release_invalid)
   {
     for (int dim = 0; dim < 4; ++dim) {
       if (comm_dim(dim) == 1) continue;
@@ -270,6 +277,7 @@ namespace quda
       bool valid[2];
       for (int dir = 0; dir < 2; ++dir) valid[dir] = local_access[dir] && neighbor_access[dir];
 
+#ifdef MNNVL_COMMS
       if (release_invalid) {
         if (remote[dim][0] == remote[dim][1]) {
           if (!valid[0] && !valid[1] && remote[dim][0]) free_cu_ptr(remote[dim][0]);
@@ -278,6 +286,7 @@ namespace quda
           if (!valid[1] && remote[dim][1]) free_cu_ptr(remote[dim][1]);
         }
       }
+#endif
 
       for (int dir = 0; dir < 2; ++dir) {
         comm_free(recv_handle[dir]);
@@ -295,6 +304,7 @@ namespace quda
       }
     }
   }
+#endif
 
   void comm_create_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, void *local)
   {

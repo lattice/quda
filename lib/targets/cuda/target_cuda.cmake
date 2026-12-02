@@ -81,6 +81,10 @@ endif()
 # and can attach a different toolkit's headers to that compiler.
 find_package(CUDAToolkit REQUIRED)
 
+if(QUDA_MNNVL AND CUDAToolkit_VERSION VERSION_LESS "12.3")
+  message(FATAL_ERROR "QUDA_MNNVL requires CUDA Toolkit 12.3 or newer (found ${CUDAToolkit_VERSION}).")
+endif()
+
 # ######################################################################################################################
 # CUDA specific QUDA options
 include(CMakeDependentOption)
