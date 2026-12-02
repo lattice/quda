@@ -9,16 +9,7 @@
 namespace quda
 {
 
-#define CU_CHECK(cmd)                                                                                                  \
-  do {                                                                                                                 \
-    CUresult e = cmd;                                                                                                  \
-    if (e != CUDA_SUCCESS) {                                                                                           \
-      const char *errstring;                                                                                           \
-      cuGetErrorName(e, &errstring);                                                                                   \
-      fprintf(stderr, "Failed: Cuda Error %s: %d '%s'\n", __FILE__, __LINE__, errstring);                              \
-      exit(1);                                                                                                         \
-    }                                                                                                                  \
-  } while (0)
+#define CU_CHECK(cmd) target::cuda::set_driver_error((cmd), #cmd, __func__, __FILE__, __STRINGIFY__(__LINE__))
 
 #define CHECK_CUDA_ERROR(func)                                                                                         \
   target::cuda::set_runtime_error(func, #func, __func__, __FILE__, __STRINGIFY__(__LINE__));
