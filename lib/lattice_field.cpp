@@ -522,9 +522,9 @@ namespace quda {
       for (int b = 0; b < 2; b++) { comm_create_local_event(ipcCopyEvent[b]); }
     }
 
-    // Update the receive buffers
+    // Local halo fills also use receive storage, even in unpartitioned dimensions.
     for (int i = 0; i < nDimComms; i++) {
-      if (!commDimPartitioned(i)) continue;
+      if (!ghost_face_bytes[i]) continue;
 
       for (int dir = 0; dir < 2; dir++) {
         for (int b = 0; b < 2; ++b) {
