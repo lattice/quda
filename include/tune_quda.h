@@ -226,22 +226,42 @@ namespace quda {
     virtual int maxBlocksPerMultiprocessor(const TuneParam &) const { return max_active_blocks; }
 
     /**
-     * The goal here is to throttle the number of thread blocks per SM
-     * by over-allocating shared memory (in order to improve L2
-     * utilization, etc.).  We thus request the smallest amount of
-     * dynamic shared memory that guarantees throttling to a given
-     * number of blocks, in order to allow some extra leeway.
-     */
+       @brief Largest ratio between successive numbers of resident blocks per SM tried when throttling the occupancy
+       (see advanceSharedBytes): each level allows at most this fraction of the blocks of the previous one
+    */
+    static constexpr double occupancy_step = 0.75;
+
+    /**
+       @brief Smallest number of resident threads per SM (4 warps of 32 threads) tried when throttling the occupancy
+       (see advanceSharedBytes)
+    */
+    static constexpr int min_resident_threads = 128;
+
+    /**
+       @brief Advance the occupancy throttling.  The goal here is to throttle the number of thread blocks per SM by
+       over-allocating shared memory (in order to improve L2 utilization, etc.).  We thus request the smallest amount
+       of dynamic shared memory that guarantees throttling to a given number of blocks, in order to allow some extra
+       leeway.  Starting from the number of blocks the kernel can have resident (registers and block size permitting),
+       the number of blocks is reduced geometrically (by at least one block and at least a factor occupancy_step per
+       level), down to min_resident_threads resident threads per SM.
+       @param[in,out] param The tuning parameters, whose shared memory is advanced
+       @return Whether the shared memory advanced without wrapping around
+    */
     virtual bool advanceSharedBytes(TuneParam &param) const
     {
       if (tuneSharedBytes()) {
         const auto max_shared = maxSharedBytesPerBlock();
         int max_blocks_per_sm = maxBlocksPerMultiprocessor(param);
         int blocks_per_sm = max_shared / (param.shared_bytes ? param.shared_bytes : 1);
-	if (blocks_per_sm > max_blocks_per_sm) blocks_per_sm = max_blocks_per_sm;
-	param.shared_bytes = (blocks_per_sm > 0 ? max_shared / blocks_per_sm + 1 : max_shared + 1);
+        if (blocks_per_sm > max_blocks_per_sm) blocks_per_sm = max_blocks_per_sm;
+        const int block_threads = param.block.x * param.block.y * param.block.z;
+        const int next_blocks = std::min(blocks_per_sm - 1, static_cast<int>(blocks_per_sm * occupancy_step));
+        // shared memory that allows at most next_blocks resident blocks; beyond the end of the sweep if too few threads
+        param.shared_bytes = (next_blocks > 0 && next_blocks * block_threads >= min_resident_threads) ?
+          max_shared / (next_blocks + 1) + 1 :
+          max_shared + 1;
 
-	if (param.shared_bytes > max_shared) {
+        if (param.shared_bytes > max_shared) {
 	  TuneParam next(param);
 	  advanceBlockDim(next); // to get next blockDim
           param.shared_bytes = setSharedBytes(next);
