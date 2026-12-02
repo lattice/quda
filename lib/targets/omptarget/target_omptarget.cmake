@@ -147,10 +147,10 @@ if(NOT QUDA_OMPTARGET_THREAD_ARRAY_SLM)
   target_compile_definitions(quda PUBLIC QUDA_OMPTARGET_THREAD_ARRAY_SIMPLE)
 endif()
 
-target_include_directories(quda PRIVATE ${CMAKE_SOURCE_DIR}/include/targets/omptarget)
-
-# We need to overwrite some cuda-ism
-target_include_directories(quda PUBLIC $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include/targets/omptarget>
+# We need to overwrite some cuda-ism. Export the source directory as well, since register_traits.h includes
+# target_device.h from it, and dependents such as quda_test include register_traits.h.
+target_include_directories(quda PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include/targets/omptarget>
+                                       $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include/targets/omptarget>
                                        $<INSTALL_INTERFACE:include/targets/omptarget>)
 target_compile_options(
   quda

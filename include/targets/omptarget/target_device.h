@@ -121,7 +121,11 @@ namespace quda
       }
     } // namespace omptarget
 
+    // Host code compiled without OpenMP, such as the tests, includes this header through register_traits.h, and only
+    // sees the host variant.
+#ifdef _OPENMP
 #pragma omp begin declare variant match(device = {kind(host)})
+#endif
     template <template <bool, typename...> class f, auto... Params, typename... Args>
     __host__ __device__ auto dispatch(Args &&...args)
     {
@@ -131,6 +135,7 @@ namespace quda
         return f<false>().template operator()<Params...>(args...);
       }
     }
+#ifdef _OPENMP
 #pragma omp end declare variant
 #pragma omp begin declare variant match(device = {kind(nohost)})
     template <template <bool, typename...> class f, auto... Params, typename... Args>
@@ -143,6 +148,7 @@ namespace quda
       }
     }
 #pragma omp end declare variant
+#endif
 
     template <bool is_device> struct is_device_impl {
       constexpr bool operator()() { return false; }
