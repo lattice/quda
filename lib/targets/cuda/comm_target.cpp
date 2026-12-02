@@ -157,7 +157,7 @@ namespace quda
     prop.allocFlags.gpuDirectRDMACapable = 1;
     CU_CHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
     // get the padded size from minimum granularity
-    size_t sz_align = (bytes + granularity - 1) & ~(granularity - 1);
+    size_t sz_align = ((bytes + granularity - 1) / granularity) * granularity;
 
     // each rank creates a handle that is exchanged among all ranks
     CUmemGenericAllocationHandle this_handle = 0;
