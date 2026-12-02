@@ -464,6 +464,11 @@ namespace quda {
     // leak.
     if (initIPCComms && ghost_field_reset) destroyIPCComms();
 
+    // Peer-to-peer may be switched off for the policy in use (comm_enable_peer2peer(false) in the dslash policies and
+    // the coarse dslash), but the IPC state serves later calls too, so set it up with peer-to-peer on.
+    const bool p2p_enabled = comm_peer2peer_enabled_global();
+    comm_enable_peer2peer(true);
+
     if (!initComms) errorQuda("Can only be called after create comms");
     if ((!ghost_recv_buffer_d[0] || !ghost_recv_buffer_d[1]) && comm_size() > 1)
       errorQuda("ghost_field appears not to be allocated");
@@ -499,11 +504,16 @@ namespace quda {
 
     initIPCComms = true;
     ghost_field_reset = false;
+    comm_enable_peer2peer(p2p_enabled);
   }
 
   void LatticeField::destroyIPCComms()
   {
     if (!initIPCComms) return;
+
+    // as in createIPCComms, release what was set up with peer-to-peer on
+    const bool p2p_enabled = comm_peer2peer_enabled_global();
+    comm_enable_peer2peer(true);
 
     // ensure that all processes bring down their communicators
     // synchronously so that we don't end up in an undefined state
@@ -533,6 +543,7 @@ namespace quda {
     comm_barrier();
 
     initIPCComms = false;
+    comm_enable_peer2peer(p2p_enabled);
   }
 
   bool LatticeField::ipcCopyComplete(int dir, int dim) { return qudaEventQuery(ipcCopyEvent[bufferIndex][dim][dir]); }
