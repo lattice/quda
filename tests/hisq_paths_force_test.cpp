@@ -212,7 +212,7 @@ static void hisq_force_startup()
   cpuGauge = new GaugeField(gParam);
 
   gParam_ex = GaugeFieldParam(qudaGaugeParam_ex);
-  gParam.location = QUDA_CPU_FIELD_LOCATION;
+  gParam_ex.location = QUDA_CPU_FIELD_LOCATION;
   gParam_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   gParam_ex.create = QUDA_NULL_FIELD_CREATE;
   gParam_ex.link_type = QUDA_GENERAL_LINKS;
@@ -413,6 +413,16 @@ static int hisq_force_test(bool lepage)
   double long_time_sec = 0.0;
   double complete_time_sec = 0.0;
 
+  // tune outside the timed calls; the fields this accumulates into are zeroed below
+  if (getTuning()) {
+    fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, d_act_path_coeff);
+    if (lepage && d_act_path_coeff[1] != 0.)
+      fermion_force::hisqLongLinkForce(*cudaForce_ex, *cudaLongLinkOprod_ex, *cudaGauge_ex, d_act_path_coeff[1]);
+    fermion_force::hisqCompleteForce(*cudaForce_ex, *cudaGauge_ex);
+    updateMomentum(*cudaMom, 1.0, *cudaForce_ex, __func__);
+    qudaDeviceSynchronize();
+  }
+
   /********************************
    * Zero momenta and force fields *
    ********************************/
@@ -436,7 +446,7 @@ static int hisq_force_test(bool lepage)
 
   if (verify_results) {
     host_timer.start();
-    hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+    hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
     host_timer.stop();
     host_time_sec = host_timer.last();
 
@@ -470,7 +480,7 @@ static int hisq_force_test(bool lepage)
 
     if (verify_results) {
       host_timer.start();
-      hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, cpuForce_ex);
+      hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
       host_timer.stop();
       host_time_sec += host_timer.last();
 
@@ -498,7 +508,7 @@ static int hisq_force_test(bool lepage)
 
   if (verify_results) {
     host_timer.start();
-    hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, refMom);
+    hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
     host_timer.stop();
     host_time_sec += host_timer.last();
 

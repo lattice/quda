@@ -49,22 +49,6 @@ namespace quda {
     }
   };
 
-  template <typename mat>
-  __device__ __host__ bool isUnitarizedLinkConsistent(const mat &initial_matrix,
-                                                      const mat &unitary_matrix, double max_error)
-  {
-    auto n = initial_matrix.rows();
-    mat temporary = conj(initial_matrix)*unitary_matrix;
-    temporary = temporary*temporary - conj(initial_matrix)*initial_matrix;
-
-    for (int i=0; i<n; ++i) {
-      for (int j=0; j<n; ++j) {
-        if (abs(temporary(i, j).real()) > max_error || abs(temporary(i, j).imag()) > max_error) { return false; }
-      }
-    }
-    return true;
-  }
-
   template <class T> constexpr T getAbsMin(const T* const array, int size)
   {
     T min = abs(array[0]);
@@ -182,25 +166,6 @@ namespace quda {
     out = u * conj(v);
     return true;
   } // unitarizeMILC
-
-  template <typename mat>
-  __host__ __device__ bool unitarizeLinkNewton(mat &out, const mat& in, int max_iter)
-  {
-    mat u = in;
-
-    for (int i=0; i<max_iter; ++i) {
-      mat uinv = inverse(u);
-      u = 0.5*(u + conj(uinv));
-    }
-
-    if (isUnitarizedLinkConsistent(in,u,0.0000001)==false) {
-      printf("ERROR: Unitarized link is not consistent with incoming link\n");
-      return false;
-    }
-    out = u;
-
-    return true;
-  }
 
   template <typename Arg> struct Unitarize
   {
