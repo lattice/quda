@@ -188,4 +188,7 @@ endif()
 # if(QUDA_GAUGE_ALG) target_include_directories(quda PUBLIC ${ROCM_PATH}/hipfft/include) target_link_libraries(quda
 # PUBLIC hip::hipfft) endif(QUDA_GAUGE_ALG)
 
+# peer-to-peer communication between processes on a node
+include(targets/level_zero/level_zero.cmake)
+
 add_subdirectory(targets/omptarget)

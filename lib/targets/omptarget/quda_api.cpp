@@ -6,6 +6,10 @@
 #include <device.h>
 #include <target_device.h>
 #include <quda_omptarget_api.h>
+#include "ipc_event.h"
+#ifdef QUDA_LEVEL_ZERO_IPC
+#include <ze_ipc.h>
+#endif
 
 namespace quda
 {
@@ -380,24 +384,67 @@ namespace quda
     ompwip("doing nothing");
   }
 
+  // All work on the OpenMP target completes before the call that submits it returns.  So ordinary events carry no
+  // state (null event pointer), and chrono events hold the host time of their last record.  Interprocess events
+  // (comm_target.cpp) wrap a Level Zero IPC event: recording signals it from the host, and the peer process that
+  // waits on it learns that the data written into its memory is complete.
   constexpr int max_quda_event = 16;
   struct QudaEvent {
     bool active;
     double time;
+    ze_ipc::event *ipc; // interprocess event, nullptr for chrono events
   };
   static QudaEvent global_quda_event[max_quda_event];
 
-  bool qudaEventQuery_(qudaEvent_t &quda_event, const char *func, const char *file, const char *line) { return true; }
-
-  void qudaEventRecord_(qudaEvent_t &quda_event, qudaStream_t stream, const char *func, const char *file, const char *line)
+  namespace target::omptarget
   {
-    QudaEvent *e = reinterpret_cast<QudaEvent *>(quda_event.event);
-    if (e != nullptr) e->time = omp_get_wtime();
+    qudaEvent_t ipc_event_wrap(ze_ipc::event *e)
+    {
+      qudaEvent_t quda_event;
+      quda_event.event = e ? new QudaEvent {true, 0., e} : nullptr;
+      return quda_event;
+    }
+
+    ze_ipc::event *ipc_event_unwrap(qudaEvent_t &event)
+    {
+      auto q = static_cast<QudaEvent *>(event.event);
+      if (!q) return nullptr;
+      auto e = q->ipc;
+      delete q;
+      event.event = nullptr;
+      return e;
+    }
+  } // namespace target::omptarget
+
+  bool qudaEventQuery_([[maybe_unused]] qudaEvent_t &quda_event, const char *, const char *, const char *)
+  {
+#ifdef QUDA_LEVEL_ZERO_IPC
+    auto e = static_cast<QudaEvent *>(quda_event.event);
+    if (e && e->ipc) return ze_ipc::query(e->ipc);
+#endif
+    return true;
   }
 
-  void qudaStreamWaitEvent_(qudaStream_t stream, qudaEvent_t quda_event, unsigned int flags, const char *func,
-                            const char *file, const char *line)
+  void qudaEventRecord_(qudaEvent_t &quda_event, qudaStream_t, const char *, const char *, const char *)
   {
+    auto e = static_cast<QudaEvent *>(quda_event.event);
+    if (!e) return;
+#ifdef QUDA_LEVEL_ZERO_IPC
+    if (e->ipc) {
+      ze_ipc::record_host(e->ipc);
+      return;
+    }
+#endif
+    e->time = omp_get_wtime();
+  }
+
+  void qudaStreamWaitEvent_(qudaStream_t, [[maybe_unused]] qudaEvent_t quda_event, unsigned int, const char *,
+                            const char *, const char *)
+  {
+#ifdef QUDA_LEVEL_ZERO_IPC
+    auto e = static_cast<QudaEvent *>(quda_event.event);
+    if (e && e->ipc) ze_ipc::synchronize(e->ipc);
+#endif
   }
 
   qudaEvent_t qudaEventCreate_(const char *func, const char *file, const char *line)
@@ -439,9 +486,12 @@ namespace quda
     }
   }
 
-  void qudaEventSynchronize_(const qudaEvent_t &quda_event, const char *func, const char *file, const char *line)
+  void qudaEventSynchronize_([[maybe_unused]] const qudaEvent_t &quda_event, const char *, const char *, const char *)
   {
-    // ompwip("unimplemented");
+#ifdef QUDA_LEVEL_ZERO_IPC
+    auto e = static_cast<const QudaEvent *>(quda_event.event);
+    if (e && e->ipc) ze_ipc::synchronize(e->ipc);
+#endif
   }
 
   void qudaStreamSynchronize_(const qudaStream_t &stream, const char *func, const char *file, const char *line)
