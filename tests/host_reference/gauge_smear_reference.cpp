@@ -313,8 +313,8 @@ template <typename real> struct HYPLevel1 {
  * @param[in] lat Extended lattice metadata.
  */
 template <typename real> struct HYPLevel2 {
-  void operator()(quda::GaugeField *const *out, quda::GaugeField *const *in, const quda::GaugeField &thin, double alpha,
-                  const lattice_t &lat)
+  void operator()(quda::GaugeField *const *out, const quda::GaugeField *const *in, const quda::GaugeField &thin,
+                  double alpha, const lattice_t &lat)
   {
     using link = matrix<real>;
     std::array<std::array<const link *, 4>, 4> input;
@@ -367,8 +367,8 @@ template <typename real> struct HYPLevel2 {
  * @param[in] lat Extended lattice metadata.
  */
 template <typename real> struct HYPFinal {
-  void operator()(quda::GaugeField &out, quda::GaugeField *const *tensors, const quda::GaugeField &thin, double alpha,
-                  int dir_ignore, const lattice_t &lat)
+  void operator()(quda::GaugeField &out, const quda::GaugeField *const *tensors, const quda::GaugeField &thin,
+                  double alpha, int dir_ignore, const lattice_t &lat)
   {
     using link = matrix<real>;
     std::array<std::array<const link *, 4>, 4> input;

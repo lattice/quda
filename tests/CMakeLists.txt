@@ -223,6 +223,11 @@ target_link_libraries(pack_test ${TEST_LIBS})
 quda_checkbuildtest(pack_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS pack_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+add_executable(gauge_exchange_test gauge_exchange_test.cpp)
+target_link_libraries(gauge_exchange_test ${TEST_LIBS})
+quda_checkbuildtest(gauge_exchange_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS gauge_exchange_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 if(QUDA_DIRAC_COVDEV)
   add_executable(covdev_test covdev_test.cpp)
   target_link_libraries(covdev_test ${TEST_LIBS})
@@ -238,11 +243,6 @@ if(QUDA_DIRAC_STAGGERED AND QUDA_DIRAC_COVDEV)
 endif()
 
 if(QUDA_DIRAC_STAGGERED)
-  add_executable(llfat_test llfat_test.cpp)
-  target_link_libraries(llfat_test ${TEST_LIBS})
-  quda_checkbuildtest(llfat_test QUDA_BUILD_ALL_TESTS)
-  install(TARGETS llfat_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
-
   add_executable(unitarize_link_test unitarize_link_test.cpp)
   target_link_libraries(unitarize_link_test ${TEST_LIBS})
   quda_checkbuildtest(unitarize_link_test QUDA_BUILD_ALL_TESTS)
@@ -287,6 +287,11 @@ if(QUDA_DIRAC_STAGGERED)
   target_link_libraries(staggered_gsmear_test ${TEST_LIBS})
   quda_checkbuildtest(staggered_gsmear_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS staggered_gsmear_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  add_executable(staggered_gsmear_ctest staggered_gsmear_ctest.cpp)
+  target_link_libraries(staggered_gsmear_ctest ${TEST_LIBS})
+  quda_checkbuildtest(staggered_gsmear_ctest QUDA_BUILD_ALL_TESTS)
+  install(TARGETS staggered_gsmear_ctest ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 add_executable(gauge_path_test gauge_path_test.cpp)
@@ -1660,6 +1665,11 @@ if(QUDA_DIRAC_STAGGERED)
            COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_oprod_ctest> ${MPIEXEC_POSTFLAGS}
                    --dim 8 8 8 8
                    --gtest_output=xml:staggered_oprod_test.xml)
+
+  add_test(NAME staggered_gsmear
+           COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_gsmear_ctest> ${MPIEXEC_POSTFLAGS}
+                   --dim 6 8 10 12
+                   --gtest_output=xml:staggered_gsmear_test.xml)
 endif()
 
 if(QUDA_DIRAC_CLOVER OR QUDA_DIRAC_TWISTED_CLOVER)
@@ -1698,31 +1708,13 @@ foreach(prec IN LISTS TEST_PRECS)
 
     add_test(NAME hisq_paths_force_${prec}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_paths_force_test> ${MPIEXEC_POSTFLAGS}
-                     --dim 2 4 6 8 --prec ${prec}
+                     --dim 8 8 8 8 --prec ${prec}
                      --gtest_output=xml:hisq_paths_force_test_${prec}.xml)
 
     add_test(NAME hisq_unitarize_force_${prec}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_unitarize_force_test> ${MPIEXEC_POSTFLAGS}
                      --dim 2 4 6 8 --prec ${prec}
                      --gtest_output=xml:hisq_unitarize_force_test_${prec}.xml)
-
-    set(KERNEL_TYPE TwoLink GaussianSmear)
-    foreach(kerneltp IN LISTS KERNEL_TYPE)
-      if(${kerneltp} STREQUAL "TwoLink")
-	set(laplace3D 4)
-	set(smear_t0 -1)
-      elseif(${kerneltp} STREQUAL "GaussianSmear")
-	set(laplace3D 3)
-	set(smear_t0 1)
-      endif()	    
-      add_test(NAME staggered_gsmear_${kerneltp}_${prec}
-        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_gsmear_test> ${MPIEXEC_POSTFLAGS}
-        --dim 6 8 10 12 --prec ${prec}
-        --test ${kerneltp}
-	--laplace3D ${laplace3D}
-	--smear-t0 ${smear_t0}
-        --gtest_output=xml:staggered_gsmear_test_${kerneltp}_${prec}.xml)
-    endforeach(kerneltp)
   endif()
 
 endforeach(prec)
@@ -1731,6 +1723,11 @@ add_test(NAME gauge_alg
   COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_alg_test> ${MPIEXEC_POSTFLAGS}
   --dim 4 6 8 10
   --gtest_output=xml:gauge_alg_test.xml)
+
+add_test(NAME gauge_exchange
+  COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_exchange_test> ${MPIEXEC_POSTFLAGS}
+  --dim 4 6 8 10
+  --gtest_output=xml:gauge_exchange_test.xml)
 
 if (TARGET dilution_test)
   add_test(NAME dilution_test

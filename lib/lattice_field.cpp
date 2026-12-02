@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <string>
 #include <typeinfo>
 #include <utility>
 #include <quda_internal.h>
@@ -639,6 +643,38 @@ namespace quda {
 
     errorQuda("Unsupported field type");
     return -1;
+  }
+
+  /**
+     @return The memory type that QUDA_TUNE_BACKUP_MEMORY sets for the backups of device fields, read once
+   */
+  static QudaMemoryType tune_backup_mem_type()
+  {
+    static const QudaMemoryType type = [] {
+      const char *env = getenv("QUDA_TUNE_BACKUP_MEMORY");
+
+      // make the check case insensitive
+      std::string s = env ? env : "host";
+      std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+
+      if (s == "host") return QUDA_MEMORY_HOST;
+      if (s == "pinned") {
+        logQuda(QUDA_SUMMARIZE, "Backing up device fields in pinned host memory while tuning\n");
+        return QUDA_MEMORY_HOST_PINNED;
+      }
+      if (s == "device") {
+        logQuda(QUDA_SUMMARIZE, "Backing up device fields in device memory while tuning\n");
+        return QUDA_MEMORY_DEVICE;
+      }
+      errorQuda("Unknown QUDA_TUNE_BACKUP_MEMORY=%s, expected host, pinned or device", env);
+      return QUDA_MEMORY_INVALID;
+    }();
+    return type;
+  }
+
+  QudaMemoryType LatticeField::BackupMemType() const
+  {
+    return location == QUDA_CPU_FIELD_LOCATION ? QUDA_MEMORY_HOST : tune_backup_mem_type();
   }
 
   // This doesn't really live here, but is fine for the moment

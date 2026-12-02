@@ -12,8 +12,10 @@ target_sources(
   gauge_smear_reference.cpp
   clover_force_reference.cpp
   hisq_force_reference.cpp
+  llfat_reference.cpp
   momentum_force_reference.cpp
   staggered_dslash_reference.cpp
+  unitarize_reference.cpp
   wilson_dslash_reference.cpp)
 
 target_include_directories(quda_test PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
