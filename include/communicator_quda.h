@@ -237,10 +237,7 @@ namespace quda
             if (errno || id > INT_MAX || (*end && *end != ',')) errorQuda("Invalid QUDA_TEST_P2P_ISLANDS ID");
             islands.push_back(static_cast<int>(id));
             p = end;
-            if (*p == ',') {
-              p++;
-              if (!*p) errorQuda("Trailing comma in QUDA_TEST_P2P_ISLANDS");
-            }
+            if (*p == ',') p++; // a trailing comma is harmless: the ID count is checked below
           }
           if (islands.size() != comm_size()) errorQuda("QUDA_TEST_P2P_ISLANDS requires one ID per original QUDA rank");
           test_p2p_island = islands[comm_rank()];

@@ -102,7 +102,7 @@ uncompressed gauge fields, and GPU-direct RDMA disabled:
   were below `3.5e-8` with paired islands.
 - A mixed-island CG inversion converged in 13 iterations with true residual
   `7.071e-6` against a requested `1e-5` tolerance.
-- Incorrect list lengths, trailing commas, negative/overflowing IDs, and
+- Incorrect list lengths, negative/overflowing IDs, and
   inconsistent lists across ranks were rejected without timeouts.
 
 QMP support is implemented but was not built or exercised in this environment.
