@@ -372,7 +372,6 @@ namespace quda
         // printfQuda("  Arg buf stream %i size %i\n", b.stream.idx, b.size);
         if (syncStamp[b.stream.idx] > b.sync) {
           b.stream = stream;
-          b.sync = eventCount[stream.idx];
           if (size > b.size) {
             // if(b.buf!=nullptr) device_free(b.buf);
             // b.buf = device_malloc(size);
@@ -382,6 +381,8 @@ namespace quda
             // b.buf = managed_malloc(size);
             b.size = size;
           }
+          // stamp after (re)allocation, since free/malloc may synchronize and advance syncStamp
+          b.sync = eventCount[stream.idx];
           return b.buf;
         }
       }
@@ -399,11 +400,11 @@ namespace quda
       if (buf == nullptr) {
         ArgBufT a;
         a.stream = stream;
-        a.sync = eventCount[stream.idx];
         a.size = size;
         // buf = device_malloc(size);
         buf = host_pinned_malloc(size);
         // buf = managed_malloc(size);
+        a.sync = eventCount[stream.idx];
         a.buf = buf;
         argBuf.push_back(a);
         // printfQuda("Added buf stream %i size %i\n", a.stream.idx, a.size);

@@ -336,6 +336,8 @@ namespace quda
     track_free(DEVICE, ptr);
     auto q = device::defaultQueue();
 #ifndef USE_QDPJIT
+    // sycl::free does not wait for pending kernels (unlike cudaFree), so in-flight kernels could touch freed memory
+    qudaDeviceSynchronize();
     sycl::free(ptr, q);
 #else
     // QDPJIT: Barfs if it fails internally
@@ -361,6 +363,7 @@ namespace quda
     }
     track_free(DEVICE_PINNED, ptr);
     auto q = device::defaultQueue();
+    qudaDeviceSynchronize();
     sycl::free(ptr, q);
   }
 
@@ -377,6 +380,7 @@ namespace quda
     }
     track_free(MANAGED, ptr);
     auto q = device::defaultQueue();
+    qudaDeviceSynchronize();
     sycl::free(ptr, q);
   }
 
@@ -394,6 +398,7 @@ namespace quda
     } else if (alloc[HOST_PINNED].count(ptr)) {
       track_free(HOST_PINNED, ptr);
       auto q = device::defaultQueue();
+      qudaDeviceSynchronize();
       sycl::free(ptr, q);
     } else {
       printfQuda("ERROR: Attempt to free invalid host pointer (%s:%d in %s())\n", file, line, func);
