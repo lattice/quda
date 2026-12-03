@@ -821,7 +821,12 @@ struct DslashTestWrapper {
     printfQuda("done.\n");
   }
 
-  // execute kernel
+  /**
+     @brief Execute the dslash kernel niter times, timing with both CUDA
+     events and host wall clock across the whole batch
+     @param[in] niter Number of applications
+     @return Timing information (event, wall and CPU times)
+  */
   DslashTime dslashCUDA(int niter)
   {
     DslashTime dslash_time;

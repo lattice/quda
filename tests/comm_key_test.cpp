@@ -6,6 +6,11 @@
 
 using quda::CommKey;
 
+/**
+   @brief Compile-time check that CommKey ordering is lexicographic and
+   consistent with equality
+   @return True if all checks pass
+*/
 constexpr bool check_ordering()
 {
   constexpr CommKey a {1, 1, 1, 4};
@@ -28,6 +33,11 @@ constexpr CommKey volume {2, 3, 4, 5};
 static_assert(volume.product() == 120);
 static_assert(quda::product(volume) == 120);
 
+/**
+   @brief Check CommKey ordering and std::map lookup exhaustively over all
+   2^4 split layouts against std::array's lexicographic comparison
+   @return 0 on success, 1 on failure
+*/
 int main()
 {
   // Exhaustively check ordering and map lookup across all 2^4 split layouts,

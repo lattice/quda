@@ -15,6 +15,12 @@ struct Mapping {
   bool t_fast;
 };
 
+/**
+   @brief Rank-from-coordinates map passed to initCommsGridQuda
+   @param[in] coords Grid coordinates of the rank (4 dimensions)
+   @param[in] data Pointer to the rank map describing the grid layout
+   @return MPI rank at the given coordinates
+*/
 int rank_from_coords(const int *coords, void *data)
 {
   auto &map = *static_cast<Mapping *>(data);
@@ -26,6 +32,16 @@ int rank_from_coords(const int *coords, void *data)
   return rank;
 }
 
+/**
+   @brief Verify that P2P is enabled or disabled for each neighbor
+   according to QUDA_TEST_P2P_ISLANDS, across repeated switches between the
+   full and a split communicator.  Also checks that each switch resets the
+   halo buffer index and that the full communicator's config string is
+   restored.
+   @param[in] argc Argument count
+   @param[in] argv Arguments
+   @return 0 on success, nonzero on failure
+*/
 int main(int argc, char **argv)
 {
   MPI_Init(&argc, &argv);

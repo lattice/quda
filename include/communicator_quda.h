@@ -200,6 +200,16 @@ namespace quda
     bool test_p2p_island_initialized = false;
     std::vector<int> test_p2p_neighbor_islands;
 
+    /**
+       @brief Parse the QUDA_TEST_P2P_ISLANDS environment variable (a
+       comma-separated list with one nonnegative island ID per original
+       QUDA rank) and gather every rank's island ID.  Ranks in different
+       islands are never treated as P2P-reachable, allowing multi-island
+       topologies to be emulated on a single node.  The setting is parsed
+       once on the original communicator and inherited by split
+       communicators; the neighbor island table is gathered on each call.
+       Errors out if the value differs between ranks or is malformed.
+    */
     void init_test_p2p_islands()
     {
 #if defined(MPI_COMMS) || defined(QMP_COMMS)
@@ -245,6 +255,14 @@ namespace quda
 #endif
     }
 
+    /**
+       @brief Determine which neighbors are reachable via peer-to-peer and
+       configure the P2P policy state.  Reads QUDA_ENABLE_P2P (0-3) and
+       QUDA_ENABLE_P2P_FORCE (0-1), and honors any test P2P islands.
+       No-op if already initialized.
+       @param[in] hostname_recv_buf Gathered hostnames of all ranks
+       (QUDA_MAX_HOSTNAME_STRING bytes per rank)
+    */
     void comm_peer2peer_init(const char *hostname_recv_buf)
     {
       if (peer2peer_init) return;
@@ -647,6 +665,13 @@ namespace quda
   char config_string[128];
   bool config_init = false;
 
+  /**
+     @brief Communicator configuration string appended to tune keys.
+     Encodes the P2P mask, the P2P force setting, max access rank, GDR and
+     NVSHMEM state and, when test P2P islands are active, a hash of the
+     island membership and coordinate mapping of the current communicator.
+     @return Null-terminated configuration string
+  */
   const char *comm_config_string()
   {
     if (!config_init) {
@@ -760,6 +785,12 @@ namespace quda
 
   Communicator() { }
 
+  /**
+     @brief Construct a split communicator from an existing one, inheriting
+     its test P2P island assignment
+     @param[in] other Communicator being split
+     @param[in] comm_split Split factor in each dimension
+  */
   Communicator(Communicator &other, const int *comm_split);
 
   Communicator(int nDim, const int *commDims, QudaCommsMap rank_from_coords, void *map_data,
@@ -868,6 +899,11 @@ constexpr CommKey default_comm_key = {1, 1, 1, 1};
  * Exactly one endpoint must be default_comm_key; no-op and direct split-to-split
  * transitions are errors. Split factors must be positive divisors of the full
  * communicator extents. Return to full before selecting a different split.
+ * Frees ghost buffers, resets the halo double-buffer index so all ranks of
+ * the new communicator are in phase, and merges tune caches on return to
+ * the full communicator.
+ *
+ * @param[in] split_key Split factors of the communicator to switch to
  */
 void push_communicator(const CommKey &split_key);
 

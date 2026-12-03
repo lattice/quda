@@ -1772,6 +1772,18 @@ namespace quda
     unsigned int sharedBytesPerBlock(const TuneParam &) const override { return 0; }
 
   public:
+    /**
+       @brief Construct the dslash policy tuner.  The set of candidate
+       dslash and P2P policies is (re)built whenever the communicator's P2P
+       mask or force setting differs from that used for the previous build,
+       so switching between full and split communicators never retains a
+       stale candidate set.
+       @param[in] dslash Dslash functor being tuned
+       @param[out] out Output fields
+       @param[in] in Input fields
+       @param[in] halo Halo field
+       @param[in] profile Time profile
+    */
     DslashPolicyTune(Dslash &dslash, cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                      const ColorSpinorField &halo, TimeProfile &profile) :
       dslash(dslash), dslashParam(dslash.dslashParam), out(out), in(in), halo(halo), profile(profile)
