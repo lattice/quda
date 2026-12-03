@@ -74,7 +74,7 @@ namespace quda
       i32toa(tile_str, Arg::n_src_tile);
       strcat(aux_base, tile_str);
       if constexpr (dslash_double_store()) strcat(aux_base, ",double_store");
-      if (!slabTuningEnabled()) strcat(aux_base, ",noslab");
+      if (slabTuningEnabled()) strcat(aux_base, ",slab");
       if constexpr (Arg::prefetch_distance > 0) {
         strcat(aux_base, ",prefetch=");
         i32toa(tile_str, Arg::prefetch_distance);
@@ -101,17 +101,17 @@ namespace quda
     }
 
     /**
-       @brief Whether tuning of the interior site order (slabs, see slabOrder) is enabled: on by default, disabled by
-       setting the environment variable QUDA_ENABLE_TUNING_SLAB_DSLASH=0
+       @brief Whether tuning of the interior site order (slabs, see slabOrder) is enabled: off by default, enabled by
+       setting the environment variable QUDA_ENABLE_TUNING_SLAB_DSLASH=1
        @return Whether slab tuning is enabled
     */
     static bool slabTuningEnabled()
     {
-      static bool enabled = true;
+      static bool enabled = false;
       static bool init = false;
       if (!init) {
         char *enable_slab_env = getenv("QUDA_ENABLE_TUNING_SLAB_DSLASH");
-        if (enable_slab_env && strcmp(enable_slab_env, "0") == 0) enabled = false;
+        if (enable_slab_env && strcmp(enable_slab_env, "1") == 0) enabled = true;
         init = true;
       }
       return enabled;
