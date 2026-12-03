@@ -69,7 +69,8 @@ namespace quda
       if (arg.xpay) strcat(aux_base, ",xpay");
       if (arg.dagger) strcat(aux_base, ",dagger");
       setRHSstring(aux_base, in.size());
-      strcat(aux_base, ",n_rhs_tile_max="); // the tile itself is tuned (TuneParam::aux.z)
+      // with tile tuning the tile itself is tuned (TuneParam::aux.z) up to this maximum, else the tile is fixed
+      strcat(aux_base, tileTuningEnabled() ? ",n_rhs_tile_max=" : ",n_rhs_tile=");
       char tile_str[16];
       i32toa(tile_str, Arg::n_src_tile);
       strcat(aux_base, tile_str);
@@ -98,6 +99,24 @@ namespace quda
       strcpy(aux[kernel_type], kernel_str);
       strncat(aux[kernel_type], aux_base, TuneKey::aux_n - 1);
       if (kernel_type == INTERIOR_KERNEL) strcat(aux[kernel_type], comm_dim_partitioned_string());
+    }
+
+    /**
+       @brief Whether tuning of the multi-RHS tile (see tuneTile) is enabled: off by default, enabled by setting the
+       environment variable QUDA_ENABLE_TUNING_TILE_DSLASH=1.  When disabled, every launch uses the largest compiled
+       tile (Arg::n_src_tile), as before the tile was tunable.
+       @return Whether tile tuning is enabled
+    */
+    static bool tileTuningEnabled()
+    {
+      static bool enabled = false;
+      static bool init = false;
+      if (!init) {
+        char *enable_tile_env = getenv("QUDA_ENABLE_TUNING_TILE_DSLASH");
+        if (enable_tile_env && strcmp(enable_tile_env, "1") == 0) enabled = true;
+        init = true;
+      }
+      return enabled;
     }
 
     /**
@@ -368,11 +387,12 @@ namespace quda
     void setTile(int tile) const { resizeVector((halo.X(4) + tile - 1) / tile, arg.nParity); }
 
     /**
-       @brief Whether the tile is tuned.  Not for the nvshmem uber kernel, whose y-dimension block step is tied to the
-       vector length (see initTuneParam): it keeps the largest tile.
+       @brief Whether the tile is tuned: only if enabled (see tileTuningEnabled) and more than one tile is compiled.
+       Not for the nvshmem uber kernel, whose y-dimension block step is tied to the vector length (see
+       initTuneParam): it keeps the largest tile.
        @return Whether the tile is tuned
     */
-    bool tuneTile() const { return max_tile > 1 && !(arg.shmem & 64); }
+    bool tuneTile() const { return tileTuningEnabled() && max_tile > 1 && !(arg.shmem & 64); }
 
     /**
        @brief Advance the multi-RHS tile, stepped once the launch dimensions for the current tile are exhausted.
