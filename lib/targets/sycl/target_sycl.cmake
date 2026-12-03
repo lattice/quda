@@ -182,6 +182,15 @@ endif()
 string(JOIN " " CMAKE_SYCLX_FLAGS ${CMAKE_SYCLX_FLAGS} ${CMAKE_SYCLX_COMPILE_OPTIONS_EXPLICIT_LANGUAGE})
 set_source_files_properties(${QUDA_CU_OBJS} PROPERTIES LANGUAGE SYCLX)
 
+# Work around an Intel OpenCL CPU device-compiler miscompile (oneAPI 2026.2) of the
+# flavor exchange through local memory in the non-degenerate twisted-mass/clover
+# kernels: build those translation units with device optimization disabled.
+if(QUDA_SYCL_TARGETS MATCHES "spir64_x86_64")
+  set(QUDA_SYCL_NOOPT_OBJS ${QUDA_CU_OBJS})
+  list(FILTER QUDA_SYCL_NOOPT_OBJS INCLUDE REGEX "^dslash_ndeg_|^dslash_clover_helper\\.cu$")
+  set_source_files_properties(${QUDA_SYCL_NOOPT_OBJS} PROPERTIES COMPILE_OPTIONS "-Xs;--bo=-cl-opt-disable")
+endif()
+
 #set_source_files_properties(${QUDA_CU_OBJS} PROPERTIES LANGUAGE CXX)
 #if(SYCL_FLAGS)
 #  set_source_files_properties(${QUDA_CU_OBJS} PROPERTIES COMPILE_FLAGS ${SYCL_FLAGS})
