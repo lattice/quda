@@ -52,6 +52,9 @@ namespace quda
     if (comm_nvshmem_enabled())
       errorQuda("Split-grid is currently not supported with NVSHMEM. Set QUDA_ENABLE_NVSHMEM=0 to disable NVSHMEM.");
 
+    // Already on the requested communicator: nothing to do
+    if (split_key == current_key) return;
+
     const bool from_full = current_key == default_comm_key;
     const bool to_full = split_key == default_comm_key;
 

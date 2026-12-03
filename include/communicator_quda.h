@@ -893,8 +893,9 @@ constexpr CommKey default_comm_key = {1, 1, 1, 1};
 
 /**
  * Switch between the full communicator and a nontrivial split of it.
- * Exactly one endpoint must be default_comm_key; no-op and direct split-to-split
- * transitions are errors. Split factors must be positive divisors of the full
+ * Switching to the current communicator is a no-op. Otherwise exactly one
+ * endpoint must be default_comm_key; direct split-to-split transitions are
+ * errors. Split factors must be positive divisors of the full
  * communicator extents. Return to full before selecting a different split.
  * Frees ghost buffers, resets the halo double-buffer index so all ranks of
  * the new communicator are in phase, and merges tune caches on return to

@@ -76,8 +76,7 @@ namespace quda
     }
     logQuda(QUDA_DEBUG_VERBOSE, "Spliting the grid into sub-partitions: (%2d,%2d,%2d,%2d) / (%2d,%2d,%2d,%2d)\n",
             comm_dim(0), comm_dim(1), comm_dim(2), comm_dim(3), split_key[0], split_key[1], split_key[2], split_key[3]);
-    const bool split_grid = !(split_key == default_comm_key);
-    if (split_grid) push_communicator(split_key);
+    push_communicator(split_key);
 
     // Override any user input for block size.
     block_size = 1;
@@ -91,7 +90,7 @@ namespace quda
       loadFromFile(kSpace, evals);
       // Loading also computes per-subgrid eigenvalues. Restore the full
       // communicator and distribute them just as on the iterative path.
-      if (split_grid) push_communicator(default_comm_key);
+      push_communicator(default_comm_key);
       comm_allreduce_sum(evals);
       return;
     }
@@ -293,7 +292,7 @@ namespace quda
       computeEvals(kSpace, evals);
     }
 
-    if (split_grid) push_communicator(default_comm_key);
+    push_communicator(default_comm_key);
 
     // ensure all processes have all e-values
     comm_allreduce_sum(evals);
