@@ -339,8 +339,8 @@ namespace quda
               bool can_access_peer = comm_peer2peer_possible(gpuid, neighbor_gpuid);
               int access_rank = comm_peer2peer_performance(gpuid, neighbor_gpuid);
 
-              // enable P2P if we can access the peer or if peer is self
-              // if (canAccessPeer[0] * canAccessPeer[1] != 0 || gpuid == neighbor_gpuid) {
+              // enable P2P if the peer is in the same (test) P2P island, and we can access the peer
+              // (within the maximum allowed access rank) or the peer is self
               bool same_island = test_p2p_island < 0 || test_p2p_neighbor_islands[neighbor_rank] == test_p2p_island;
               if (same_island && ((can_access_peer && access_rank <= enable_p2p_max_access_rank) || gpuid == neighbor_gpuid)) {
                 peer2peer_enabled[dir][dim] = true;
