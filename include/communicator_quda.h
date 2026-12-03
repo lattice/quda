@@ -231,7 +231,7 @@ namespace quda
           const char *p = value.c_str();
           while (*p) {
             if (*p < '0' || *p > '9') errorQuda("Invalid QUDA_TEST_P2P_ISLANDS: expected comma-separated nonnegative IDs");
-            errno = 0;
+            errno = 0; // strtol sets errno (ERANGE) on overflow, so clear it before the call
             char *end = nullptr;
             long id = strtol(p, &end, 10);
             if (errno || id > INT_MAX || (*end && *end != ',')) errorQuda("Invalid QUDA_TEST_P2P_ISLANDS ID");
