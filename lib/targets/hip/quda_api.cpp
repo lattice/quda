@@ -458,6 +458,13 @@ namespace quda
     set_runtime_error(error, "hipFuncGetAttributes", func, file, line);
   }
 
+  int qudaFuncStaticSharedBytes(const kernel_t &kernel)
+  {
+    hipFuncAttributes attr;
+    qudaFuncGetAttributes(attr, kernel.func);
+    return static_cast<int>(attr.sharedSizeBytes);
+  }
+
   int qudaOccupancyMaxActiveBlocks(const kernel_t &kernel, const TuneParam &tp)
   {
     int numBlocks;

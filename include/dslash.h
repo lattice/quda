@@ -117,22 +117,6 @@ namespace quda
       return enabled;
     }
 
-    bool tuneSharedCarveOut() const override
-    {
-      // default is to do carve out tuning if the architecture supports it
-      static bool tune_shared = device::shared_carve_out_supported();
-      static bool init = false;
-
-      if (!init) {
-        char *enable_shared_env = getenv("QUDA_ENABLE_TUNING_SHARED_CARVE_OUT_DSLASH");
-        if (enable_shared_env) {
-          if (strcmp(enable_shared_env, "0") == 0) { tune_shared = false; }
-        }
-        init = true;
-      }
-      return tune_shared;
-    }
-
     virtual bool tuneGridDim() const override { return arg.kernel_type == EXTERIOR_KERNEL_ALL && arg.shmem > 0; }
     virtual unsigned int minThreads() const override { return arg.threads; }
 
@@ -412,8 +396,8 @@ namespace quda
 
     virtual bool advanceTuneParam(TuneParam &param) const override
     {
-      return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param) || advanceTile(param) || advanceSlab(param);
+      return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceGridDim(param)
+        || advanceTile(param) || advanceSlab(param);
     }
 
     virtual void initTuneParam(TuneParam &param) const override
@@ -434,8 +418,9 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      // if not autotuning the carve out, set to the historical optimal value (prefer shared memory)
-      param.shared_carve_out = tuneSharedCarveOut() ? 0 : 100;
+      // the first candidate of the occupancy sweep: the smallest shared memory capacity (see Tunable::advanceSharedBytes)
+      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.resident_blocks = 0;
     }
 
     virtual void defaultTuneParam(TuneParam &param) const override
@@ -451,7 +436,8 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      param.shared_carve_out = 100; // historical optimal value
+      // the smallest shared memory capacity: the full L1 for a kernel that uses no shared memory
+      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
 
       // without tuning use the largest tile (the behaviour before the tile was tunable); set after the base call,
       // which goes through initTuneParam
@@ -558,8 +544,6 @@ namespace quda
 
       // this sets the communications pattern for the packing kernel
       setPackComms(arg.commDim);
-      if (!TunableKernel3D::tuneSharedCarveOut() && tuneSharedCarveOut())
-        strcat(TunableKernel3D::aux, getSharedCarveOutStr().c_str());
       fillAuxBase(app_base);
 #ifdef MULTI_GPU
       fillAux(INTERIOR_KERNEL, "policy_kernel=interior,");

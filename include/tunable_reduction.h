@@ -39,6 +39,13 @@ namespace quda
     */
     bool tuneGridDim() const final { return grid_stride; }
 
+    /**
+       @brief Reductions are not throttled: their shared memory holds the block reduction, and no reduction gained from
+       a lower occupancy (B300, CG solvers), so the occupancy sweep only costs tuning time.  They run with the smallest
+       shared memory capacity, so the largest L1.
+    */
+    bool tuneSharedBytes() const override { return false; }
+
     virtual unsigned int minGridSize() const { return std::max(maxGridSize() / 32, 1u); }
 
     virtual unsigned int maxGridSize() const
