@@ -26,10 +26,7 @@ namespace quda {
     const int parity;
     unsigned int sharedBytes;
 
-    unsigned int sharedBytesPerBlock(const TuneParam &) const
-    {
-      return sharedBytes;
-    }
+    unsigned int sharedBytesPerBlock(const TuneParam &) const { return sharedBytes; }
 
     bool tuneAuxDim() const { return true; }
     unsigned int minThreads() const { return in.Volume(); } // fine parity is the block y dimension
@@ -51,8 +48,7 @@ namespace quda {
       apply(device::get_default_stream());
     }
 
-    template <bool from_non_rel>
-    void launch_(const qudaStream_t &stream)
+    template <bool from_non_rel> void launch_(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
       Arg<from_non_rel> arg(out, in, v, fine_to_coarse, coarse_to_fine, parity);
@@ -68,12 +64,12 @@ namespace quda {
       if (checkNative(out[0], in[0], v)) {
         if constexpr (fineSpin == 4) {
           if (in[0].GammaBasis() == QUDA_UKQCD_GAMMA_BASIS) {
-	    launch_<true>(stream);
+            launch_<true>(stream);
           } else {
-	    launch_<false>(stream);
+            launch_<false>(stream);
           }
         } else {
-	  launch_<false>(stream);
+          launch_<false>(stream);
         }
       }
     }

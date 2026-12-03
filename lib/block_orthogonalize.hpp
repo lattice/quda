@@ -166,10 +166,7 @@ namespace quda
       }
     }
 
-    unsigned int sharedBytesPerBlock(const TuneParam &) const
-    {
-      return sharedBytes;
-    }
+    unsigned int sharedBytesPerBlock(const TuneParam &) const { return sharedBytes; }
 
 #ifdef SWIZZLE
     bool advanceAux(TuneParam &param) const
