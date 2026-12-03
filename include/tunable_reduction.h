@@ -39,15 +39,22 @@ namespace quda
     */
     bool tuneGridDim() const final { return grid_stride; }
 
-    virtual unsigned int minGridSize() const { return std::max(maxGridSize() / 32, 1u); }
+    /**
+       @brief Reductions are not throttled: their shared memory holds the block reduction, and no reduction gained from
+       a lower occupancy (B300, CG solvers), so the occupancy sweep only costs tuning time.  They run with the smallest
+       shared memory capacity, so the largest L1.
+    */
+    bool tuneSharedBytes() const override { return false; }
 
-    virtual unsigned int maxGridSize() const
+    unsigned int minGridSize() const override { return std::max(maxGridSize() / 32, 1u); }
+
+    unsigned int maxGridSize() const override
     {
       return std::min((n_items + device::warp_size() - 1) / device::warp_size(),
                       static_cast<uint64_t>(TunableKernel::maxGridSize()));
     }
 
-    virtual int gridStep() const { return minGridSize(); }
+    int gridStep() const override { return minGridSize(); }
 
     /**
        @brief The maximum block size in the x dimension is the total number
@@ -56,7 +63,7 @@ namespace quda
        the max threads in the x dimension.
        @return Maximum block size
      */
-    virtual unsigned int maxBlockSize(const TuneParam &) const { return device::max_block_size(); }
+    unsigned int maxBlockSize(const TuneParam &) const override { return device::max_block_size(); }
 
     template <typename T, typename U> void copy(T &out, const U &in)
     {
@@ -193,7 +200,7 @@ namespace quda
        @brief Overload that sets ensures the z-dimension block size is set appropriately
        @param[in,out] param TuneParam object passed during autotuning
      */
-    virtual void initTuneParam(TuneParam &param) const
+    void initTuneParam(TuneParam &param) const override
     {
       TunableKernel::initTuneParam(param);
       param.block.y = block_size_y;
@@ -204,7 +211,7 @@ namespace quda
        @brief Overload that sets ensures the z-dimension block size is set appropriately
        @param[in,out] param TuneParam object passed during autotuning
      */
-    virtual void defaultTuneParam(TuneParam &param) const
+    void defaultTuneParam(TuneParam &param) const override
     {
       TunableKernel::defaultTuneParam(param);
       param.block.y = block_size_y;
@@ -236,7 +243,7 @@ namespace quda
        the max threads in the x dimension.
        @return Maximum block size
      */
-    unsigned int maxBlockSize(const TuneParam &) const { return device::max_block_size(); }
+    unsigned int maxBlockSize(const TuneParam &) const override { return device::max_block_size(); }
 
     /**
        @brief Launch multi-reduction kernel on the device performing
@@ -356,7 +363,7 @@ namespace quda
        sizes.  We restrict in this way to limit instantiations.
        @param[in,out] param TuneParam object passed during autotuning
      */
-    bool advanceBlockDim(TuneParam &param) const
+    bool advanceBlockDim(TuneParam &param) const override
     {
       bool rtn;
       do {
@@ -390,7 +397,7 @@ namespace quda
        @brief Overload that sets ensures the z-dimension block size is set appropriately
        @param[in,out] param TuneParam object passed during autotuning
      */
-    void initTuneParam(TuneParam &param) const
+    void initTuneParam(TuneParam &param) const override
     {
       TunableReduction2D::initTuneParam(param);
       param.block = {param.block.x, param.block.y,
@@ -403,7 +410,7 @@ namespace quda
        @brief Overload that sets ensures the z-dimension block size is set appropriately
        @param[in,out] param TuneParam object passed during autotuning
      */
-    void defaultTuneParam(TuneParam &param) const
+    void defaultTuneParam(TuneParam &param) const override
     {
       TunableReduction2D::defaultTuneParam(param);
       param.block = {param.block.x, param.block.y,
