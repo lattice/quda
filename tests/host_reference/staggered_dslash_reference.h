@@ -84,3 +84,23 @@ void stag_matdag_mat(ColorSpinorField &out, const GaugeField &fat_link, const Ga
 void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
                 const ColorSpinorField &in, double mass, int dagger_bit, QudaParity parity, QudaDslashType dslash_type,
                 int laplace3D);
+
+/**
+ * @brief Apply the two-link Gaussian smearing of performTwoLinkGaussianSmearNStep. Each of the n_steps steps maps
+ * the field x to x + f (H x - 2 d x), where f = width^2 / (16 n_steps), H is the two-link hopping term
+ * sum_mu [W_mu(x) x(x + 2 mu) + W_mu(x - 2 mu)^dagger x(x - 2 mu)] over the d smeared dimensions, and W is the two-link
+ * field. When laplace3D is 3 and t0 is a valid global time slice, H is only computed on time slice t0 and is zero
+ * elsewhere. Off that slice, performTwoLinkGaussianSmearNStep's result also depends on its scratch fields, so the two
+ * only agree there when the input vanishes off time slice t0.
+ *
+ * @param[out] out Host output spinor, full parity
+ * @param[in] two_link QDP-ordered host two-link field, as from computeTwoLinkCPU; in multi-GPU builds it needs a
+ * QUDA_GHOST_EXCHANGE_PAD ghost zone of depth at least 2 with its backward links exchanged
+ * @param[in] in Host input spinor, full parity
+ * @param[in] width Smearing width
+ * @param[in] n_steps Number of smearing steps
+ * @param[in] t0 Global time slice to smear for a 3-d smearing, or a negative value to smear every time slice
+ * @param[in] laplace3D Dimension left out of the smearing (only 3 is supported), or 4 to smear in all four dimensions
+ */
+void stag_two_link_gaussian_smear(ColorSpinorField &out, const GaugeField &two_link, const ColorSpinorField &in,
+                                  double width, int n_steps, int t0, int laplace3D);
