@@ -20,7 +20,7 @@ namespace quda
     template <typename T, size_t prefetch_size>
     __device__ __host__ inline void operator()(T &value, const void *ptr, index_t idx, const prefetch_t<prefetch_size> &)
     {
-      value = reinterpret_cast<const T *>(ptr)[idx];
+      value = static_cast<const T *>(ptr)[idx];
     }
   };
 
@@ -56,7 +56,7 @@ namespace quda
   template <bool is_device> struct vector_store_impl {
     template <typename T> __device__ __host__ inline void operator()(void *ptr, index_t idx, const T &value)
     {
-      reinterpret_cast<T *>(ptr)[idx] = value;
+      static_cast<T *>(ptr)[idx] = value;
     }
   };
 

@@ -15,7 +15,7 @@
 #include "gauge_utils.h"
 #include "staggered_gauge_utils.h"
 #include "rng_utils.hpp"
-#include "llfat_utils.h"
+#include "llfat_reference.h"
 
 extern double tadpole_factor;
 // Unitarization coefficients
