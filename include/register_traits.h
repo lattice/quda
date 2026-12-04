@@ -7,6 +7,8 @@
  *
  */
 
+#include <cstdint>
+
 #include <quda_internal.h>
 #include <complex_quda.h>
 #include <target_device.h>
@@ -69,6 +71,26 @@ namespace quda {
   template <> struct PromoteTypeId<float, double> {
     typedef double type;
   };
+#ifdef QUDA_USE_QUAD_SCALAR
+  template <> struct PromoteTypeId<float128_t, double> {
+    typedef float128_t type;
+  };
+  template <> struct PromoteTypeId<double, float128_t> {
+    typedef float128_t type;
+  };
+  template <> struct PromoteTypeId<float128_t, float> {
+    typedef float128_t type;
+  };
+  template <> struct PromoteTypeId<float, float128_t> {
+    typedef float128_t type;
+  };
+  template <> struct PromoteTypeId<float128_t, int> {
+    typedef float128_t type;
+  };
+  template <> struct PromoteTypeId<int, float128_t> {
+    typedef float128_t type;
+  };
+#endif
   template <> struct PromoteTypeId<double, short> {
     typedef double type;
   };
@@ -99,137 +121,157 @@ namespace quda {
   template <> struct PromoteTypeId<int8_t, short> {
     typedef short type;
   };
+#ifdef QUDA_FPMP_FLOATFLOAT
+  // An fp32mp2 accuracy always wins against a narrower builtin type.  Declared
+  // per concrete accuracy so that a reduction accuracy differing from the bulk
+  // accuracy still promotes correctly.
+#define QUDA_FPMP_DECLARE_PROMOTE(FF)                                                                                  \
+  template <> struct PromoteTypeId<FF, double> {                                                                       \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<double, FF> {                                                                       \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<FF, float> {                                                                        \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<float, FF> {                                                                        \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<FF, short> {                                                                        \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<short, FF> {                                                                        \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<FF, int8_t> {                                                                       \
+    using type = FF;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<int8_t, FF> {                                                                       \
+    using type = FF;                                                                                                   \
+  };
+
+  QUDA_FPMP_DECLARE_PROMOTE(floatfloat_low)
+  QUDA_FPMP_DECLARE_PROMOTE(floatfloat_mid)
+  QUDA_FPMP_DECLARE_PROMOTE(floatfloat_high)
+
+#undef QUDA_FPMP_DECLARE_PROMOTE
+
+  // Between two fp32mp2 accuracies the more accurate one wins, so that mixing a
+  // low-accuracy field value with a higher-accuracy accumulator promotes up.
+#define QUDA_FPMP_DECLARE_PROMOTE_PAIR(LO, HI)                                                                         \
+  template <> struct PromoteTypeId<LO, HI> {                                                                           \
+    using type = HI;                                                                                                   \
+  };                                                                                                                   \
+  template <> struct PromoteTypeId<HI, LO> {                                                                           \
+    using type = HI;                                                                                                   \
+  };
+
+  QUDA_FPMP_DECLARE_PROMOTE_PAIR(floatfloat_low, floatfloat_mid)
+  QUDA_FPMP_DECLARE_PROMOTE_PAIR(floatfloat_low, floatfloat_high)
+  QUDA_FPMP_DECLARE_PROMOTE_PAIR(floatfloat_mid, floatfloat_high)
+
+#undef QUDA_FPMP_DECLARE_PROMOTE_PAIR
+#endif
 
   /*
     Here we use traits to define the mapping between storage type and
     register type:
-    double -> double
+    double -> double (or floatfloat when QUDA_FPMP_FLOATFLOAT)
     float -> float
     short -> float
     quarter -> float
     This allows us to wrap the encapsulate the register type into the storage template type
    */
   template<typename> struct mapper { };
+#ifdef QUDA_FPMP_FLOATFLOAT
+  template <> struct mapper<double> {
+    using type = floatfloat;
+  };
+  // mapper is also applied to already-mapped register types, so each fp32mp2
+  // accuracy maps to itself
+  template <> struct mapper<floatfloat_low> {
+    using type = floatfloat_low;
+  };
+  template <> struct mapper<floatfloat_mid> {
+    using type = floatfloat_mid;
+  };
+  template <> struct mapper<floatfloat_high> {
+    using type = floatfloat_high;
+  };
+#else
   template<> struct mapper<double> { typedef double type; };
+#endif
   template<> struct mapper<float> { typedef float type; };
   template<> struct mapper<short> { typedef float type; };
   template <> struct mapper<int8_t> {
     typedef float type;
   };
 
-  template<> struct mapper<double2> { typedef double2 type; };
-  template<> struct mapper<float2> { typedef float2 type; };
-  template<> struct mapper<short2> { typedef float2 type; };
-  template<> struct mapper<char2> { typedef float2 type; };
+  /**
+     @brief Map a storage or precision type to the register type used
+     by kernels that must compute above native storage precision.
+     On LOW-accuracy fp32mp2 builds, native double fields store
+     fp32mp2_low but use renormalized fp32mp2_mid in registers so
+     iterated SU(N) updates stay in the group.  Otherwise this is
+     identical to mapper.
+     @tparam T Storage or precision type
+   */
+  template <typename T> struct promote_mapper : mapper<T> {
+  };
+#if defined(QUDA_FPMP_FLOATFLOAT) && defined(QUDA_FPMP_FLOATFLOAT_ACCURACY_LOW)
+  template <> struct promote_mapper<double> {
+    using type = floatfloat_mid;
+  };
+  template <> struct promote_mapper<floatfloat_low> {
+    using type = floatfloat_mid;
+  };
+#endif
 
-  template<> struct mapper<double4> { typedef double4 type; };
-  template<> struct mapper<float4> { typedef float4 type; };
-  template<> struct mapper<short4> { typedef float4 type; };
-  template<> struct mapper<char4> { typedef float4 type; };
+  /**
+     Map a precision tag to the scalar representation used by native
+     field-order storage.  Legacy field orders continue to use the
+     precision tag itself as their storage type.
+   */
+  template <typename T> struct native_store {
+    using type = T;
+  };
+#ifdef QUDA_FPMP_FLOATFLOAT
+  template <> struct native_store<double> {
+    using type = floatfloat;
+  };
+#endif
+  template <typename T> using native_store_t = typename native_store<T>::type;
 
-  template <> struct mapper<double8> {
-    typedef double8 type;
+  /**
+     Apply native_store only for native field orders.  Legacy orders
+     keep the caller-provided storage type (IEEE double for
+     QUDA_DOUBLE_PRECISION).
+   */
+  template <typename T, bool is_native> struct order_store {
+    using type = T;
   };
-  template <> struct mapper<float8> {
-    typedef float8 type;
+#ifdef QUDA_FPMP_FLOATFLOAT
+  template <> struct order_store<double, true> {
+    using type = floatfloat;
   };
-  template <> struct mapper<short8> {
-    typedef float8 type;
-  };
-  template <> struct mapper<char8> {
-    typedef float8 type;
-  };
-
-  template<typename> struct vec_length { static const int value = 0; };
-  template <> struct vec_length<double8> {
-    static const int value = 8;
-  };
-  template<> struct vec_length<double4> { static const int value = 4; };
-  template <> struct vec_length<double3> {
-    static const int value = 3;
-  };
-  template<> struct vec_length<double2> { static const int value = 2; };
-  template<> struct vec_length<double> { static const int value = 1; };
-  template <> struct vec_length<float8> {
-    static const int value = 8;
-  };
-  template<> struct vec_length<float4> { static const int value = 4; };
-  template <> struct vec_length<float3> {
-    static const int value = 3;
-  };
-  template<> struct vec_length<float2> { static const int value = 2; };
-  template<> struct vec_length<float> { static const int value = 1; };
-  template <> struct vec_length<short8> {
-    static const int value = 8;
-  };
-  template<> struct vec_length<short4> { static const int value = 4; };
-  template <> struct vec_length<short3> {
-    static const int value = 3;
-  };
-  template<> struct vec_length<short2> { static const int value = 2; };
-  template<> struct vec_length<short> { static const int value = 1; };
-  template <> struct vec_length<char8> {
-    static const int value = 8;
-  };
-  template<> struct vec_length<char4> { static const int value = 4; };
-  template <> struct vec_length<char3> {
-    static const int value = 3;
-  };
-  template<> struct vec_length<char2> { static const int value = 2; };
-  template <> struct vec_length<int8_t> {
-    static const int value = 1;
-  };
-
-  template <> struct vec_length<Complex> {
-    static const int value = 2;
-  };
-  template <> struct vec_length<complex<double>> {
-    static const int value = 2;
-  };
-  template <> struct vec_length<complex<float>> {
-    static const int value = 2;
-  };
-  template <> struct vec_length<complex<short>> {
-    static const int value = 2;
-  };
-  template <> struct vec_length<complex<int8_t>> {
-    static const int value = 2;
-  };
+#endif
+  template <typename T, bool is_native> using order_store_t = typename order_store<T, is_native>::type;
 
   /* Traits used to determine if a variable is half precision or not */
   template< typename T > struct isHalf{ static const bool value = false; };
   template<> struct isHalf<short>{ static const bool value = true; };
-  template<> struct isHalf<short2>{ static const bool value = true; };
-  template<> struct isHalf<short4>{ static const bool value = true; };
-  template <> struct isHalf<short8> {
-    static const bool value = true;
-  };
 
   /* Traits used to determine if a variable is quarter precision or not */
   template< typename T > struct isQuarter{ static const bool value = false; };
   template <> struct isQuarter<int8_t> {
     static const bool value = true;
   };
-  template<> struct isQuarter<char2>{ static const bool value = true; };
-  template<> struct isQuarter<char4>{ static const bool value = true; };
-  template <> struct isQuarter<char8> {
-    static const bool value = true;
-  };
 
   /* Traits used to determine if a variable is fixed precision or not */
   template< typename T > struct isFixed{ static const bool value = false; };
   template<> struct isFixed<short>{ static const bool value = true; };
-  template<> struct isFixed<short2>{ static const bool value = true; };
-  template<> struct isFixed<short4>{ static const bool value = true; };
-  template <> struct isFixed<short8> {
-    static const bool value = true;
-  };
   template <> struct isFixed<int8_t> {
-    static const bool value = true;
-  };
-  template<> struct isFixed<char2>{ static const bool value = true; };
-  template<> struct isFixed<char4>{ static const bool value = true; };
-  template <> struct isFixed<char8> {
     static const bool value = true;
   };
 
@@ -245,6 +287,33 @@ namespace quda {
   template <> struct VectorType<double, 8> {
     typedef double8 type;
   };
+
+#ifdef QUDA_FPMP_FLOATFLOAT
+  // floatfloat is an eight-byte pair.  Prefer f32 vector types over the
+  // matching double-width types so the compiler emits better loads and stores.
+#define QUDA_FPMP_DECLARE_VECTOR_TYPE(FF)                                                                              \
+  template <> struct VectorType<FF, 1> {                                                                               \
+    using type = float2;                                                                                               \
+  };                                                                                                                   \
+  template <> struct VectorType<FF, 2> {                                                                               \
+    using type = float4;                                                                                               \
+  };                                                                                                                   \
+  template <> struct VectorType<FF, 3> {                                                                               \
+    using type = double3;                                                                                              \
+  };                                                                                                                   \
+  template <> struct VectorType<FF, 4> {                                                                               \
+    using type = float8;                                                                                               \
+  };                                                                                                                   \
+  template <> struct VectorType<FF, 8> {                                                                               \
+    using type = double8;                                                                                              \
+  };
+
+  QUDA_FPMP_DECLARE_VECTOR_TYPE(floatfloat_low)
+  QUDA_FPMP_DECLARE_VECTOR_TYPE(floatfloat_mid)
+  QUDA_FPMP_DECLARE_VECTOR_TYPE(floatfloat_high)
+
+#undef QUDA_FPMP_DECLARE_VECTOR_TYPE
+#endif
 
   // single precision
   template <> struct VectorType<float, 1>{typedef float type; };
@@ -278,6 +347,9 @@ namespace quda {
   template <> struct VectorType<short, 8> {
     typedef short8 type;
   };
+  template <> struct VectorType<short, 16> {
+    typedef float8 type;
+  };
 
   // quarter precision
   template <> struct VectorType<int8_t, 1> {
@@ -295,9 +367,76 @@ namespace quda {
   template <> struct VectorType<int8_t, 8> {
     typedef char8 type;
   };
+  template <> struct VectorType<int8_t, 16> {
+    typedef double2 type;
+  };
 
-  template<bool large_alloc> struct AllocType { };
-  template<> struct AllocType<true> { typedef size_t type; };
-  template<> struct AllocType<false> { typedef int type; };
+  // demote vector type to underlying scalar type
+  template <class T, class Enable = void> struct get_scalar;
+  template <> struct get_scalar<float> {
+    using type = float;
+  };
+  template <> struct get_scalar<double> {
+    using type = double;
+  };
+  template <> struct get_scalar<double2> {
+    using type = double;
+  };
+#ifdef QUDA_FPMP_DOUBLEDOUBLE
+  template <typename T> struct get_scalar<T, std::enable_if_t<is_doubledouble_v<T>>> {
+    using type = T;
+  };
+  template <typename T> struct get_scalar<doubledouble_pair<T>> {
+    using type = T;
+  };
+#else
+  template <> struct get_scalar<doubledouble> {
+    using type = doubledouble;
+  };
+#endif
+  template <> struct get_scalar<doubledouble2> {
+    using type = doubledouble;
+  };
+  template <typename T> struct get_scalar<T, std::enable_if_t<is_floatfloat_v<T>>> {
+    using type = T;
+  };
+#ifdef QUDA_FPMP_FLOATFLOAT
+  template <typename T> struct get_scalar<fpmp2_pair<T>> {
+    using type = T;
+  };
+#endif
+#ifdef QUDA_USE_QUAD_SCALAR
+  template <> struct get_scalar<float128_t> {
+    using type = float128_t;
+  };
+#endif
+  template <> struct get_scalar<complex<float>> {
+    using type = float;
+  };
+  template <> struct get_scalar<complex<double>> {
+    using type = double;
+  };
+  template <typename T> struct get_scalar<complex<T>, std::enable_if_t<is_floatfloat_v<T>>> {
+    using type = T;
+  };
+#ifdef QUDA_FPMP_DOUBLEDOUBLE
+  template <typename T> struct get_scalar<complex<T>, std::enable_if_t<is_doubledouble_v<T>>> {
+    using type = T;
+  };
+#endif
+  template <> struct get_scalar<complex_t> {
+    using type = real_t;
+  };
+  template <class T, int n> struct get_scalar<array<T, n>> {
+    using type = typename get_scalar<T>::type;
+  };
+
+  template <class T> using get_scalar_t = typename get_scalar<T>::type;
+
+#ifdef QUDA_64BIT_INDEXING
+  using index_t = uint64_t;
+#else
+  using index_t = uint32_t;
+#endif
 
 } // namespace quda

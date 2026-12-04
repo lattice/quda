@@ -274,8 +274,10 @@ namespace quda
 
       // if peer-2-peer in a given direction then we need to insert a wait on that copy event
       if (comm_peer2peer_enabled(dir2,dim)) {
+#ifndef MNNVL_COMMS
         PROFILE(qudaStreamWaitEvent(device::get_default_stream(), halo.getIPCRemoteCopyEvent(dir2, dim), 0), profile,
                 QUDA_PROFILE_STREAM_WAIT_EVENT);
+#endif
       } else {
 
         if (scatterIndex == -1) scatterIndex = 2 * dim + dir;
@@ -304,14 +306,19 @@ namespace quda
   */
   template <typename T> inline void completeDslash(const ColorSpinorField &halo, const T &dslashParam)
   {
+#ifdef MNNVL_COMMS
+    (void)halo;
+#endif
     // this ensures that the p2p sending is completed before any
     // subsequent work is done on the compute stream
     for (int dim=3; dim>=0; dim--) {
       if (!dslashParam.commDim[dim]) continue;
       for (int dir=0; dir<2; dir++) {
 	if (comm_peer2peer_enabled(dir,dim)) {
+#ifndef MNNVL_COMMS
           PROFILE(qudaStreamWaitEvent(device::get_default_stream(), halo.getIPCCopyEvent(dir, dim), 0), profile,
                   QUDA_PROFILE_STREAM_WAIT_EVENT);
+#endif
         }
       }
     }
@@ -1758,6 +1765,7 @@ namespace quda
     Dslash &dslash;
     using Arg = std::remove_reference_t<decltype(dslash.dslashParam)>;
     Arg &dslashParam;
+    cvector_ref<ColorSpinorField> &out;
     cvector_ref<const ColorSpinorField> &in;
     const ColorSpinorField &halo;
     TimeProfile &profile;
@@ -1768,9 +1776,9 @@ namespace quda
     unsigned int sharedBytesPerBlock(const TuneParam &) const override { return 0; }
 
   public:
-    DslashPolicyTune(Dslash &dslash, cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo,
-                     TimeProfile &profile) :
-      dslash(dslash), dslashParam(dslash.dslashParam), in(in), halo(halo), profile(profile)
+    DslashPolicyTune(Dslash &dslash, cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                     const ColorSpinorField &halo, TimeProfile &profile) :
+      dslash(dslash), dslashParam(dslash.dslashParam), out(out), in(in), halo(halo), profile(profile)
     {
       if (!dslash_policy_init) {
 
@@ -1909,6 +1917,7 @@ namespace quda
       // constituents have been tuned since we can't do nested tuning
       if (!tuned()) {
         disableProfileCount();
+        preTune();
 
         for (auto &p2p : p2p_policies) {
 
@@ -1966,6 +1975,7 @@ namespace quda
           comm_enable_peer2peer(p2p_enabled); // restore p2p state
         }                                     // p2p policies
 
+        postTune();
         enableProfileCount();
         setPolicyTuning(true);
       }
@@ -2056,9 +2066,9 @@ namespace quda
      return bytes_;
    }
 
-   void preTune() override { dslash.preTune(); }
+   void preTune() override { out.backup(); }
 
-   void postTune() override { dslash.postTune(); }
+   void postTune() override { out.restore(); }
 
    int32_t getTuneRank() const override { return dslash.getTuneRank(); }
   };

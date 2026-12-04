@@ -14,6 +14,8 @@ void setGaugeSmearParam(QudaGaugeSmearParam &smear_param)
   smear_param.alpha1 = gauge_smear_alpha1;
   smear_param.alpha2 = gauge_smear_alpha2;
   smear_param.alpha3 = gauge_smear_alpha3;
+  smear_param.smear_anisotropy = gauge_smear_anisotropy;
+  smear_param.rk_order = gauge_smear_rk_order;
   smear_param.dir_ignore = gauge_smear_dir_ignore;
   smear_param.struct_size = sizeof(smear_param);
 }
@@ -42,8 +44,6 @@ void setGaugeParam(QudaGaugeParam &gauge_param)
   gauge_param.anisotropy = 1.0;
   gauge_param.tadpole_coeff = 1.0;
 
-  gauge_param.ga_pad = 0;
-  gauge_param.mom_ga_pad = 0;
   gauge_param.gauge_fix = QUDA_GAUGE_FIXED_NO;
 
   gauge_param.struct_size = sizeof(gauge_param);
@@ -66,17 +66,6 @@ void setWilsonGaugeParam(QudaGaugeParam &gauge_param)
   gauge_param.reconstruct_precondition = link_recon_precondition;
   gauge_param.reconstruct_eigensolver = link_recon_eigensolver;
   gauge_param.reconstruct_refinement_sloppy = link_recon_sloppy;
-
-  int pad_size = 0;
-  // For multi-GPU, ga_pad must be large enough to store a time-slice
-#ifdef MULTI_GPU
-  int x_face_size = gauge_param.X[1] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int y_face_size = gauge_param.X[0] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int z_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[3] / 2;
-  int t_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[2] / 2;
-  pad_size = std::max({x_face_size, y_face_size, z_face_size, t_face_size});
-#endif
-  gauge_param.ga_pad = pad_size;
 
   gauge_param.struct_size = sizeof(gauge_param);
 }
@@ -111,16 +100,6 @@ void setStaggeredGaugeParam(QudaGaugeParam &gauge_param)
   gauge_param.t_boundary = fermion_t_boundary;
   gauge_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   gauge_param.type = QUDA_WILSON_LINKS;
-
-  int pad_size = 0;
-#ifdef MULTI_GPU
-  int x_face_size = gauge_param.X[1] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int y_face_size = gauge_param.X[0] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int z_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[3] / 2;
-  int t_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[2] / 2;
-  pad_size = std::max({x_face_size, y_face_size, z_face_size, t_face_size});
-#endif
-  gauge_param.ga_pad = pad_size;
 
   gauge_param.struct_size = sizeof(gauge_param);
 }

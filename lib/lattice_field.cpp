@@ -1,11 +1,36 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <string>
 #include <typeinfo>
 #include <quda_internal.h>
+#include <target_device.h>
 #include <lattice_field.h>
 #include <color_spinor_field.h>
 #include <gauge_field.h>
 #include <clover_field.h>
 
 namespace quda {
+
+  /**
+     @brief Return whether receive buffers use Fabric VMM allocation instead of the pinned communication allocator.
+  */
+#ifdef NVSHMEM_COMMS
+  static bool use_mnnvl_vmm_comms()
+#else
+  static constexpr bool use_mnnvl_vmm_comms()
+#endif
+  {
+    if constexpr (device::is_enabled_mnnvl_comms()) {
+#ifdef NVSHMEM_COMMS
+      return !comm_nvshmem_enabled();
+#else
+      return true;
+#endif
+    } else {
+      return false;
+    }
+  }
 
   LatticeFieldParam::LatticeFieldParam(const LatticeField &field) :
     location(field.Location()),
@@ -261,8 +286,15 @@ namespace quda {
           // before we free any comms buffers
           qudaDeviceSynchronize();
           comm_barrier();
+          // Tear down any existing IPC comms before freeing the ghost
+          // buffers.  Otherwise a peer rank can still hold an
+          // hipIpcOpenMemHandle mapping of a buffer we are about to
+          // hipFree, and a subsequent hipMalloc that lands at the same
+          // virtual address can then fail hipIpcGetMemHandle with
+          // hipErrorInvalidValue.
+          destroyIPCComms();
           for (int b=0; b<2; b++) {
-            device_comms_pinned_free(ghost_recv_buffer_d[b]);
+            if (!use_mnnvl_vmm_comms()) device_comms_pinned_free(ghost_recv_buffer_d[b]);
             device_comms_pinned_free(ghost_send_buffer_d[b]);
             host_free(ghost_pinned_send_buffer_h[b]);
             host_free(ghost_pinned_recv_buffer_h[b]);
@@ -272,10 +304,12 @@ namespace quda {
 
       if (ghost_bytes > 0) {
         for (int b = 0; b < 2; ++b) {
-          // gpu receive buffer (use pinned allocator to avoid this being redirected, e.g., by QDPJIT)
-          ghost_recv_buffer_d[b] = device_comms_pinned_malloc(ghost_bytes);
-          // silence any false cuda-memcheck initcheck errors
-          qudaMemset(ghost_recv_buffer_d[b], 0, ghost_bytes);
+          if (!use_mnnvl_vmm_comms()) {
+            // gpu receive buffer (use pinned allocator to avoid this being redirected, e.g., by QDPJIT)
+            ghost_recv_buffer_d[b] = device_comms_pinned_malloc(ghost_bytes);
+            // silence any false cuda-memcheck initcheck errors
+            qudaMemset(ghost_recv_buffer_d[b], 0, ghost_bytes);
+          }
 
           // gpu send buffer (use pinned allocator to avoid this being redirected, e.g., by QDPJIT)
           ghost_send_buffer_d[b] = device_comms_pinned_malloc(ghost_bytes);
@@ -283,20 +317,20 @@ namespace quda {
           qudaMemset(ghost_send_buffer_d[b], 0, ghost_bytes);
 
           // pinned buffer used for sending
-          ghost_pinned_send_buffer_h[b] = mapped_malloc(ghost_bytes);
+          ghost_pinned_send_buffer_h[b] = host_pinned_malloc(ghost_bytes);
 
           // set the matching device-mapped pointer
           ghost_pinned_send_buffer_hd[b] = get_mapped_device_pointer(ghost_pinned_send_buffer_h[b]);
 
           // pinned buffer used for receiving
-          ghost_pinned_recv_buffer_h[b] = mapped_malloc(ghost_bytes);
+          ghost_pinned_recv_buffer_h[b] = host_pinned_malloc(ghost_bytes);
 
           // set the matching device-mapped pointer
           ghost_pinned_recv_buffer_hd[b] = get_mapped_device_pointer(ghost_pinned_recv_buffer_h[b]);
         }
 
         initGhostFaceBuffer = true;
-	ghostFaceBytes = ghost_bytes;
+        ghostFaceBytes = ghost_bytes;
       }
 
       LatticeField::ghost_field_reset = true; // this signals that we must reset the IPC comms
@@ -311,9 +345,11 @@ namespace quda {
     if (!initGhostFaceBuffer) return;
 
     for (int b=0; b<2; b++) {
-      // free receive buffer
-      if (ghost_recv_buffer_d[b]) device_comms_pinned_free(ghost_recv_buffer_d[b]);
-      ghost_recv_buffer_d[b] = nullptr;
+      if (!use_mnnvl_vmm_comms()) {
+        // free receive buffer
+        if (ghost_recv_buffer_d[b]) device_comms_pinned_free(ghost_recv_buffer_d[b]);
+        ghost_recv_buffer_d[b] = nullptr;
+      }
 
       // free send buffer
       if (ghost_send_buffer_d[b]) device_comms_pinned_free(ghost_send_buffer_d[b]);
@@ -367,7 +403,8 @@ namespace quda {
           from_face_dim_dir_hd[b][i][dir] = static_cast<char *>(from_face_hd[b]) + ghost_offset[i][dir];
 
           my_face_dim_dir_d[b][i][dir] = static_cast<char *>(my_face_d[b]) + ghost_offset[i][dir];
-          from_face_dim_dir_d[b][i][dir] = static_cast<char *>(from_face_d[b]) + ghost_offset[i][dir];
+          from_face_dim_dir_d[b][i][dir]
+            = from_face_d[b] ? static_cast<char *>(from_face_d[b]) + ghost_offset[i][dir] : nullptr;
         } // loop over b
       }   // loop over direction
     } // loop over dimension
@@ -385,8 +422,9 @@ namespace quda {
           mh_recv[b][i][dir] = comm_declare_receive_relative(from_face_dim_dir_h[b][i][dir], i, hop, ghost_face_bytes[i]);
           mh_send_rdma[b][i][dir]
             = gdr ? comm_declare_send_relative(my_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]) : nullptr;
-          mh_recv_rdma[b][i][dir]
-            = gdr ? comm_declare_receive_relative(from_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]) : nullptr;
+          mh_recv_rdma[b][i][dir] = gdr && from_face_dim_dir_d[b][i][dir] ?
+            comm_declare_receive_relative(from_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]) :
+            nullptr;
         }
       } // loop over b
 
@@ -447,18 +485,72 @@ namespace quda {
 
   void LatticeField::createIPCComms() const
   {
-    if ( initIPCComms && !ghost_field_reset ) return;
+    if (initIPCComms && !ghost_field_reset) return;
+
+    // If we already have IPC state and the ghost field has been reset,
+    // tear it down before recreating; otherwise the IPC mem/event handle
+    // arrays would be silently overwritten and the previous events
+    // (created with hipEventCreateWithFlags) and imported handles would
+    // leak.
+    if (initIPCComms && ghost_field_reset) destroyIPCComms();
 
     if (!initComms) errorQuda("Can only be called after create comms");
+#ifndef MNNVL_COMMS
     if ((!ghost_recv_buffer_d[0] || !ghost_recv_buffer_d[1]) && comm_size() > 1)
       errorQuda("ghost_field appears not to be allocated");
 
     for (int b=0; b<2; b++) {
       // set remote send buffer to ghost receive buffers on neighboring processes
       comm_create_neighbor_memory(ghost_remote_send_buffer_d[b], ghost_recv_buffer_d[b]);
+    }
+    if (comm_nvshmem_enabled()) { comm_peer2peer_finalize_validation(); }
+    for (int b = 0; b < 2; b++) {
       // get remote events
       comm_create_neighbor_event(ipcRemoteCopyEvent[b], ipcCopyEvent[b]);
     }
+#else
+    if (comm_nvshmem_enabled()) {
+      for (int b = 0; b < 2; b++) {
+        comm_create_neighbor_memory(ghost_remote_send_buffer_d[b], ghost_recv_buffer_d[b]);
+      }
+      comm_peer2peer_finalize_validation();
+      for (int b = 0; b < 2; b++) { comm_create_local_event(ipcCopyEvent[b]); }
+    } else {
+      if (ghostFaceBytes == 0) return;
+      for (int b = 0; b < 2; b++) {
+        // set remote send buffer to ghost receive buffers on neighboring processes
+        ghost_recv_buffer_d[b] = comm_create_local_neighbor_memory(ghost_remote_send_buffer_d[b], ghostFaceBytes);
+        from_face_d[b] = ghost_recv_buffer_d[b];
+      }
+      comm_peer2peer_finalize_validation();
+      for (int b = 0; b < 2; b++) { comm_create_local_event(ipcCopyEvent[b]); }
+    }
+
+    // Local halo fills also use receive storage, even in unpartitioned dimensions.
+    for (int i = 0; i < nDimComms; i++) {
+      if (!ghost_face_bytes[i]) continue;
+
+      for (int dir = 0; dir < 2; dir++) {
+        for (int b = 0; b < 2; ++b) {
+          from_face_dim_dir_d[b][i][dir] = static_cast<char *>(from_face_d[b]) + ghost_offset[i][dir];
+        } // loop over b
+      }   // loop over direction
+    }     // loop over dimension
+
+    if (!comm_nvshmem_enabled() && comm_gdr_enabled()) {
+      for (int i = 0; i < nDimComms; i++) {
+        if (!commDimPartitioned(i)) continue;
+        for (int dir = 0; dir < 2; dir++) {
+          int hop = dir == 0 ? -1 : +1;
+          for (int b = 0; b < 2; ++b) {
+            if (mh_recv_rdma[b][i][dir]) comm_free(mh_recv_rdma[b][i][dir]);
+            mh_recv_rdma[b][i][dir]
+              = comm_declare_receive_relative(from_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]);
+          }
+        }
+      }
+    }
+#endif
 
     // zero the host-side signaling buffers
     buffer_send_p2p = {};
@@ -496,8 +588,19 @@ namespace quda {
     comm_barrier();
 
     for (int b = 0; b < 2; b++) {
+#ifndef MNNVL_COMMS
       comm_destroy_neighbor_memory(ghost_remote_send_buffer_d[b]);
       comm_destroy_neighbor_event(ipcRemoteCopyEvent[b], ipcCopyEvent[b]);
+#else
+      if (comm_nvshmem_enabled()) {
+        comm_destroy_neighbor_memory(ghost_remote_send_buffer_d[b]);
+        comm_destroy_local_event(ipcCopyEvent[b]);
+      } else {
+        comm_destroy_local_neighbor_memory(ghost_recv_buffer_d[b], ghost_remote_send_buffer_d[b]);
+        ghost_recv_buffer_d[b] = nullptr;
+        comm_destroy_local_event(ipcCopyEvent[b]);
+      }
+#endif
     }
 
     for (int dim=0; dim<4; ++dim) {
@@ -615,6 +718,38 @@ namespace quda {
     return -1;
   }
 
+  /**
+     @return The memory type that QUDA_TUNE_BACKUP_MEMORY sets for the backups of device fields, read once
+   */
+  static QudaMemoryType tune_backup_mem_type()
+  {
+    static const QudaMemoryType type = [] {
+      const char *env = getenv("QUDA_TUNE_BACKUP_MEMORY");
+
+      // make the check case insensitive
+      std::string s = env ? env : "host";
+      std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+
+      if (s == "host") return QUDA_MEMORY_HOST;
+      if (s == "pinned") {
+        logQuda(QUDA_SUMMARIZE, "Backing up device fields in pinned host memory while tuning\n");
+        return QUDA_MEMORY_HOST_PINNED;
+      }
+      if (s == "device") {
+        logQuda(QUDA_SUMMARIZE, "Backing up device fields in device memory while tuning\n");
+        return QUDA_MEMORY_DEVICE;
+      }
+      errorQuda("Unknown QUDA_TUNE_BACKUP_MEMORY=%s, expected host, pinned or device", env);
+      return QUDA_MEMORY_INVALID;
+    }();
+    return type;
+  }
+
+  QudaMemoryType LatticeField::BackupMemType() const
+  {
+    return location == QUDA_CPU_FIELD_LOCATION ? QUDA_MEMORY_HOST : tune_backup_mem_type();
+  }
+
   // This doesn't really live here, but is fine for the moment
   std::ostream& operator<<(std::ostream& output, const LatticeFieldParam& param)
   {
@@ -636,7 +771,7 @@ namespace quda {
     output << "localVolume = " << field.localVolume << std::endl;
     output << "localVolumeCB = " << field.localVolumeCB << std::endl;
     output << "stride = " << field.stride << std::endl;
-    output << "pad = " << field.stride << std::endl;
+    output << "pad = " << field.pad << std::endl;
     output << "total_bytes = " << field.total_bytes << std::endl;
     output << "nDim = " << field.nDim << std::endl;
     output << "x = " << field.x << std::endl;

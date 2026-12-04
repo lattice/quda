@@ -10,8 +10,9 @@
 #include <command_line_params.h>
 #include "misc.h"
 #include "test.h"
+#include "unitarize_reference.h"
 #include "util_quda.h"
-#include "llfat_quda.h"
+#include "llfat.h"
 #include <unitarization_links.h>
 #include "ks_improved_force.h"
 
@@ -40,7 +41,7 @@ const double unittol = (prec == QUDA_DOUBLE_PRECISION) ? 1e-10 : 1e-6;
 
 TEST(unitarization, verify)
 {
-  unitarizeLinksCPU(*cpuULink, *cpuFatLink);
+  unitarize_links_reference(*cpuULink, *cpuFatLink);
   cudaResult->copy(*cudaULink);
 
   int res = compare_floats(cudaResult->data(), cpuULink->data(), 4 * cudaResult->Volume() * gauge_site_size, unittol,
@@ -73,7 +74,6 @@ static int unitarize_link_test(int &test_rc)
   qudaGaugeParam.t_boundary = QUDA_PERIODIC_T;
   qudaGaugeParam.anisotropy = 1.0;
   qudaGaugeParam.gauge_fix = QUDA_GAUGE_FIXED_NO;
-  qudaGaugeParam.ga_pad = 0;
   qudaGaugeParam.cpu_prec = cpu_prec;
   qudaGaugeParam.cuda_prec = prec;
   qudaGaugeParam.cuda_prec_sloppy = prec;
@@ -85,8 +85,6 @@ static int unitarize_link_test(int &test_rc)
   qudaGaugeParam.reconstruct = link_recon;
   qudaGaugeParam.reconstruct_sloppy = qudaGaugeParam.reconstruct;
 
-  qudaGaugeParam.llfat_ga_pad = qudaGaugeParam.site_ga_pad = qudaGaugeParam.ga_pad = qudaGaugeParam.staple_pad = 0;
-
   quda::GaugeFieldParam gParam(qudaGaugeParam);
   gParam.link_type = QUDA_GENERAL_LINKS;
   gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
@@ -96,7 +94,7 @@ static int unitarize_link_test(int &test_rc)
   void *fatlink = (void *)safe_malloc(4 * V * gauge_site_size * cpu_prec);
 
   void *sitelink[4];
-  for (int i = 0; i < 4; i++) sitelink[i] = pinned_malloc(V * gauge_site_size * cpu_prec);
+  for (int i = 0; i < 4; i++) sitelink[i] = host_pinned_malloc(V * gauge_site_size * cpu_prec);
 
   createSiteLinkCPU(sitelink, qudaGaugeParam.cpu_prec, SiteLinkType::SITELINK_PHASE_MILC);
 
@@ -133,7 +131,6 @@ static int unitarize_link_test(int &test_rc)
   gParam.create = QUDA_ZERO_FIELD_CREATE;
   cudaResult = new quda::GaugeField(gParam);
 
-  gParam.pad = 0;
   gParam.create = QUDA_NULL_FIELD_CREATE;
   gParam.reconstruct = QUDA_RECONSTRUCT_NO;
   gParam.setPrecision(prec, true);
@@ -158,7 +155,7 @@ static int unitarize_link_test(int &test_rc)
   quda::setUnitarizeLinksConstants(unitarize_eps, max_allowed_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
                                    svd_abs_error);
 
-  int *num_failures_h = static_cast<int *>(mapped_malloc(sizeof(int)));
+  int *num_failures_h = static_cast<int *>(host_pinned_malloc(sizeof(int)));
   int *num_failures_d = static_cast<int *>(get_mapped_device_pointer(num_failures_h));
   *num_failures_h = 0;
 
@@ -186,9 +183,6 @@ static int unitarize_link_test(int &test_rc)
   host_free(num_failures_h);
 
   host_free(inlink);
-#ifdef MULTI_GPU
-  exchange_llfat_cleanup();
-#endif
 
   printfQuda("Unitarization time: %g ms\n", TDIFF(t0, t1) * 1000);
   return num_failures;

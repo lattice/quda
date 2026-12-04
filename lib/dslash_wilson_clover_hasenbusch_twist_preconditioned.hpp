@@ -20,28 +20,27 @@ namespace quda
     using Dslash::arg;
     using Dslash::halo;
     using Dslash::in;
+    const GaugeField &U;
 
   public:
     WilsonCloverHasenbuschTwistPCNoClovInv(Arg &arg, cvector_ref<ColorSpinorField> &out,
-                                           cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo) :
-      Dslash(arg, out, in, halo)
+                                           cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo,
+                                           const GaugeField &U) :
+      Dslash(arg, out, in, halo), U(U)
     {
     }
 
     void apply(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      Dslash::setParam(tp);
+      Dslash::setParam(tp, U);
 
       // specialize here to constrain the template instantiation
-      if (arg.nParity == 1) {
-        if (arg.xpay)
-          Dslash::template instantiate<packShmem, 1, true>(tp, stream);
-        else
-          errorQuda("Operator only defined for xpay=true");
-      } else {
-        errorQuda("Operator not defined nParity=%d", arg.nParity);
-      }
+      if (arg.nParity != 1) errorQuda("Operator not defined nParity=%d", arg.nParity);
+      if (arg.xpay)
+        Dslash::template instantiate<packShmem, true>(tp, stream);
+      else
+        errorQuda("Operator only defined for xpay=true");
     }
 
     long long flops() const
@@ -119,20 +118,19 @@ namespace quda
 
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon>
   struct WilsonCloverHasenbuschTwistPCNoClovInvApply {
-    template <bool distance_pc>
     WilsonCloverHasenbuschTwistPCNoClovInvApply(cvector_ref<ColorSpinorField> &out,
                                                 cvector_ref<const ColorSpinorField> &in,
                                                 cvector_ref<const ColorSpinorField> &x, const GaugeField &U,
-                                                const CloverField &A, double a, double b, int parity, bool dagger,
-                                                const int *comm_override, DistanceType<distance_pc>, TimeProfile &profile)
+                                                const CloverField &A, real_t a, real_t b, int parity, bool dagger,
+                                                const int *comm_override, TimeProfile &profile)
     {
       constexpr int nDim = 4;
       auto halo = ColorSpinorField::create_comms_batch(in);
       using ArgType = WilsonCloverHasenbuschTwistPCArg<Float, nColor, nDim, DDArg, recon, false>;
       ArgType arg(out, in, halo, U, A, a, b, x, parity, dagger, comm_override);
-      WilsonCloverHasenbuschTwistPCNoClovInv<ArgType> wilson(arg, out, in, halo);
+      WilsonCloverHasenbuschTwistPCNoClovInv<ArgType> wilson(arg, out, in, halo, U);
 
-      dslash::DslashPolicyTune<decltype(wilson)> policy(wilson, in, halo, profile);
+      dslash::DslashPolicyTune<decltype(wilson)> policy(wilson, out, in, halo, profile);
     }
   };
 
@@ -148,28 +146,27 @@ namespace quda
     using Dslash::arg;
     using Dslash::halo;
     using Dslash::in;
+    const GaugeField &U;
 
   public:
     WilsonCloverHasenbuschTwistPCClovInv(Arg &arg, cvector_ref<ColorSpinorField> &out,
-                                         cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo) :
-      Dslash(arg, out, in, halo)
+                                         cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo,
+                                         const GaugeField &U) :
+      Dslash(arg, out, in, halo), U(U)
     {
     }
 
     void apply(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      Dslash::setParam(tp);
+      Dslash::setParam(tp, U);
 
       // specialize here to constrain the template instantiation
-      if (arg.nParity == 1) {
-        if (arg.xpay)
-          Dslash::template instantiate<packShmem, 1, true>(tp, stream);
-        else
-          errorQuda("Operator only defined for xpay=true");
-      } else {
-        errorQuda("Operator not defined nParity=%d", arg.nParity);
-      }
+      if (arg.nParity != 1) errorQuda("Operator not defined nParity=%d", arg.nParity);
+      if (arg.xpay)
+        Dslash::template instantiate<packShmem, true>(tp, stream);
+      else
+        errorQuda("Operator only defined for xpay=true");
     }
 
     long long flops() const
@@ -251,18 +248,17 @@ namespace quda
 
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon>
   struct WilsonCloverHasenbuschTwistPCClovInvApply {
-    template <bool distance_pc>
     WilsonCloverHasenbuschTwistPCClovInvApply(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                                               cvector_ref<const ColorSpinorField> &x, const GaugeField &U,
-                                              const CloverField &A, double kappa, double mu, int parity, bool dagger,
-                                              const int *comm_override, DistanceType<distance_pc>, TimeProfile &profile)
+                                              const CloverField &A, real_t kappa, real_t mu, int parity, bool dagger,
+                                              const int *comm_override, TimeProfile &profile)
     {
       constexpr int nDim = 4;
       auto halo = ColorSpinorField::create_comms_batch(in);
       using ArgType = WilsonCloverHasenbuschTwistPCArg<Float, nColor, nDim, DDArg, recon, true>;
       ArgType arg(out, in, halo, U, A, kappa, mu, x, parity, dagger, comm_override);
-      WilsonCloverHasenbuschTwistPCClovInv<ArgType> wilson(arg, out, in, halo);
-      dslash::DslashPolicyTune<decltype(wilson)> policy(wilson, in, halo, profile);
+      WilsonCloverHasenbuschTwistPCClovInv<ArgType> wilson(arg, out, in, halo, U);
+      dslash::DslashPolicyTune<decltype(wilson)> policy(wilson, out, in, halo, profile);
     }
   };
 

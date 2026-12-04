@@ -49,6 +49,11 @@ void run(test_t param)
 
   constructHostGaugeField(gauge, gauge_param, argc_copy, argv_copy);
   // Load the gauge field to the device
+  gauge_param.cuda_prec = prec;
+  gauge_param.cuda_prec_sloppy = prec;
+  gauge_param.cuda_prec_precondition = prec;
+  gauge_param.cuda_prec_refinement_sloppy = prec;
+  gauge_param.cuda_prec_eigensolver = prec;
   loadGaugeQuda((void *)gauge, &gauge_param);
   saveGaugeQuda(new_gauge, &gauge_param);
   // start the timer
@@ -101,6 +106,8 @@ void run(test_t param)
   smear_param.alpha1 = gauge_smear_alpha1;
   smear_param.alpha2 = gauge_smear_alpha2;
   smear_param.alpha3 = gauge_smear_alpha3;
+  smear_param.smear_anisotropy = gauge_smear_anisotropy;
+  smear_param.rk_order = gauge_smear_rk_order;
   smear_param.dir_ignore = gauge_smear_dir_ignore;
 
   QudaInvertParam invParam = newQudaInvertParam();
@@ -191,7 +198,7 @@ void run(test_t param)
     double method_adj_diff = 0.;
     /* To access the ith complex entry in a raw vector, do, for example: check.data<std::complex<double>*>()[i]*/
     for (int i = 0; i < V * 24; i++) {
-      method_adj_diff += pow(fabs(check_safe[j].data<double *>()[i] - check_hier[j].data<double *>()[i]), 2);
+      method_adj_diff += pow(std::abs(check_safe[j].data<double *>()[i] - check_hier[j].data<double *>()[i]), 2);
     }
     double method_adj_check = sqrt(method_adj_diff) / (V * 24.);
     printf(
@@ -204,7 +211,7 @@ void run(test_t param)
     trace_adj
       = twoColorSpinorContract(check_o[j].data<std::complex<double> *>(), check_safe[j].data<std::complex<double> *>());
 
-    auto trace_diff_err = 2. * std::fabs(trace_fwd - std::conj(trace_adj)) / std::fabs(trace_fwd + std::conj(trace_adj));
+    auto trace_diff_err = 2. * std::abs(trace_fwd - std::conj(trace_adj)) / std::abs(trace_fwd + std::conj(trace_adj));
 
     printf("The two numbers below should be complex conjugates of one another\n");
     printf("<check,adj_check> is %1.5e, %1.5e \n", trace_adj.real(), trace_adj.imag());

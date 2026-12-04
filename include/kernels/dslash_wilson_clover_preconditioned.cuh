@@ -20,20 +20,20 @@ namespace quda
     const real a; /** xpay scale factor */
 
     WilsonCloverArg(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                    const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, double a,
+                    const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, real_t a,
                     cvector_ref<const ColorSpinorField> &x, int parity, bool dagger, const int *comm_override,
-                    double alpha0 = 0.0, int t0 = -1) :
+                    real_t alpha0 = 0.0, int t0 = -1) :
       WilsonArg<Float, nColor, nDim, DDArg, reconstruct_, distance_pc_>(out, in, halo, U, a, x, parity, dagger,
                                                                         comm_override, alpha0, t0),
       A(A, dynamic_clover ? false : true), // if dynamic clover we don't want the inverse field
-      a(a)
+      a(static_cast<real>(a))
     {
       checkPrecision(U, A);
       checkLocation(U, A);
     }
   };
 
-  template <int nParity, bool dagger, bool xpay, KernelType kernel_type, typename Arg>
+  template <bool dagger, bool xpay, KernelType kernel_type, typename Arg>
   struct wilsonCloverPreconditioned : dslash_default {
 
     const Arg &arg;
@@ -58,7 +58,7 @@ namespace quda
       int thread_dim;                                        // which dimension is thread working on (fused kernel only)
       auto coord = getCoords<QUDA_4D_PC, mykernel_type>(arg, idx, 0, parity, thread_dim);
 
-      const int my_spinor_parity = nParity == 2 ? parity : 0;
+      const int my_spinor_parity = arg.nParity == 2 ? parity : 0;
 
       Vector out;
       if (arg.dd_out.isZero(coord)) {
@@ -67,7 +67,7 @@ namespace quda
       }
 
       // defined in dslash_wilson.cuh
-      applyWilson<nParity, dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
+      applyWilson<dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
 
       if (mykernel_type != INTERIOR_KERNEL && active) {
         // if we're not the interior kernel, then we must sum the partial

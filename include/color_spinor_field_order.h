@@ -11,7 +11,9 @@
  *  also.
  */
 
+#include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <register_traits.h>
 #include <convert.h>
 #include <complex_quda.h>
@@ -198,7 +200,7 @@ namespace quda
       AccessorCB() { errorQuda("Not implemented"); }
       AccessorCB(const AccessorCB &) { errorQuda("Not implemented"); }
       AccessorCB &operator=(const AccessorCB &) { errorQuda("Not implemented"); }
-      constexpr int index(int, int, int, int, int, int) const { return 0; }
+      constexpr index_t index(int, int, int, int, int, index_t) const { return 0; }
     };
 
     template <typename Float, int nSpin, int nColor, int nVec, QudaFieldOrder order> struct GhostAccessorCB {
@@ -206,12 +208,12 @@ namespace quda
       GhostAccessorCB() { errorQuda("Not implemented"); }
       GhostAccessorCB(const GhostAccessorCB &) { errorQuda("Not implemented"); }
       GhostAccessorCB &operator=(const GhostAccessorCB &) { errorQuda("Not implemented"); }
-      constexpr int index(int, int, int, int, int, int, int) const { return 0; }
+      constexpr index_t index(int, int, int, int, int, int, int) const { return 0; }
     };
 
     template <typename Float, int nSpin, int nColor, int nVec>
     struct AccessorCB<Float, nSpin, nColor, nVec, QUDA_SPACE_SPIN_COLOR_FIELD_ORDER> {
-      int offset_cb = 0;
+      index_t offset_cb = 0;
       AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<Float>)) { }
       AccessorCB() = default;
       AccessorCB(const AccessorCB &) = default;
@@ -227,35 +229,35 @@ namespace quda
        * @param c color index
        * @param v vector index
        */
-      constexpr int index(int parity, int x_cb, int s, int c, int v, int) const
+      constexpr index_t index(int parity, int x_cb, int s, int c, int v, index_t) const
       {
-        return parity * offset_cb + ((x_cb * nSpin + s) * nColor + c) * nVec + v;
+        return static_cast<index_t>(parity) * offset_cb
+          + (((static_cast<index_t>(x_cb) * nSpin + s) * nColor + c) * nVec + v);
       }
 
       template <int nSpinBlock>
       __device__ __host__ inline void load(complex<Float> out[nSpinBlock * nColor * nVec], complex<Float> *in,
-                                           int parity, int x_cb, int chi, int) const
+                                           int parity, int x_cb, int chi, index_t) const
       {
-        using vec_t = typename VectorType<Float, 2>::type;
         constexpr int N = nSpin * nColor * nVec;
         constexpr int M = nSpinBlock * nColor * nVec;
 #pragma unroll
         for (int i = 0; i < M; i++) {
-          vec_t tmp
-            = vector_load<vec_t>(reinterpret_cast<const vec_t *>(in + parity * offset_cb), x_cb * N + chi * M + i);
-          memcpy(&out[i], &tmp, sizeof(vec_t));
+          auto tmp = vector_load<Float, 2>(in + static_cast<index_t>(parity) * offset_cb,
+                                           static_cast<index_t>(x_cb) * N + chi * M + i);
+          memcpy(&out[i], &tmp, sizeof(tmp));
         }
       }
     };
 
     template <typename Float, int nSpin, int nColor, int nVec>
     struct GhostAccessorCB<Float, nSpin, nColor, nVec, QUDA_SPACE_SPIN_COLOR_FIELD_ORDER> {
-      int faceVolumeCB[4] = {};
-      int ghostOffset[4] = {};
+      index_t faceVolumeCB[4] = {};
+      index_t ghostOffset[4] = {};
       GhostAccessorCB(const ColorSpinorField &a, int nFace = 1)
       {
         for (int d = 0; d < 4; d++) {
-          faceVolumeCB[d] = nFace * a.SurfaceCB(d);
+          faceVolumeCB[d] = static_cast<index_t>(a.SurfaceCB(d)) * nFace;
           ghostOffset[d] = faceVolumeCB[d] * nColor * nSpin * nVec;
         }
       }
@@ -263,185 +265,112 @@ namespace quda
       GhostAccessorCB(const GhostAccessorCB &) = default;
       GhostAccessorCB &operator=(const GhostAccessorCB &) = default;
 
-      constexpr int index(int dim, int parity, int x_cb, int s, int c, int v) const
+      constexpr index_t index(int dim, int parity, int x_cb, int s, int c, int v) const
       {
-        return parity * ghostOffset[dim] + ((x_cb * nSpin + s) * nColor + c) * nVec + v;
+        return static_cast<index_t>(parity) * ghostOffset[dim]
+          + ((static_cast<index_t>(x_cb) * nSpin + s) * nColor + c) * nVec + v;
       }
     };
 
-    template <int nSpin, int nColor, int nVec, int N> // note this will not work for N=1
-    constexpr int indexFloatN(int x_cb, int s, int c, int v, int stride)
+    template <typename Index, int nSpin, int nColor, int nVec, int N> // note this will not work for N=1
+    constexpr Index indexFloatN(int x_cb, int s, int c, int v, Index stride)
     {
+      // complex-valued indexing
+      constexpr int length = nColor * nSpin * nVec;
+      constexpr int M = length / (N / 2);
+      constexpr int Nrem = length - M * (N / 2);
+
       int k = (s * nColor + c) * nVec + v;
       int j = k / (N / 2);
       int i = k % (N / 2);
-      return (j * stride + x_cb) * (N / 2) + i;
+      int Nvec = (Nrem == 0 || j < M) ? N / 2 : Nrem;
+      return static_cast<Index>(j) * stride * (N / 2) + static_cast<Index>(x_cb) * Nvec + i;
     };
 
-    template <typename Float, int nSpin, int nColor, int nVec>
-    struct AccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT2_FIELD_ORDER> {
-      int offset_cb = 0;
-      AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<Float>)) { }
-      AccessorCB() = default;
-      AccessorCB(const AccessorCB &) = default;
-      AccessorCB &operator=(const AccessorCB &) = default;
-
-      constexpr int index(int parity, int x_cb, int s, int c, int v, int stride) const
-      {
-        return parity * offset_cb + ((s * nColor + c) * nVec + v) * stride + x_cb;
-      }
-
-      template <int nSpinBlock>
-      __device__ __host__ inline void load(complex<Float> out[nSpinBlock * nColor * nVec], complex<Float> *in,
-                                           int parity, int x_cb, int chi, int stride) const
-      {
-        using vec_t = typename VectorType<Float, 2>::type;
-        constexpr int M = nSpinBlock * nColor * nVec;
+    template <typename T, int n> __device__ __host__ inline void copy_storage(T *dst, const array<T, n> &src)
+    {
 #pragma unroll
-        for (int i = 0; i < M; i++) {
-          vec_t tmp = vector_load<vec_t>(reinterpret_cast<const vec_t *>(in + parity * offset_cb),
-                                         (chi * M + i) * stride + x_cb);
-          memcpy(&out[i], &tmp, sizeof(vec_t));
-        }
-      }
-    };
-
-    // specialized variant for packed half precision staggered
-    template <> struct AccessorCB<short, 1, 3, 1, QUDA_FLOAT2_FIELD_ORDER> {
-      int offset_cb = 0;
-      AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<short>)) { }
-      AccessorCB() = default;
-      AccessorCB(const AccessorCB &) = default;
-      AccessorCB &operator=(const AccessorCB &) = default;
-
-      constexpr int index(int parity, int x_cb, int s, int c, int v, int stride) const
-      {
-        return parity * offset_cb + ((s * 3 + c) * 1 + v) * stride + x_cb;
-      }
-
-      template <int nSpinBlock>
-      __device__ __host__ inline void load(complex<short> out[3], complex<short> *in, int parity, int x_cb, int, int) const
-      {
-        using vec_t = typename VectorType<float, 4>::type;
-        vec_t tmp = vector_load<vec_t>(reinterpret_cast<const vec_t *>(in + parity * offset_cb), x_cb);
-        memcpy(out, &tmp, 3 * sizeof(complex<short>));
-      }
-    };
+      for (int i = 0; i < n; i++) dst[i] = src[i];
+    }
 
     template <typename Float, int nSpin, int nColor, int nVec>
-    struct GhostAccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT2_FIELD_ORDER> {
-      int faceVolumeCB[4] = {};
-      int ghostOffset[4] = {};
-      GhostAccessorCB(const ColorSpinorField &a, int nFace = 1)
-      {
-        for (int d = 0; d < 4; d++) {
-          faceVolumeCB[d] = nFace * a.SurfaceCB(d);
-          ghostOffset[d] = faceVolumeCB[d] * nColor * nSpin * nVec;
-        }
-      }
-      GhostAccessorCB() = default;
-      GhostAccessorCB(const GhostAccessorCB &) = default;
-      GhostAccessorCB &operator=(const GhostAccessorCB &) = default;
-
-      constexpr int index(int dim, int parity, int x_cb, int s, int c, int v) const
-      {
-        return parity * ghostOffset[dim] + ((s * nColor + c) * nVec + v) * faceVolumeCB[dim] + x_cb;
-      }
-    };
-
-    template <typename Float, int nSpin, int nColor, int nVec>
-    struct AccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT4_FIELD_ORDER> {
-      int offset_cb = 0;
+    struct AccessorCB<Float, nSpin, nColor, nVec, QUDA_NATIVE_FIELD_ORDER> {
+      static constexpr int N = colorspinor::get_vector_order<Float>(nSpin * nColor * nVec * 2);
+      index_t offset_cb = 0;
       AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<Float>)) { }
       AccessorCB() = default;
       AccessorCB(const AccessorCB &) = default;
       AccessorCB &operator=(const AccessorCB &) = default;
 
-      constexpr int index(int parity, int x_cb, int s, int c, int v, int stride) const
+      constexpr index_t index(int parity, int x_cb, int s, int c, int v, index_t stride) const
       {
-        return parity * offset_cb + indexFloatN<nSpin, nColor, nVec, 4>(x_cb, s, c, v, stride);
+        return static_cast<index_t>(parity) * offset_cb
+          + indexFloatN<index_t, nSpin, nColor, nVec, N>(x_cb, s, c, v, stride);
       }
 
       template <int nSpinBlock>
       __device__ __host__ inline void load(complex<Float> out[nSpinBlock * nColor * nVec], complex<Float> *in,
-                                           int parity, int x_cb, int chi, int stride) const
+                                           int parity, int x_cb, int chi, index_t stride) const
       {
-        using vec_t = typename VectorType<Float, 4>::type;
-        constexpr int M = (nSpinBlock * nColor * nVec * 2) / 4;
-#pragma unroll
-        for (int i = 0; i < M; i++) {
-          vec_t tmp = vector_load<vec_t>(reinterpret_cast<const vec_t *>(in + parity * offset_cb),
-                                         (chi * M + i) * stride + x_cb);
-          memcpy(&out[i * 2], &tmp, sizeof(vec_t));
-        }
-      }
-    };
-
-    template <typename Float, int nSpin, int nColor, int nVec>
-    struct GhostAccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT4_FIELD_ORDER> {
-      int faceVolumeCB[4] = {};
-      int ghostOffset[4] = {};
-      GhostAccessorCB(const ColorSpinorField &a, int nFace = 1)
-      {
-        for (int d = 0; d < 4; d++) {
-          faceVolumeCB[d] = nFace * a.SurfaceCB(d);
-          ghostOffset[d] = faceVolumeCB[d] * nColor * nSpin * nVec;
-        }
-      }
-      GhostAccessorCB() = default;
-      GhostAccessorCB(const GhostAccessorCB &) = default;
-      GhostAccessorCB &operator=(const GhostAccessorCB &) = default;
-
-      constexpr int index(int dim, int parity, int x_cb, int s, int c, int v) const
-      {
-        return parity * ghostOffset[dim] + indexFloatN<nSpin, nColor, nVec, 4>(x_cb, s, c, v, faceVolumeCB[dim]);
-      }
-    };
-
-    template <typename Float, int nSpin, int nColor, int nVec>
-    struct AccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT8_FIELD_ORDER> {
-      int offset_cb = 0;
-      AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<Float>)) { }
-      AccessorCB() = default;
-      AccessorCB(const AccessorCB &) = default;
-      AccessorCB &operator=(const AccessorCB &) = default;
-
-      constexpr int index(int parity, int x_cb, int s, int c, int v, int stride) const
-      {
-        return parity * offset_cb + indexFloatN<nSpin, nColor, nVec, 8>(x_cb, s, c, v, stride);
-      }
-
-      template <int nSpinBlock>
-      __device__ __host__ inline void load(complex<Float> out[nSpinBlock * nColor * nVec], complex<Float> *in,
-                                           int parity, int x_cb, int chi, int stride) const
-      {
-        using vec_t = typename VectorType<Float, 8>::type;
+        using vec_t = typename VectorType<Float, N>::type;
 
         // in case the vector length isn't divisible by 8, load in the entire vector and then pick the chirality
         // (the compiler will remove any unused loads)
-        constexpr int N = nSpin * nColor * nVec * 2; // real numbers in the loaded vector
-        constexpr int M = N / 8;
-        Float tmp[N];
+        constexpr int length = nSpin * nColor * nVec * 2; // real numbers in the loaded vector
+        constexpr int M = length / N;
+        constexpr int Nrem = length - M * N;
+        array<Float, length> tmp;
 #pragma unroll
         for (int i = 0; i < M; i++) {
-          vec_t ld_tmp = vector_load<vec_t>(reinterpret_cast<const vec_t *>(in + parity * offset_cb), i * stride + x_cb);
-          memcpy(&tmp[i * 8], &ld_tmp, sizeof(vec_t));
+          auto ld_tmp = vector_load<Float, N>(in + static_cast<index_t>(parity) * offset_cb,
+                                              static_cast<index_t>(i) * stride + x_cb);
+          copy_storage(&tmp[i * N], ld_tmp);
         }
-        constexpr int N_chi = N / (nSpin / nSpinBlock);
+        if constexpr (Nrem > 0) {
+          auto ld_tmp = vector_load<Float, Nrem>(
+            reinterpret_cast<vec_t *>(in + static_cast<index_t>(parity) * offset_cb) + static_cast<index_t>(M) * stride,
+            x_cb);
+          copy_storage(&tmp[M * N], ld_tmp);
+        }
+
+        constexpr int N_chi = length / (nSpin / nSpinBlock);
 #pragma unroll
         for (int i = 0; i < N_chi; i++)
           out[i] = complex<Float>(tmp[chi * N_chi + 2 * i + 0], tmp[chi * N_chi + 2 * i + 1]);
       }
     };
 
+    // specialized variant for packed half precision staggered
+    template <> struct AccessorCB<short, 1, 3, 1, QUDA_NATIVE_FIELD_ORDER> {
+      index_t offset_cb = 0;
+      AccessorCB(const ColorSpinorField &field) : offset_cb((field.Bytes() >> 1) / sizeof(complex<short>)) { }
+      AccessorCB() = default;
+      AccessorCB(const AccessorCB &) = default;
+      AccessorCB &operator=(const AccessorCB &) = default;
+
+      constexpr index_t index(int parity, int x_cb, int s, int c, int v, index_t stride) const
+      {
+        return static_cast<index_t>(parity) * offset_cb + static_cast<index_t>((s * 3 + c) * 1 + v) * stride + x_cb;
+      }
+
+      template <int nSpinBlock>
+      __device__ __host__ inline void load(complex<short> out[3], complex<short> *in, int parity, int x_cb, int,
+                                           index_t) const
+      {
+        auto tmp = vector_load<float, 4>(in + static_cast<index_t>(parity) * offset_cb, x_cb);
+        memcpy(out, &tmp, 3 * sizeof(complex<short>));
+      }
+    };
+
     template <typename Float, int nSpin, int nColor, int nVec>
-    struct GhostAccessorCB<Float, nSpin, nColor, nVec, QUDA_FLOAT8_FIELD_ORDER> {
-      int faceVolumeCB[4] = {};
-      int ghostOffset[4] = {};
+    struct GhostAccessorCB<Float, nSpin, nColor, nVec, QUDA_NATIVE_FIELD_ORDER> {
+      static constexpr int N = colorspinor::get_vector_order<Float>(nSpin * nColor * nVec * 2);
+      index_t faceVolumeCB[4] = {};
+      index_t ghostOffset[4] = {};
       GhostAccessorCB(const ColorSpinorField &a, int nFace = 1)
       {
         for (int d = 0; d < 4; d++) {
-          faceVolumeCB[d] = nFace * a.SurfaceCB(d);
+          faceVolumeCB[d] = static_cast<index_t>(a.SurfaceCB(d)) * nFace;
           ghostOffset[d] = faceVolumeCB[d] * nColor * nSpin * nVec;
         }
       }
@@ -449,9 +378,10 @@ namespace quda
       GhostAccessorCB(const GhostAccessorCB &) = default;
       GhostAccessorCB &operator=(const GhostAccessorCB &) = default;
 
-      constexpr int index(int dim, int parity, int x_cb, int s, int c, int v) const
+      constexpr index_t index(int dim, int parity, int x_cb, int s, int c, int v) const
       {
-        return parity * ghostOffset[dim] + indexFloatN<nSpin, nColor, nVec, 8>(x_cb, s, c, v, faceVolumeCB[dim]);
+        return static_cast<index_t>(parity) * ghostOffset[dim]
+          + indexFloatN<index_t, nSpin, nColor, nVec, N>(x_cb, s, c, v, faceVolumeCB[dim]);
       }
     };
 
@@ -471,17 +401,17 @@ namespace quda
        and scaling when writing to a fixed-point field.
     */
     template <typename Float, typename storeFloat, bool block_float_, typename norm_t> struct fieldorder_wrapper {
-      using value_type = Float;      /**< Compute type */
-      using store_t = storeFloat;    /**< Storage type */
-      complex<storeFloat> *v;        /**< Field memory address this wrapper encompasses */
-      const int idx;                 /**< Index into field */
+      using value_type = Float;   /**< Compute type */
+      using store_t = storeFloat; /**< Storage type */
+      complex<storeFloat> *v;     /**< Field memory address this wrapper encompasses */
+      const index_t idx;          /**< Index into field */
     private:
-      const Float scale;             /**< Float to fixed-point scale factor */
-      const Float scale_inv;         /**< Fixed-point to float scale factor */
+      const Float scale;     /**< Float to fixed-point scale factor */
+      const Float scale_inv; /**< Fixed-point to float scale factor */
     public:
-      norm_t *norm;                  /**< Address of norm field (if it exists) */
-      const int norm_idx;            /**< Index into norm field */
-      const bool norm_write;         /**< Whether we need to write to the norm field */
+      norm_t *norm;                                                   /**< Address of norm field (if it exists) */
+      const index_t norm_idx;                                         /**< Index into norm field */
+      const bool norm_write;                                          /**< Whether we need to write to the norm field */
       static constexpr bool fixed = fixed_point<Float, storeFloat>(); /**< Whether this is a fixed point field */
       static constexpr bool block_float = block_float_;               /**< Whether this is a block float field */
 
@@ -489,8 +419,9 @@ namespace quda
          @brief fieldorder_wrapper constructor
          @param idx Field index
       */
-      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, int idx, Float scale, Float scale_inv,
-                                                    norm_t *norm = nullptr, int norm_idx = 0, bool norm_write = false) :
+      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, index_t idx, Float scale, Float scale_inv,
+                                                    norm_t *norm = nullptr, index_t norm_idx = 0,
+                                                    bool norm_write = false) :
         v(v), idx(idx), scale(scale), scale_inv(scale_inv), norm(norm), norm_idx(norm_idx), norm_write(norm_write)
       {
       }
@@ -501,20 +432,18 @@ namespace quda
 
       /**
          @brief Assignment operator with complex number instance as input
-         @param a Complex number we want to store in this accessor
+         @param[in] a Complex number we want to store in this accessor
       */
       template <typename theirFloat> __device__ __host__ inline void operator=(const complex<theirFloat> &a) const
       {
         // we only ever write the norm out if we are doing block
         // float format, and if specifically requested (in general,
         // this will be a specific thread that requests this (norm_write = true)
-        if (block_float && norm_write) norm[norm_idx] = scale_inv;
-        if (std::is_same_v<storeFloat, theirFloat>) {
-          v[idx] = complex<storeFloat>(a.real(), a.imag());
+        if (block_float && norm_write) norm[norm_idx] = static_cast<norm_t>(scale_inv);
+        if constexpr (fixed) {
+          v[idx] = complex<storeFloat>(f2i_round<storeFloat>(scale * a.real()), f2i_round<storeFloat>(scale * a.imag()));
         } else {
-          v[idx] = fixed ?
-            complex<storeFloat>(f2i_round<storeFloat>(scale * a.real()), f2i_round<storeFloat>(scale * a.imag())) :
-            complex<storeFloat>(a.real(), a.imag());
+          v[idx] = complex<storeFloat>(store_cast<storeFloat>(a.real()), store_cast<storeFloat>(a.imag()));
         }
       }
 
@@ -544,7 +473,11 @@ namespace quda
       */
       template <typename theirFloat> __device__ __host__ inline void operator=(const theirFloat &a) const
       {
-        *this = complex<Float>(static_cast<Float>(a), static_cast<Float>(0.0));
+        if constexpr (fixed) {
+          *this = complex<Float>(static_cast<Float>(a), static_cast<Float>(0.0));
+        } else {
+          v[idx] = complex<storeFloat>(store_cast<storeFloat>(a), storeFloat(0));
+        }
       }
 
       /**
@@ -554,7 +487,7 @@ namespace quda
       {
         if (!fixed) {
           complex<storeFloat> tmp = v[idx];
-          return complex<Float>(tmp.real(), tmp.imag());
+          return complex<Float>(static_cast<Float>(tmp.real()), static_cast<Float>(tmp.imag()));
         } else {
           complex<storeFloat> tmp = v[idx];
           Float norm_ = block_float ? norm[norm_idx] : scale_inv;
@@ -568,7 +501,7 @@ namespace quda
       template <typename theirFloat> __device__ __host__ inline operator complex<theirFloat>() const
       {
         auto out = static_cast<complex<Float>>(*this);
-        return complex<theirFloat>(out.real(), out.imag());
+        return complex<theirFloat>(static_cast<theirFloat>(out.real()), static_cast<theirFloat>(out.imag()));
       }
 
       /**
@@ -682,13 +615,15 @@ namespace quda
       using norm_t = float;
       static constexpr int nSpin = nSpin_;
       static constexpr int nColor = nColor_;
+      static constexpr bool native_order = (order == QUDA_NATIVE_FIELD_ORDER);
+      using ghost_store_t = order_store_t<ghostFloat, native_order>;
       static constexpr bool fixed = fixed_point<Float, storeFloat>();
-      static constexpr bool ghost_fixed = fixed_point<Float, ghostFloat>();
+      static constexpr bool ghost_fixed = fixed_point<Float, ghost_store_t>();
       static constexpr bool block_float_ghost = !fixed && ghost_fixed;
 
-      mutable ghost_t<ghostFloat, norm_t, ghost_fixed, block_float_ghost> ghost;
+      mutable ghost_t<ghost_store_t, norm_t, ghost_fixed, block_float_ghost> ghost;
       int nParity = 0;
-      using ghost_accessor_t = GhostAccessorCB<ghostFloat, nSpin, nColor, nVec, order>;
+      using ghost_accessor_t = GhostAccessorCB<ghost_store_t, nSpin, nColor, nVec, order>;
       ghost_accessor_t ghostAccessor;
 
     public:
@@ -707,13 +642,14 @@ namespace quda
 
       GhostOrder &operator=(const GhostOrder &) = default;
 
-      void resetScale(Float max)
+      void resetScale(real_t max_)
       {
+        const Float max = static_cast<Float>(max_);
         if (block_float_ghost && max != static_cast<Float>(1.0))
-          errorQuda("Block-float accessor requires max=1.0 not max=%e", max);
+          errorQuda("Block-float accessor requires max=1.0 not max=%e", max_);
         if constexpr (ghost_fixed && !block_float_ghost) {
-          ghost.scale = static_cast<Float>(std::numeric_limits<ghostFloat>::max() / max);
-          ghost.scale_inv = static_cast<Float>(max / std::numeric_limits<ghostFloat>::max());
+          ghost.scale = static_cast<Float>(std::numeric_limits<ghost_store_t>::max() / max);
+          ghost.scale_inv = static_cast<Float>(max / std::numeric_limits<ghost_store_t>::max());
         }
       }
 
@@ -721,11 +657,11 @@ namespace quda
       {
         for (int dim = 0; dim < 4; dim++) {
           for (int dir = 0; dir < 2; dir++) {
-            ghost[2 * dim + dir] = static_cast<complex<ghostFloat> *>(ghost_[2 * dim + dir]);
+            ghost[2 * dim + dir] = static_cast<complex<ghost_store_t> *>(ghost_[2 * dim + dir]);
             if constexpr (block_float_ghost)
               ghost.norm(2 * dim + dir) = reinterpret_cast<norm_t *>(
                 static_cast<char *>(ghost_[2 * dim + dir])
-                + nParity * nColor * nSpin * nVec * 2 * ghostAccessor.faceVolumeCB[dim] * sizeof(ghostFloat));
+                + ghostAccessor.faceVolumeCB[dim] * nParity * nColor * nSpin * nVec * 2 * sizeof(ghost_store_t));
           }
         }
       }
@@ -749,16 +685,16 @@ namespace quda
         if constexpr (ghost_fixed) {
           if constexpr (block_float_ghost) {
             norm_ptr = ghost.norm(2 * dim + dir);
-            scale = fdividef(fixedMaxValue<ghostFloat>::value, max);
-            scale_inv = fixedInvMaxValue<ghostFloat>::value * max;
+            scale = fdivide(fixedMaxValue<ghost_store_t>::value, max);
+            scale_inv = fixedInvMaxValue<ghost_store_t>::value * max;
           } else {
             scale = ghost.scale;
             scale_inv = ghost.scale_inv;
           }
         }
-        return fieldorder_wrapper<Float, ghostFloat, block_float_ghost, norm_t>(
+        return fieldorder_wrapper<Float, ghost_store_t, block_float_ghost, norm_t>(
           ghost[2 * dim + dir], ghostAccessor.index(dim, parity, x_cb, s, c, n), scale, scale_inv, norm_ptr,
-          parity * ghostAccessor.faceVolumeCB[dim] + x_cb, s == 0 && c == 0 && n == 0);
+          static_cast<index_t>(parity) * ghostAccessor.faceVolumeCB[dim] + x_cb, s == 0 && c == 0 && n == 0);
       }
 
       /** Returns the number of field parities (1 or 2) */
@@ -782,10 +718,10 @@ namespace quda
         if constexpr (fixed && block_float_ghost) {
           errorQuda("Reduction not defined");
         } else {
-          std::vector<complex<ghostFloat> *> g {ghost[2 * dim + 0], ghost[2 * dim + 1]};
+          std::vector<complex<ghost_store_t> *> g {ghost[2 * dim + 0], ghost[2 * dim + 1]};
           std::vector<typename reducer::reduce_t> result(2);
-          ::quda::transform_reduce<reducer>(
-            location, result, g, unsigned(nParity * ghostAccessor.faceVolumeCB[dim] * nSpin * nColor * nVec), h);
+          ::quda::transform_reduce<reducer>(location, result, g,
+                                            ghostAccessor.faceVolumeCB[dim] * nParity * nSpin * nColor * nVec, h);
           return result;
         }
       }
@@ -802,8 +738,8 @@ namespace quda
         commGlobalReductionPush(global);
         Float scale_inv = 1.0;
         if constexpr (fixed && !block_float_ghost) scale_inv = ghost.scale_inv;
-        auto nrm2 = transform_reduce<plus<double>>(dim, field.Location(), field.SiteSubset(),
-                                                   square_<double, ghostFloat>(scale_inv));
+        real_t nrm2 = real_t(transform_reduce<plus<device_reduce_t>>(dim, field.Location(), field.SiteSubset(),
+                                                                     square_<double, ghost_store_t>(scale_inv)));
         commGlobalReductionPop();
         return nrm2;
       }
@@ -820,8 +756,9 @@ namespace quda
         commGlobalReductionPush(global);
         Float scale_inv = 1.0;
         if constexpr (fixed && !block_float_ghost) scale_inv = ghost.scale_inv;
-        auto absmax = transform_reduce<maximum<Float>>(field.Location(), field.SiteSubset(),
-                                                       abs_max_<Float, ghostFloat>(scale_inv));
+        using reduce_t = std::conditional_t<is_floatfloat_v<Float>, double, Float>;
+        real_t absmax = real_t(transform_reduce<maximum<reduce_t>>(
+          field.Location(), field.SiteSubset(), abs_max_<reduce_t, ghost_store_t>(static_cast<reduce_t>(scale_inv))));
         commGlobalReductionPop();
         return absmax;
       }
@@ -841,7 +778,7 @@ namespace quda
       using norm_t = float;
       complex<store_t> *v = nullptr;
       norm_t *norm = nullptr;
-      int norm_offset = 0;
+      index_t norm_offset = 0;
     };
 
     template <typename Float, int nSpin_, int nColor_, int nVec, QudaFieldOrder order, typename storeFloat = Float,
@@ -853,17 +790,17 @@ namespace quda
       using norm_t = float;
 
     public:
-      static constexpr bool fixed = fixed_point<Float, storeFloat>();
+      static constexpr bool native_order = (order == QUDA_NATIVE_FIELD_ORDER);
+      using store_t = order_store_t<storeFloat, native_order>;
+      static constexpr bool fixed = fixed_point<Float, store_t>();
       static constexpr int nSpin = nSpin_;
       static constexpr int nColor = nColor_;
 
-      using store_t = storeFloat;
-
-      field<Float, storeFloat, fixed, block_float> v;
-      unsigned int volumeCB = 0;
+      field<Float, store_t, fixed, block_float> v;
+      index_t volumeCB = 0;
 
     protected:
-      using accessor_t = AccessorCB<storeFloat, nSpin, nColor, nVec, order>;
+      using accessor_t = AccessorCB<store_t, nSpin, nColor, nVec, order>;
       accessor_t accessor;
 
     public:
@@ -878,7 +815,7 @@ namespace quda
       FieldOrderCB(const ColorSpinorField &field, int nFace = 1, void *const v_ = 0, void *const *ghost_ = 0) :
         GhostOrder(field, nFace, ghost_), volumeCB(field.VolumeCB()), accessor(field)
       {
-        v.v = v_ ? static_cast<complex<storeFloat> *>(const_cast<void *>(v_)) : field.data<complex<storeFloat> *>();
+        v.v = v_ ? static_cast<complex<store_t> *>(const_cast<void *>(v_)) : field.data<complex<store_t> *>();
         resetScale(field.Scale());
 
         if constexpr (fixed && block_float) {
@@ -893,15 +830,16 @@ namespace quda
 
       FieldOrderCB &operator=(const FieldOrderCB &) = default;
 
-      void resetScale(Float max)
+      void resetScale(real_t max_)
       {
+        const Float max = static_cast<Float>(max_);
         if (block_float && max != static_cast<Float>(1.0))
-          errorQuda("Block-float accessor requires max=1.0 not max=%e", max);
+          errorQuda("Block-float accessor requires max=1.0 not max=%e", max_);
         if constexpr (fixed && !block_float) {
-          v.scale = static_cast<Float>(std::numeric_limits<storeFloat>::max() / max);
-          v.scale_inv = static_cast<Float>(max / std::numeric_limits<storeFloat>::max());
+          v.scale = static_cast<Float>(std::numeric_limits<store_t>::max() / max);
+          v.scale_inv = static_cast<Float>(max / std::numeric_limits<store_t>::max());
         }
-        if constexpr (GhostOrder::supports_ghost_zone) GhostOrder::resetScale(max);
+        if constexpr (GhostOrder::supports_ghost_zone) GhostOrder::resetScale(max_);
       }
 
       /**
@@ -918,14 +856,32 @@ namespace quda
                                            int chi = 0) const
       {
         if (!fixed) {
-          accessor.template load<nSpinBlock>((complex<storeFloat> *)out, v.v, parity, x_cb, chi, volumeCB);
+          if constexpr (std::is_same_v<Float, store_t>) {
+            accessor.template load<nSpinBlock>((complex<store_t> *)out, v.v, parity, x_cb, chi, volumeCB);
+          } else {
+            complex<store_t> tmp[nSpinBlock * nColor * nVec];
+            AccessorCB<store_t, nSpin, nColor, nVec, order> store_acc;
+            store_acc.offset_cb = accessor.offset_cb;
+            store_acc.template load<nSpinBlock>(tmp, v.v, parity, x_cb, chi, volumeCB);
+#pragma unroll
+            for (int s = 0; s < nSpinBlock; s++) {
+#pragma unroll
+              for (int c = 0; c < nColor; c++) {
+#pragma unroll
+                for (int vec = 0; vec < nVec; vec++) {
+                  int k = (s * nColor + c) * nVec + vec;
+                  out[k] = complex<Float>(static_cast<Float>(tmp[k].real()), static_cast<Float>(tmp[k].imag()));
+                }
+              }
+            }
+          }
         } else {
-          complex<storeFloat> tmp[nSpinBlock * nColor * nVec];
+          complex<store_t> tmp[nSpinBlock * nColor * nVec];
           Float norm_ = 0.0;
           if constexpr (fixed && block_float && nColor == 3 && nSpin == 1 && nVec == 1) {
             // special case where the norm is packed into the per site struct
-            complex<storeFloat> tmp2[4];
-            AccessorCB<storeFloat, 1, 4, 1, QUDA_FLOAT8_FIELD_ORDER> accessor;
+            complex<store_t> tmp2[4];
+            AccessorCB<store_t, 1, 4, 1, QUDA_NATIVE_FIELD_ORDER> accessor;
             accessor.offset_cb = this->accessor.offset_cb;
             accessor.template load<nSpinBlock>(tmp2, v.v, parity, x_cb, 0, volumeCB);
             for (auto i = 0; i < 3; i++) tmp[i] = tmp2[i];
@@ -935,7 +891,7 @@ namespace quda
 
             if constexpr (fixed) {
               if constexpr (block_float) {
-                norm_ = v.norm[parity * v.norm_offset + x_cb];
+                norm_ = v.norm[static_cast<index_t>(parity) * v.norm_offset + x_cb];
               } else {
                 norm_ = v.scale_inv;
               }
@@ -965,23 +921,23 @@ namespace quda
        */
       __device__ __host__ inline auto operator()(int parity, int x_cb, int s, int c, int n = 0) const
       {
-        Float scale = 1.0;
-        Float scale_inv = 1.0;
+        Float scale = Float(1);
+        Float scale_inv = Float(1);
         norm_t *norm = nullptr;
-        int norm_offset = 0;
+        index_t norm_offset = 0;
         if constexpr (fixed) {
           if constexpr (fixed && block_float && nColor == 3 && nSpin == 1 && nVec == 1) {
             norm = v.norm;
-            norm_offset = parity * v.norm_offset + 4 * x_cb + 3;
+            norm_offset = static_cast<index_t>(parity) * v.norm_offset + static_cast<index_t>(4) * x_cb + 3;
           } else if constexpr (block_float) {
             norm = v.norm;
-            norm_offset = parity * v.norm_offset + x_cb;
+            norm_offset = static_cast<index_t>(parity) * v.norm_offset + x_cb;
           } else {
             scale = v.scale;
             scale_inv = v.scale_inv;
           }
         }
-        return fieldorder_wrapper<Float, storeFloat, block_float, norm_t>(
+        return fieldorder_wrapper<Float, store_t, block_float, norm_t>(
           v.v, accessor.index(parity, x_cb, s, c, n, volumeCB), scale, scale_inv, norm, norm_offset);
       }
 
@@ -995,7 +951,7 @@ namespace quda
       constexpr int Nvec() const { return nVec; }
 
       /** Returns the field volume */
-      constexpr int VolumeCB() const { return volumeCB; }
+      constexpr index_t VolumeCB() const { return volumeCB; }
 
       /**
          @brief Wrapper to transform_reduce which is called by the
@@ -1032,8 +988,8 @@ namespace quda
         commGlobalReductionPush(global);
         Float scale_inv = 1.0;
         if constexpr (fixed && !block_float) scale_inv = v.scale_inv;
-        auto nrm2
-          = transform_reduce<plus<double>>(field.Location(), field.SiteSubset(), square_<double, storeFloat>(scale_inv));
+        real_t nrm2 = real_t(transform_reduce<plus<device_reduce_t>>(field.Location(), field.SiteSubset(),
+                                                                     square_<double, store_t>(scale_inv)));
         commGlobalReductionPop();
         return nrm2;
       }
@@ -1049,15 +1005,15 @@ namespace quda
         commGlobalReductionPush(global);
         Float scale_inv = 1.0;
         if constexpr (fixed && !block_float) scale_inv = v.scale_inv;
-        auto absmax = transform_reduce<maximum<Float>>(field.Location(), field.SiteSubset(),
-                                                       abs_max_<Float, storeFloat>(scale_inv));
+        using reduce_t = std::conditional_t<is_floatfloat_v<Float>, double, Float>;
+        auto absmax = real_t(transform_reduce<maximum<reduce_t>>(
+          field.Location(), field.SiteSubset(), abs_max_<reduce_t, store_t>(static_cast<reduce_t>(scale_inv))));
         commGlobalReductionPop();
         return absmax;
       }
     };
 
-    template <typename Float, int Ns, int Nc, int N, bool spin_project = false, bool huge_alloc = false,
-              bool disable_ghost = false>
+    template <typename Float, int Ns, int Nc, bool spin_project = false, bool disable_ghost = false>
     struct GhostNOrder {
       GhostNOrder() = default;
       GhostNOrder(const GhostNOrder &) = default;
@@ -1065,43 +1021,47 @@ namespace quda
       GhostNOrder &operator=(const GhostNOrder &) = default;
     };
 
-    template <typename Float, int Ns, int Nc, int N, bool spin_project, bool huge_alloc>
-    struct GhostNOrder<Float, Ns, Nc, N, spin_project, huge_alloc, false> {
+    template <typename Float, int Ns, int Nc, bool spin_project>
+    struct GhostNOrder<Float, Ns, Nc, spin_project, false> {
+      using store_t = native_store_t<Float>;
       static constexpr int length = 2 * Ns * Nc;
       static constexpr int length_ghost = spin_project ? length / 2 : length;
       // if spin projecting, check that short vector length is compatible, if not halve the vector length
-      static constexpr int N_ghost = !spin_project ? N : (Ns * Nc) % N == 0 ? N : N / 2;
-      static constexpr int M_ghost = length_ghost / N_ghost;
-      using Accessor = GhostNOrder<Float, Ns, Nc, N, spin_project, huge_alloc>;
-      using GhostVector = typename VectorType<Float, N_ghost>::type;
+      static constexpr int N = colorspinor::get_vector_order<Float>(length_ghost);
+      static constexpr int M = length_ghost / N;
+      static constexpr int Nrem = length_ghost - M * N;
+      using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       using norm_type = float;
-      int nParity;
-      array<int, 4> faceVolumeCB = {};
-      mutable array<Float *, 8> ghost = {};
+      array<index_t, 4> faceVolumeCB = {};
+      mutable array<store_t *, 8> ghost = {};
       mutable array<norm_type *, 8> ghost_norm = {};
 
       GhostNOrder() = default;
       GhostNOrder(const GhostNOrder &) = default;
 
-      GhostNOrder(const ColorSpinorField &a, int nFace = 1, Float **ghost_ = 0) : nParity(a.SiteSubset())
+      GhostNOrder(const ColorSpinorField &a, int nFace = 1, Float **ghost_ = 0)
       {
-        for (int i = 0; i < 4; i++) { faceVolumeCB[i] = a.SurfaceCB(i) * nFace; }
-        resetGhost(ghost_ ? (void **)ghost_ : a.Ghost());
+        for (int i = 0; i < 4; i++) { faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace; }
+        resetGhost(ghost_ ? (void **)ghost_ : a.Ghost(), a.SiteSubset());
       }
 
       GhostNOrder &operator=(const GhostNOrder &) = default;
 
-      void resetGhost(void *const *ghost_) const
+      void resetGhost(void *const *ghost_, int nParity) const
       {
         for (int dim = 0; dim < 4; dim++) {
           for (int dir = 0; dir < 2; dir++) {
-            ghost[2 * dim + dir] = comm_dim_partitioned(dim) ? static_cast<Float *>(ghost_[2 * dim + dir]) : nullptr;
-            ghost_norm[2 * dim + dir] = !comm_dim_partitioned(dim) ?
-              nullptr :
-              reinterpret_cast<norm_type *>(static_cast<char *>(ghost_[2 * dim + dir])
-                                            + nParity * length_ghost * faceVolumeCB[dim] * sizeof(Float));
+            if (comm_dim_partitioned(dim) && ghost_[2 * dim + dir]) {
+              ghost[2 * dim + dir] = static_cast<store_t *>(ghost_[2 * dim + dir]);
+              ghost_norm[2 * dim + dir]
+                = reinterpret_cast<norm_type *>(static_cast<char *>(ghost_[2 * dim + dir])
+                                                + faceVolumeCB[dim] * nParity * length_ghost * sizeof(store_t));
+            } else {
+              ghost[2 * dim + dir] = nullptr;
+              ghost_norm[2 * dim + dir] = nullptr;
+            }
           }
         }
       }
@@ -1109,56 +1069,77 @@ namespace quda
       __device__ __host__ inline void loadGhost(complex out[length_ghost / 2], int x, int dim, int dir, int parity = 0) const
       {
         real v[length_ghost];
-        norm_type nrm
-          = isFixed<Float>::value ? vector_load<float>(ghost_norm[2 * dim + dir], parity * faceVolumeCB[dim] + x) : 0.0;
+        const index_t parity_off = static_cast<index_t>(parity) * faceVolumeCB[dim];
+        norm_type nrm = isFixed<Float>::value ? vector_load<float, 1>(ghost_norm[2 * dim + dir], parity_off + x)[0] : 0.0;
 
 #pragma unroll
-        for (int i = 0; i < M_ghost; i++) {
-          GhostVector vecTmp = vector_load<GhostVector>(
-            ghost[2 * dim + dir], parity * faceVolumeCB[dim] * M_ghost + i * faceVolumeCB[dim] + x);
-#pragma unroll
-          for (int j = 0; j < N_ghost; j++)
-            copy_and_scale(v[i * N_ghost + j], reinterpret_cast<Float *>(&vecTmp)[j], nrm);
+        for (int i = 0; i < M; i++) {
+          auto vecTmp = vector_load<store_t, N>(ghost[2 * dim + dir] + parity_off * length_ghost,
+                                                static_cast<index_t>(i) * faceVolumeCB[dim] + x);
+          copy_and_scale(v + i * N, vecTmp, nrm);
+        }
+
+        if constexpr (Nrem > 0) { // now load any remainder
+          auto vecTmp
+            = vector_load<store_t, Nrem>(ghost[2 * dim + dir] + parity_off * length_ghost + faceVolumeCB[dim] * M * N, x);
+          copy_and_scale(v + M * N, vecTmp, nrm);
         }
 
 #pragma unroll
         for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
       }
 
-      __device__ __host__ inline void saveGhost(const complex in[length_ghost / 2], int x, int dim, int dir,
+      /**
+         @brief Store a ghost color-spinor
+         @tparam In Register scalar type of the incoming spinor
+         @param[in] in Site spinor to store
+         @param[in] x Checkerboarded ghost index
+         @param[in] dim Ghost dimension
+         @param[in] dir Ghost direction
+         @param[in] parity Parity
+       */
+      template <typename In>
+      __device__ __host__ inline void saveGhost(const quda::complex<In> in[length_ghost / 2], int x, int dim, int dir,
                                                 int parity = 0) const
       {
         real v[length_ghost];
 #pragma unroll
         for (int i = 0; i < length_ghost / 2; i++) {
-          v[2 * i + 0] = in[i].real();
-          v[2 * i + 1] = in[i].imag();
+          v[2 * i + 0] = store_cast<real>(in[i].real());
+          v[2 * i + 1] = store_cast<real>(in[i].imag());
         }
 
-        if (isFixed<Float>::value) {
+        norm_type scale = 0.0;
+        norm_type scale_inv = 0.0;
+        if constexpr (isFixed<Float>::value) {
           norm_type max_[length_ghost / 2];
           // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
           for (int i = 0; i < length_ghost / 2; i++)
-            max_[i] = fmaxf((norm_type)fabsf((norm_type)v[i]), (norm_type)fabsf((norm_type)v[i + length_ghost / 2]));
-          norm_type scale = 0.0;
+            max_[i] = max((norm_type)abs((norm_type)v[i]), (norm_type)abs((norm_type)v[i + length_ghost / 2]));
 #pragma unroll
-          for (int i = 0; i < length_ghost / 2; i++) scale = fmaxf(max_[i], scale);
-          ghost_norm[2 * dim + dir][parity * faceVolumeCB[dim] + x] = scale * fixedInvMaxValue<Float>::value;
-
-          real scale_inv = fdividef(fixedMaxValue<Float>::value, scale);
-#pragma unroll
-          for (int i = 0; i < length_ghost; i++) v[i] = v[i] * scale_inv;
+          for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
+          ghost_norm[2 * dim + dir][static_cast<index_t>(parity) * faceVolumeCB[dim] + x]
+            = scale * fixedInvMaxValue<Float>::value;
+          scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
         }
 
 #pragma unroll
-        for (int i = 0; i < M_ghost; i++) {
-          GhostVector vecTmp;
+        for (int i = 0; i < M; i++) {
+          array<store_t, N> vecTmp;
           // first do scalar copy converting into storage type
-#pragma unroll
-          for (int j = 0; j < N_ghost; j++) copy_scaled(reinterpret_cast<Float *>(&vecTmp)[j], v[i * N_ghost + j]);
+          copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
           // second do vectorized copy into memory
-          vector_store(ghost[2 * dim + dir], parity * faceVolumeCB[dim] * M_ghost + i * faceVolumeCB[dim] + x, vecTmp);
+          vector_store(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost,
+                       static_cast<index_t>(i) * faceVolumeCB[dim] + x, vecTmp);
+        }
+
+        if constexpr (Nrem > 0) { // now load any remainder
+          array<store_t, Nrem> vecTmp;
+          copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
+          vector_store<store_t, Nrem>(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost
+                                        + faceVolumeCB[dim] * M * N,
+                                      x, vecTmp);
         }
       }
 
@@ -1186,49 +1167,30 @@ namespace quda
        @tparam Nc Number of colors
        @tparam N Number of real numbers per short vector
        @tparam spin_project Whether the ghosts are spin projected or not
-       @tparam huge_alloc Template parameter that enables 64-bit
-       pointer arithmetic for huge allocations (e.g., packed set of
-       vectors).  Default is to use 32-bit pointer arithmetic.
      */
-    template <typename Float, int Ns, int Nc, int N_, bool spin_project = false, bool huge_alloc = false,
-              bool disable_ghost = false>
-    struct FloatNOrder : GhostNOrder<Float, Ns, Nc, N_, spin_project, huge_alloc, disable_ghost> {
-      static_assert((2 * Ns * Nc) % N_ == 0, "Internal degrees of freedom not divisible by short-vector length");
+    template <typename Float, int Ns, int Nc, bool spin_project = false, bool disable_ghost = false>
+    struct FloatNOrder : GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost> {
+      using store_t = native_store_t<Float>;
       static constexpr int length = 2 * Ns * Nc;
-      static constexpr int N = N_;
+      static constexpr int N = colorspinor::get_vector_order<Float>(length);
       static constexpr int M = length / N;
-      using Accessor = FloatNOrder<Float, Ns, Nc, N, spin_project, huge_alloc, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, N, spin_project, huge_alloc, disable_ghost>;
+      static constexpr int Nrem = length - M * N;
+      using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
-      using Vector = typename VectorType<Float, N>::type;
-      using AllocInt = typename AllocType<huge_alloc>::type;
-      using norm_type = float;
-      Float *field = nullptr;
-      //#define LEGACY_ACCESSOR_NORM // legacy code where norm pointer and offset are stored instead of computed
-#ifdef LEGACY_ACCESSOR_NORM
-      norm_type *norm = nullptr;
-#endif
-      AllocInt offset = 0; // offset can be 32-bit or 64-bit
-#ifdef LEGACY_ACCESSOR_NORM
-      AllocInt norm_offset = 0;
-#endif
-      int volumeCB = 0;
+      using norm_t = float;
+      store_t *field = nullptr;
+      index_t offset = 0;
+      index_t volumeCB = 0;
 
       FloatNOrder() = default;
       FloatNOrder(const FloatNOrder &) = default;
 
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
         GhostNOrder(a, nFace, ghost_),
-        field(buffer ? buffer : a.data<Float *>()),
-#ifdef LEGACY_ACCESSOR_NORM
-        norm(buffer ? reinterpret_cast<norm_type *>(reinterpret_cast<char *>(buffer) + a.NormOffset()) :
-                      const_cast<norm_type *>(reinterpret_cast<const norm_type *>(a.Norm()))),
-#endif
-        offset(a.Bytes() / (2 * sizeof(Float) * N)),
-#ifdef LEGACY_ACCESSOR_NORM
-        norm_offset(a.Bytes() / (2 * sizeof(norm_type))),
-#endif
+        field(buffer ? reinterpret_cast<store_t *>(buffer) : a.data<store_t *>()),
+        offset(a.Bytes() / (2 * sizeof(Float))),
         volumeCB(a.VolumeCB())
       {
       }
@@ -1237,62 +1199,84 @@ namespace quda
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
         real v[length];
-#ifndef LEGACY_ACCESSOR_NORM
-        auto norm_offset = offset * (sizeof(Float) * N / sizeof(norm_type));
-        auto norm = reinterpret_cast<float *>(field + volumeCB * (2 * Nc * Ns));
-#endif
-        norm_type nrm = isFixed<Float>::value ? vector_load<float>(norm, x + parity * norm_offset) : 0.0;
-
+        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
+        norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset)[0] : 0.0;
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          Vector vecTmp = vector_load<Vector>(field, parity * offset + x + volumeCB * i);
+          auto vecTmp = vector_load<store_t, N>(field, parity * offset, volumeCB * i + x);
           // now copy into output and scale
-#pragma unroll
-          for (int j = 0; j < N; j++) copy_and_scale(v[i * N + j], reinterpret_cast<Float *>(&vecTmp)[j], nrm);
+          copy_and_scale(v + i * N, vecTmp, nrm);
+        }
+
+        // now load any remainder
+        if constexpr (Nrem > 0) {
+          auto vecTmp = vector_load<store_t, Nrem>(field, parity * offset + volumeCB * M * N, x);
+          copy_and_scale(v + M * N, vecTmp, nrm);
         }
 
 #pragma unroll
         for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
       }
 
-      __device__ __host__ inline void save(const complex in[length / 2], int x, int parity = 0) const
+      __device__ __host__ inline void prefetch(int x, int parity = 0) const
+      {
+        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
+        if constexpr (isFixed<Float>::value) prefetch_cache_line(reinterpret_cast<norm_t *>(field) + (x + norm_offset));
+
+#pragma unroll
+        for (int i = 0; i < M; i++) prefetch_cache_line(field + (parity * offset + (volumeCB * i + x) * N));
+
+        // now load any remainder
+        if constexpr (Nrem > 0) prefetch_cache_line(field + (parity * offset + volumeCB * M * N + x * Nrem));
+      }
+
+      /**
+         @brief Store a color-spinor
+         @tparam In Register scalar type of the incoming spinor
+         @param[in] in Site spinor to store
+         @param[in] x Checkerboarded site index
+         @param[in] parity Parity
+       */
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> in[length / 2], int x, int parity = 0) const
       {
         real v[length];
-#ifndef LEGACY_ACCESSOR_NORM
-        auto norm_offset = offset * (sizeof(Float) * N / sizeof(norm_type));
-        auto norm = reinterpret_cast<float *>(field + volumeCB * (2 * Nc * Ns));
-#endif
+        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
+
 #pragma unroll
         for (int i = 0; i < length / 2; i++) {
-          v[2 * i + 0] = in[i].real();
-          v[2 * i + 1] = in[i].imag();
+          v[2 * i + 0] = store_cast<real>(in[i].real());
+          v[2 * i + 1] = store_cast<real>(in[i].imag());
         }
 
-        if (isFixed<Float>::value) {
-          norm_type max_[length / 2];
+        norm_t scale = 0.0;
+        norm_t scale_inv = 0.0;
+        if constexpr (isFixed<Float>::value) {
+          norm_t max_[length / 2];
           // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
-          for (int i = 0; i < length / 2; i++)
-            max_[i] = fmaxf(fabsf((norm_type)v[i]), fabsf((norm_type)v[i + length / 2]));
-          norm_type scale = 0.0;
+          for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_t)v[i]), abs((norm_t)v[i + length / 2]));
 #pragma unroll
-          for (int i = 0; i < length / 2; i++) scale = fmaxf(max_[i], scale);
-          norm[x + parity * norm_offset] = scale * fixedInvMaxValue<Float>::value;
-
-          real scale_inv = fdividef(fixedMaxValue<Float>::value, scale);
-#pragma unroll
-          for (int i = 0; i < length; i++) v[i] = v[i] * scale_inv;
+          for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
+          reinterpret_cast<norm_t *>(field)[x + norm_offset] = scale * fixedInvMaxValue<Float>::value;
+          scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
         }
 
 #pragma unroll
         for (int i = 0; i < M; i++) {
-          Vector vecTmp;
+          array<store_t, N> vecTmp;
           // first do scalar copy converting into storage type
-#pragma unroll
-          for (int j = 0; j < N; j++) copy_scaled(reinterpret_cast<Float *>(&vecTmp)[j], v[i * N + j]);
+          copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
           // second do vectorized copy into memory
-          vector_store(field, parity * offset + x + volumeCB * i, vecTmp);
+          vector_store(field, parity * offset, volumeCB * i + x, vecTmp);
+        }
+
+        if constexpr (Nrem > 0) {
+          array<store_t, Nrem> vecTmp;
+          copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
+          // second do vectorized copy into memory
+          vector_store(field, parity * offset + volumeCB * M * N, x, vecTmp);
         }
       }
 
@@ -1310,37 +1294,34 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return offset * 2ll * sizeof(Vector) * N; }
+      size_t Bytes() const { return offset * 2ll * sizeof(Float) * N; }
     };
 
-    template <int N, bool spin_project, bool huge_alloc>
-    struct GhostNOrder<short, 1, 3, N, spin_project, huge_alloc, false> {
+    template <bool spin_project> struct GhostNOrder<short, 1, 3, spin_project, false> {
       using Float = short;
       static constexpr int Ns = 1;
       static constexpr int Nc = 3;
       static constexpr int length_ghost = 2 * Ns * Nc;
-      using Accessor = GhostNOrder<Float, Ns, Nc, N, spin_project, huge_alloc>;
-      using GhostVector = int4; // 128-bit packed type
+      using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       using norm_type = float;
-      int nParity;
-      array<int, 4> faceVolumeCB = {};
+      array<index_t, 4> faceVolumeCB = {};
       mutable array<Float *, 8> ghost = {};
       mutable array<norm_type *, 8> ghost_norm = {};
 
       GhostNOrder() = default;
       GhostNOrder(const GhostNOrder &) = default;
 
-      GhostNOrder(const ColorSpinorField &a, int nFace = 1, Float **ghost_ = 0) : nParity(a.SiteSubset())
+      GhostNOrder(const ColorSpinorField &a, int nFace = 1, Float **ghost_ = 0)
       {
-        for (int i = 0; i < 4; i++) { faceVolumeCB[i] = a.SurfaceCB(i) * nFace; }
-        resetGhost(ghost_ ? (void **)ghost_ : a.Ghost());
+        for (int i = 0; i < 4; i++) { faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace; }
+        resetGhost(ghost_ ? (void **)ghost_ : a.Ghost(), a.SiteSubset());
       }
 
       GhostNOrder &operator=(const GhostNOrder &) = default;
 
-      void resetGhost(void *const *ghost_) const
+      void resetGhost(void *const *ghost_, int) const
       {
         for (int dim = 0; dim < 4; dim++) {
           for (int dir = 0; dir < 2; dir++) {
@@ -1352,51 +1333,51 @@ namespace quda
       __device__ __host__ inline void loadGhost(complex out[length_ghost / 2], int x, int dim, int dir, int parity = 0) const
       {
         real v[length_ghost];
-        GhostVector vecTmp = vector_load<GhostVector>(ghost[2 * dim + dir], parity * faceVolumeCB[dim] + x);
+        auto vecTmp = vector_load<Float, 8>(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x);
 
         // extract the norm
         norm_type nrm;
-        memcpy(&nrm, &vecTmp.w, sizeof(norm_type));
-
-#pragma unroll
-        for (int i = 0; i < length_ghost; i++) copy_and_scale(v[i], reinterpret_cast<Float *>(&vecTmp)[i], nrm);
+        memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
+        array<Float, 6> vecTmp2;
+        memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
+        copy_and_scale(v, vecTmp2, nrm);
 
 #pragma unroll
         for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
       }
 
-      __device__ __host__ inline void saveGhost(const complex in[length_ghost / 2], int x, int dim, int dir,
+      template <typename In>
+      __device__ __host__ inline void saveGhost(const quda::complex<In> in[length_ghost / 2], int x, int dim, int dir,
                                                 int parity = 0) const
       {
         real v[length_ghost];
 
 #pragma unroll
         for (int i = 0; i < length_ghost / 2; i++) {
-          v[2 * i + 0] = in[i].real();
-          v[2 * i + 1] = in[i].imag();
+          v[2 * i + 0] = store_cast<real>(in[i].real());
+          v[2 * i + 1] = store_cast<real>(in[i].imag());
         }
 
         norm_type max_[length_ghost / 2];
         // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
         for (int i = 0; i < length_ghost / 2; i++)
-          max_[i] = fmaxf(fabsf((norm_type)v[i]), fabsf((norm_type)v[i + length_ghost / 2]));
+          max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length_ghost / 2]));
         norm_type scale = 0.0;
 #pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) scale = fmaxf(max_[i], scale);
+        for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
         norm_type nrm = scale * fixedInvMaxValue<Float>::value;
 
-        real scale_inv = fdividef(fixedMaxValue<Float>::value, scale);
-#pragma unroll
-        for (int i = 0; i < length_ghost; i++) v[i] = v[i] * scale_inv;
+        real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
 
-        GhostVector vecTmp;
-        memcpy(&vecTmp.w, &nrm, sizeof(norm_type)); // pack the norm
+        array<Float, 8> vecTmp;
+        memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
 
         // pack the spinor elements
-#pragma unroll
-        for (int i = 0; i < length_ghost; i++) copy_scaled(reinterpret_cast<Float *>(&vecTmp)[i], v[i]);
-        vector_store(ghost[2 * dim + dir], parity * faceVolumeCB[dim] + x, vecTmp);
+        array<Float, 6> vecTmp2;
+        copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
+        memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
+        vector_store(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x, vecTmp);
       }
 
       /**
@@ -1422,27 +1403,21 @@ namespace quda
        where we pack each site into a 128-bit word (int4).
        @tparam N Number of real numbers per short vector.  Ignored in this specialization.
        @tparam spin_project Whether the ghosts are spin projected or not
-       @tparam huge_alloc Template parameter that enables 64-bit
-       pointer arithmetic for huge allocations (e.g., packed set of
-       vectors).  Default is to use 32-bit pointer arithmetic.
      */
-    template <int N_, bool spin_project, bool huge_alloc, bool disable_ghost>
-    struct FloatNOrder<short, 1, 3, N_, spin_project, huge_alloc, disable_ghost>
-      : GhostNOrder<short, 1, 3, N_, spin_project, huge_alloc, disable_ghost> {
+    template <bool spin_project, bool disable_ghost>
+    struct FloatNOrder<short, 1, 3, spin_project, disable_ghost> : GhostNOrder<short, 1, 3, spin_project, disable_ghost> {
       using Float = short;
       static constexpr int Ns = 1;
       static constexpr int Nc = 3;
       static constexpr int length = 2 * Ns * Nc;
-      using Accessor = FloatNOrder<Float, Ns, Nc, N_, spin_project, huge_alloc, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, N_, spin_project, huge_alloc, disable_ghost>;
+      using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
-      using Vector = int4;      // 128-bit packed type
-      using AllocInt = typename AllocType<huge_alloc>::type;
       using norm_type = float;
       Float *field = nullptr;
-      AllocInt offset = 0; // offset can be 32-bit or 64-bit
-      int volumeCB = 0;
+      index_t offset = 0;
+      index_t volumeCB = 0;
 
       FloatNOrder() = default;
       FloatNOrder(const FloatNOrder &) = default;
@@ -1450,7 +1425,7 @@ namespace quda
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
         GhostNOrder(a, nFace, ghost_),
         field(buffer ? buffer : a.data<Float *>()),
-        offset(a.Bytes() / (2 * sizeof(Vector))),
+        offset(a.Bytes() / (2 * sizeof(Float) * 8)),
         volumeCB(a.VolumeCB())
       {
       }
@@ -1460,50 +1435,49 @@ namespace quda
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
         real v[length];
-        Vector vecTmp = vector_load<Vector>(field, parity * offset + x);
+        auto vecTmp = vector_load<Float, 8>(field, parity * offset + x);
 
         // extract the norm
         norm_type nrm;
-        memcpy(&nrm, &vecTmp.w, sizeof(norm_type));
-
+        memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
+        array<Float, 6> vecTmp2;
+        memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
         // now copy into output and scale
-#pragma unroll
-        for (int i = 0; i < length; i++) copy_and_scale(v[i], reinterpret_cast<Float *>(&vecTmp)[i], nrm);
+        copy_and_scale(v, vecTmp2, nrm);
 
 #pragma unroll
         for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
       }
 
-      __device__ __host__ inline void save(const complex in[length / 2], int x, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> in[length / 2], int x, int parity = 0) const
       {
         real v[length];
 
 #pragma unroll
         for (int i = 0; i < length / 2; i++) {
-          v[2 * i + 0] = in[i].real();
-          v[2 * i + 1] = in[i].imag();
+          v[2 * i + 0] = store_cast<real>(in[i].real());
+          v[2 * i + 1] = store_cast<real>(in[i].imag());
         }
 
         norm_type max_[length / 2];
         // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
-        for (int i = 0; i < length / 2; i++)
-          max_[i] = fmaxf(fabsf((norm_type)v[i]), fabsf((norm_type)v[i + length / 2]));
+        for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length / 2]));
         norm_type scale = 0.0;
 #pragma unroll
-        for (int i = 0; i < length / 2; i++) scale = fmaxf(max_[i], scale);
+        for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
         norm_type nrm = scale * fixedInvMaxValue<Float>::value;
 
-        real scale_inv = fdividef(fixedMaxValue<Float>::value, scale);
-#pragma unroll
-        for (int i = 0; i < length; i++) v[i] = v[i] * scale_inv;
+        real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
 
-        Vector vecTmp;
-        memcpy(&vecTmp.w, &nrm, sizeof(norm_type)); // pack the norm
+        array<Float, 8> vecTmp;
+        memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
 
         // pack the spinor elements
-#pragma unroll
-        for (int i = 0; i < length; i++) copy_scaled(reinterpret_cast<Float *>(&vecTmp)[i], v[i]);
+        array<Float, 6> vecTmp2;
+        copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
+        memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
 
         vector_store(field, parity * offset + x, vecTmp);
       }
@@ -1522,19 +1496,19 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return offset * 2ll * sizeof(Vector); }
+      size_t Bytes() const { return offset * 2ll * sizeof(Float) * 8ll; }
     };
 
     template <typename Float, int Ns, int Nc> struct SpaceColorSpinorOrder {
       using Accessor = SpaceColorSpinorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
-      static const int length = 2 * Ns * Nc;
+      static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
       Float *ghost[8];
-      int volumeCB;
-      int faceVolumeCB[4];
+      index_t volumeCB;
+      index_t faceVolumeCB[4];
       int nParity;
       SpaceColorSpinorOrder(const ColorSpinorField &a, int nFace = 1, Float *field_ = 0, float * = 0, Float **ghost_ = 0) :
         field(field_ ? field_ : a.data<Float *>()),
@@ -1545,7 +1519,7 @@ namespace quda
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
-          faceVolumeCB[i] = a.SurfaceCB(i) * nFace;
+          faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace;
         }
       }
 
@@ -1553,22 +1527,23 @@ namespace quda
       {
         auto in = &field[(parity * volumeCB + x) * length];
         complex v_[length / 2];
-        block_load<complex, length / 2>(v_, reinterpret_cast<const complex *>(in));
+        load_convert<length / 2>(v_, in);
 
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) { v[s * Nc + c] = v_[c * Ns + s]; }
         }
       }
 
-      __device__ __host__ inline void save(const complex v[length / 2], int x, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int parity = 0) const
       {
         auto out = &field[(parity * volumeCB + x) * length];
-        complex v_[length / 2];
+        quda::complex<In> v_[length / 2];
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) { v_[c * Ns + s] = v[s * Nc + c]; }
         }
 
-        block_store<complex, length / 2>(reinterpret_cast<complex *>(out), v_);
+        save_convert<length / 2>(out, v_);
       }
 
       /**
@@ -1589,19 +1564,23 @@ namespace quda
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            v[s * Nc + c]
-              = complex(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 0],
-                        ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 1]);
+            v[s * Nc + c] = complex(
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 0]),
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 1]));
           }
         }
       }
 
-      __device__ __host__ inline void saveGhost(const complex v[length / 2], int x, int dim, int dir, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void saveGhost(const quda::complex<In> v[length / 2], int x, int dim, int dir,
+                                                int parity = 0) const
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 0] = v[s * Nc + c].real();
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 1] = v[s * Nc + c].imag();
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 0]
+              = store_cast<Float>(v[s * Nc + c].real());
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Nc + c) * Ns + s) * 2 + 1]
+              = store_cast<Float>(v[s * Nc + c].imag());
           }
         }
       }
@@ -1613,12 +1592,12 @@ namespace quda
       using Accessor = SpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
-      static const int length = 2 * Ns * Nc;
+      static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
       Float *ghost[8];
-      int volumeCB;
-      int faceVolumeCB[4];
+      index_t volumeCB;
+      index_t faceVolumeCB[4];
       int nParity;
       SpaceSpinorColorOrder(const ColorSpinorField &a, int nFace = 1, Float *field_ = 0, float * = 0, Float **ghost_ = 0) :
         field(field_ ? field_ : a.data<Float *>()),
@@ -1629,20 +1608,21 @@ namespace quda
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
-          faceVolumeCB[i] = a.SurfaceCB(i) * nFace;
+          faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace;
         }
       }
 
       __device__ __host__ inline void load(complex v[length / 2], int x, int parity = 0) const
       {
         auto in = &field[(parity * volumeCB + x) * length];
-        block_load<complex, length / 2>(v, reinterpret_cast<const complex *>(in));
+        load_convert<length / 2>(v, in);
       }
 
-      __device__ __host__ inline void save(const complex v[length / 2], int x, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int parity = 0) const
       {
         auto out = &field[(parity * volumeCB + x) * length];
-        block_store<complex, length / 2>(reinterpret_cast<complex *>(out), v);
+        save_convert<length / 2>(out, v);
       }
 
       /**
@@ -1663,19 +1643,23 @@ namespace quda
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            v[s * Nc + c]
-              = complex(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0],
-                        ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]);
+            v[s * Nc + c] = complex(
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0]),
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]));
           }
         }
       }
 
-      __device__ __host__ inline void saveGhost(const complex v[length / 2], int x, int dim, int dir, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void saveGhost(const quda::complex<In> v[length / 2], int x, int dim, int dir,
+                                                int parity = 0) const
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0] = v[s * Nc + c].real();
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1] = v[s * Nc + c].imag();
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0]
+              = store_cast<Float>(v[s * Nc + c].real());
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]
+              = store_cast<Float>(v[s * Nc + c].imag());
           }
         }
       }
@@ -1688,13 +1672,13 @@ namespace quda
       using Accessor = PaddedSpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
-      static const int length = 2 * Ns * Nc;
+      static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
       Float *ghost[8];
-      int volumeCB;
-      int exVolumeCB;
-      int faceVolumeCB[4];
+      index_t volumeCB;
+      index_t exVolumeCB;
+      index_t faceVolumeCB[4];
       int nParity;
       int dim[4];   // full field dimensions
       int exDim[4]; // full field dimensions
@@ -1710,7 +1694,7 @@ namespace quda
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
-          faceVolumeCB[i] = a.SurfaceCB(i) * nFace;
+          faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace;
           exVolumeCB *= exDim[i];
         }
         exVolumeCB /= nParity;
@@ -1739,14 +1723,15 @@ namespace quda
       {
         int y = getPaddedIndex(x, parity);
         auto in = &field[(parity * exVolumeCB + y) * length];
-        block_load<complex, length / 2>(v, reinterpret_cast<const complex *>(in));
+        load_convert<length / 2>(v, in);
       }
 
-      __device__ __host__ inline void save(const complex v[length / 2], int x, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int parity = 0) const
       {
         int y = getPaddedIndex(x, parity);
         auto out = &field[(parity * exVolumeCB + y) * length];
-        block_store<complex, length / 2>(reinterpret_cast<complex *>(out), v);
+        save_convert<length / 2>(out, v);
       }
 
       /**
@@ -1767,19 +1752,23 @@ namespace quda
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            v[s * Nc + c]
-              = complex(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0],
-                        ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]);
+            v[s * Nc + c] = complex(
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0]),
+              static_cast<real>(ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]));
           }
         }
       }
 
-      __device__ __host__ inline void saveGhost(const complex v[length / 2], int x, int dim, int dir, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void saveGhost(const quda::complex<In> v[length / 2], int x, int dim, int dir,
+                                                int parity = 0) const
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0] = v[s * Nc + c].real();
-            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1] = v[s * Nc + c].imag();
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 0]
+              = store_cast<Float>(v[s * Nc + c].real());
+            ghost[2 * dim + dir][(((parity * faceVolumeCB[dim] + x) * Ns + s) * Nc + c) * 2 + 1]
+              = store_cast<Float>(v[s * Nc + c].imag());
           }
         }
       }
@@ -1792,7 +1781,7 @@ namespace quda
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *field;
-      int volumeCB;
+      index_t volumeCB;
       int nParity;
       QDPJITDiracOrder(const ColorSpinorField &a, int = 1, Float *field_ = 0, float * = 0) :
         field(field_ ? field_ : a.data<Float *>()), volumeCB(a.VolumeCB()), nParity(a.SiteSubset())
@@ -1803,18 +1792,19 @@ namespace quda
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            v[s * Nc + c] = complex(field[(((0 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x],
-                                    field[(((1 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x]);
+            v[s * Nc + c] = complex(static_cast<real>(field[(((0 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x]),
+                                    static_cast<real>(field[(((1 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x]));
           }
         }
       }
 
-      __device__ __host__ inline void save(const complex v[Ns * Nc], int x, int parity = 0) const
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> v[Ns * Nc], int x, int parity = 0) const
       {
         for (int s = 0; s < Ns; s++) {
           for (int c = 0; c < Nc; c++) {
-            field[(((0 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x] = v[s * Nc + c].real();
-            field[(((1 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x] = v[s * Nc + c].imag();
+            field[(((0 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[s * Nc + c].real());
+            field[(((1 * Nc + c) * Ns + s) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[s * Nc + c].imag());
           }
         }
       }
@@ -1836,83 +1826,90 @@ namespace quda
       size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
+    /**
+     * struct to define order of spinor fields in OpenQCD
+     *
+     * @tparam     Float  Underlying type of data (precision)
+     * @tparam     Ns     Number of spin degrees of freedom
+     * @tparam     Nc     Number of color degrees of freedom
+     */
+    template <typename Float, int Ns, int Nc> struct OpenQCDDiracOrder {
+      using Accessor = OpenQCDDiracOrder<Float, Ns, Nc>;
+      using real = typename mapper<Float>::type;
+      using complex = complex<real>;
+
+      static constexpr int length = 2 * Ns * Nc; // 12 complex (2 floats) numbers per spinor color field
+      Float *field;
+      size_t offset;
+      Float *ghost[8];
+      index_t volumeCB;
+      index_t faceVolumeCB[4];
+      int nParity;
+      const int dim[4]; // xyzt convention
+      const int L[4];   // txyz convention
+
+      OpenQCDDiracOrder(const ColorSpinorField &a, int = 1, Float *field_ = 0, float * = 0) :
+        field(field_ ? field_ : a.data<Float *>()),
+        offset(a.Bytes() / (2 * sizeof(Float))), // TODO: What's this for??
+        volumeCB(a.VolumeCB()),
+        nParity(a.SiteSubset()),
+        dim {a.X(0), a.X(1), a.X(2), a.X(3)}, // *local* lattice dimensions, xyzt
+        L {a.X(3), a.X(0), a.X(1), a.X(2)}    // *local* lattice dimensions, txyz
+      {
+        if constexpr (length != 24) { errorQuda("Spinor field length %d not supported", length); }
+      }
+
+      /**
+       * @brief      Gets the offset in Floats from the openQCD base pointer to
+       *             the spinor field.
+       *
+       * @param[in]  x       Checkerboard index coming from quda
+       * @param[in]  parity  The parity coming from quda
+       *
+       * @return     The offset.
+       */
+      __device__ __host__ inline index_t getSpinorOffset(int x_cb, int parity) const
+      {
+        int x_quda[4], x[4];
+        getCoords(x_quda, x_cb, dim, parity); // x_quda contains xyzt local Carthesian corrdinates
+        openqcd::rotate_coords(x_quda, x);    // xyzt -> txyz, x = openQCD local Carthesian lattice coordinate
+        return static_cast<index_t>(openqcd::ipt(x, L)) * length;
+      }
+
+      __device__ __host__ inline void load(complex v[length / 2], int x_cb, int parity = 0) const
+      {
+        auto in = &field[getSpinorOffset(x_cb, parity)];
+        load_convert<length / 2>(v, in);
+      }
+
+      template <typename In>
+      __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x_cb, int parity = 0) const
+      {
+        auto out = &field[getSpinorOffset(x_cb, parity)];
+        save_convert<length / 2>(out, v);
+      }
+
+      /**
+         @brief This accessor routine returns a colorspinor_wrapper to this object,
+         allowing us to overload various operators for manipulating at
+         the site level interms of matrix operations.
+         @param[in] x_cb Checkerboarded space-time index we are requesting
+         @param[in] parity Parity we are requesting
+         @return Instance of a colorspinor_wrapper that curries in access to
+         this field at the above coordinates.
+      */
+      __device__ __host__ inline auto operator()(int x_cb, int parity) const
+      {
+        return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
+      }
+
+      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+    }; // openQCDDiracOrder
+
   } // namespace colorspinor
 
-  // Use traits to reduce the template explosion
-  template <typename T, int Ns, int Nc, bool project = false, bool huge_alloc = false, bool disable_ghost = false>
-  struct colorspinor_mapper {
-  };
-
-  // double precision
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<double, 4, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<double, 4, Nc, 2, false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<double, 4, Nc, true, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<double, 4, Nc, 2, true, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<double, 2, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<double, 2, Nc, 2, false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<double, 1, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<double, 1, Nc, 2, false, huge_alloc, disable_ghost> type;
-  };
-
-  // single precision
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<float, 4, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<float, 4, Nc, 4, false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<float, 4, Nc, true, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<float, 4, Nc, 4, true, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<float, 2, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<float, 2, Nc, colorspinor::getNative<float>(2), false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<float, 1, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<float, 1, Nc, 2, false, huge_alloc, disable_ghost> type;
-  };
-
-  // half precision
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<short, 4, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<short, 4, Nc, colorspinor::getNative<short>(4), false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<short, 4, Nc, true, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<short, 4, Nc, colorspinor::getNative<short>(4), true, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<short, 2, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<short, 2, Nc, colorspinor::getNative<short>(2), false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<short, 1, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<short, 1, Nc, 2, false, huge_alloc, disable_ghost> type;
-  };
-
-  // quarter precision
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<int8_t, 4, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<int8_t, 4, Nc, colorspinor::getNative<int8_t>(4), false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<int8_t, 4, Nc, true, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<int8_t, 4, Nc, colorspinor::getNative<int8_t>(4), true, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<int8_t, 2, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<int8_t, 2, Nc, colorspinor::getNative<int8_t>(2), false, huge_alloc, disable_ghost> type;
-  };
-  template <int Nc, bool huge_alloc, bool disable_ghost>
-  struct colorspinor_mapper<int8_t, 1, Nc, false, huge_alloc, disable_ghost> {
-    typedef colorspinor::FloatNOrder<int8_t, 1, Nc, 2, false, huge_alloc, disable_ghost> type;
+  template <typename T, int Ns, int Nc, bool project = false, bool disable_ghost = false> struct colorspinor_mapper {
+    typedef colorspinor::FloatNOrder<T, Ns, Nc, project, disable_ghost> type;
   };
 
   template <typename T, QudaFieldOrder order, int Ns, int Nc> struct colorspinor_order_mapper {
@@ -1925,16 +1922,8 @@ namespace quda
   };
 
   // specializations for native orderings
-  template <typename T, int Ns, int Nc> struct colorspinor_order_mapper<T, QUDA_FLOAT_FIELD_ORDER, Ns, Nc> {
-    typedef colorspinor::FloatNOrder<T, Ns, Nc, 1> type;
+  template <typename T, int Ns, int Nc> struct colorspinor_order_mapper<T, QUDA_NATIVE_FIELD_ORDER, Ns, Nc> {
+    typedef colorspinor::FloatNOrder<T, Ns, Nc> type;
   };
-  template <typename T, int Ns, int Nc> struct colorspinor_order_mapper<T, QUDA_FLOAT2_FIELD_ORDER, Ns, Nc> {
-    typedef colorspinor::FloatNOrder<T, Ns, Nc, 2> type;
-  };
-  template <typename T, int Nc> struct colorspinor_order_mapper<T, QUDA_FLOAT4_FIELD_ORDER, 4, Nc> {
-    typedef colorspinor::FloatNOrder<T, 4, Nc, 4> type;
-  };
-  template <typename T, int Nc> struct colorspinor_order_mapper<T, QUDA_FLOAT8_FIELD_ORDER, 4, Nc> {
-    typedef colorspinor::FloatNOrder<T, 4, Nc, 8> type;
-  };
+
 } // namespace quda

@@ -70,6 +70,7 @@ extern "C" {
     int staple_pad;   /**< Used by link fattening */
     int llfat_ga_pad; /**< Used by link fattening */
     int mom_ga_pad;   /**< Used by the gauge and fermion forces */
+    int use_split_gauge_bkup; /**< Used by gauge split buffers (default=true keep split gauge after usage)*/
 
     QudaStaggeredPhase staggered_phase_type; /**< Set the staggered phase type of the links */
     int staggered_phase_applied; /**< Whether the staggered phase has already been applied to the links */
@@ -464,6 +465,9 @@ extern "C" {
     /** The t0 parameter for distance preconditioning, the timeslice where the source is located */
     int distance_pc_t0;
 
+    /** Additional user-defined properties */
+    void *additional_prop;
+
   } QudaInvertParam;
 
   // Parameter set for solving eigenvalue problems.
@@ -479,13 +483,20 @@ extern "C" {
     /** Type of eigensolver algorithm to employ **/
     QudaEigType eig_type;
 
-    /** Use Polynomial Acceleration **/
+    /** Use Polynomial Acceleration.  The Chebyshev polynomial applied by the
+        eigensolver is small on [a_min, a_max] and large only below a_min, so it
+        accelerates the smallest-real spectrum alone.  Combining this with
+        spectrum = QUDA_SPECTRUM_LR_EIG is an error. **/
     QudaBoolean use_poly_acc;
 
     /** Degree of the Chebysev polynomial **/
     int poly_deg;
 
-    /** Range used in polynomial acceleration **/
+    /** Range suppressed by the polynomial acceleration.  a_max should bound the
+        largest eigenvalue of the operator from above; if it is zero it is estimated
+        by power iteration.  a_min is the cut below which eigenvalues are amplified,
+        and should be strictly positive -- a_min = 0 yields a degenerate polynomial
+        that neither suppresses nor amplifies. **/
     double a_min;
     double a_max;
 
@@ -577,6 +588,16 @@ extern "C" {
 
     /** The size of the orthogonal direction in the 3D eigensolver, local **/
     int ortho_dim_size_local;
+
+    /** Output: an estimate of the operator norm, taken as the largest
+        magnitude Ritz value of the projected tridiagonal/Hessenberg matrix.
+        This is the analogue of ARPACK's anorm: because the Krylov space
+        samples the whole spectrum, it is a good estimate of ||A|| even when
+        only the smallest eigenvalues are requested.  When polynomial
+        acceleration is used the projected matrix belongs to the accelerated
+        operator, so a_max is reported instead.  Set on return from
+        eigensolveQuda; zero if the solver did not provide an estimate. **/
+    double mat_norm;
 
     //-------------------------------------------------
 
@@ -1014,7 +1035,7 @@ extern "C" {
    * initQuda.  Calling initQudaMemory requires that the user has
    * previously called initQudaDevice.
    */
-  void initQudaMemory();
+  void initQudaMemory(void);
 
   /**
    * Initialize the library.  This function is actually a wrapper
@@ -1037,7 +1058,7 @@ extern "C" {
    * @details This should only be needed for automated testing when
    * different partitioning is applied within a single run.
    */
-  void updateR();
+  void updateR(void);
 
   /**
    * A new QudaGaugeParam should always be initialized immediately
@@ -1172,6 +1193,13 @@ extern "C" {
    * @param param   Contains all metadata regarding host and device storage
    */
   void saveGaugeQuda(void *h_gauge, QudaGaugeParam *param);
+
+  /**
+   * Write the gauge field to disk
+   * @param file Filename to write to
+   * @param param   Contains all metadata regarding host and device storage
+   */
+  void writeGaugeQuda(const char *file, QudaGaugeParam *param);
 
   /**
    * Load the clover term and/or the clover inverse from the host.
@@ -1552,9 +1580,11 @@ extern "C" {
    * @param gauge_param Gauge field meta data
    * @param inv_param Dirac and solver meta data
    * @param detratio if 0 compute the force of a determinant otherwise compute the force from a ratio of determinants
+   * @param trlog Whether to compute the trlog term
+   * @param rhmc_flavors Number of flavors used in RHMC, i.e. 0: not using RHMC, 1: single flavor, 2 for e.g. non-degenerate tm doublet
    */
   void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coeff, int nvector,
-                                QudaGaugeParam *gauge_param, QudaInvertParam *inv_param, int detratio);
+                                QudaGaugeParam *gauge_param, QudaInvertParam *inv_param, int detratio, bool trlog, int rhmc_flavors);
 
   /**
    * Compute the naive staggered force.  All fields must be in the same precision.
@@ -1659,6 +1689,21 @@ extern "C" {
                                const QudaFermionSmearType smear_type);
 
   /**
+   * Performs Wuppertal smearing on a given set of spinors using the gauge field
+   * gaugeSmeared, if it exists, or gaugePrecise if no smeared field is present.
+   * This smears multiple right-hand sides simultaneously.
+   * @param h_out    Result spinor fields
+   * @param h_in     Input spinor fields
+   * @param param    Contains all metadata regarding host and device
+   *                 storage and operator which will be applied to the spinor
+   * @param n_steps  Number of steps to apply.
+   * @param alpha    Alpha coefficient for Wuppertal smearing.
+   * @param nSpinors Number of spinor fields to smear
+   */
+  void performWuppertalnStepQuda(void **h_out, void **h_in, QudaInvertParam *param, unsigned int n_steps, double alpha,
+                                 size_t nSpinors);
+
+  /**
    * LEGACY
    * Performs Wuppertal smearing on a given spinor using the gauge field
    * gaugeSmeared, if it exist, or gaugePrecise if no smeared field is present.
@@ -1750,16 +1795,47 @@ extern "C" {
   void gaugeObservablesQuda(QudaGaugeObservableParam *param);
 
   /**
-   * Public function to perform color contractions of the host spinors x and y.
+   * @brief Perform color contractions of the host spinors x and y.
    * @param[in] x pointer to host data
    * @param[in] y pointer to host data
-   * @param[out] result pointer to the 16 spin projections per lattice site
+   * @param[out] result pointer to the spin projections per lattice site. Spin-4
+   * contractions store 16 complexes per site; the staggered contraction stores one.
    * @param[in] cType Which type of contraction (open, degrand-rossi, etc)
    * @param[in] param meta data for construction of ColorSpinorFields.
    * @param[in] X spacetime data for construction of ColorSpinorFields.
+   * @return This function does not return a value. The contraction is written to result.
    */
   void contractQuda(const void *x, const void *y, void *result, const QudaContractType cType, QudaInvertParam *param,
                     const int *X);
+
+  /**
+   * @brief Exact staggered vector current from a pair of deflation spaces.
+   *
+   * Eigenvectors are device-resident, parity-subset, native-order staggered
+   * fields (nSpin = 1, nColor = 3) at param->cuda_prec. The resident fat, long,
+   * and shift gauges must already be loaded. Masses and eigenvalues enter as
+   * IEEE doubles and are converted to QUDA's host real type on entry. The
+   * current is accumulated in native field precision.
+   *
+   * For each direction mu and checkerboard site x the imaginary part is
+   * accumulated at base + 4*x + mu. The even-parity block starts at base 0
+   * and the odd-parity block at base 2*Volume.
+   * @param[in] evec_even Even-parity eigenvector device pointers, length n_ev.
+   * @param[in] evec_odd Odd-parity eigenvector device pointers, length n_ev.
+   * @param[in] evals Real parts of the even-parity eigenvalues of the massless
+   * operator, as IEEE doubles, length n_ev.
+   * @param[in] n_ev Number of eigenvectors.
+   * @param[in] masses Staggered masses, as IEEE doubles, length nmasses.
+   * @param[in] nmasses Number of masses: 1, 2, or 3.
+   * @param[in] param Invert-param metadata. cuda_prec is the eigenvector
+   * precision and cpu_prec is the precision of jlow and jlow2.
+   * @param[in] X Full local lattice dimensions.
+   * @param[in,out] jlow Host current at param->cpu_prec. Imaginary parts are accumulated into this array.
+   * @param[in,out] jlow2 Second host current at param->cpu_prec, accumulated only when nmasses == 3. May be null otherwise.
+   * @return This function does not return a value. The current is accumulated into jlow and, when nmasses == 3, jlow2.
+   */
+  void exactCurrentQuda(void **evec_even, void **evec_odd, const double *evals, int n_ev, const double *masses,
+                        int nmasses, QudaInvertParam *param, const int *X, void *jlow, void *jlow2);
 
   /**
    * @param[in] x pointer to host data array
@@ -1859,7 +1935,7 @@ extern "C" {
   void flushPoolQuda(QudaMemoryType type);
 
   void setMPICommHandleQuda(void *mycomm);
-  
+
   // Parameter set for quark smearing operations
   typedef struct QudaQuarkSmearParam_s {
     //-------------------------------------------------

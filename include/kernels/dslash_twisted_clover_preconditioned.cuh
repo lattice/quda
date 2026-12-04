@@ -22,23 +22,23 @@ namespace quda
     real b2;
 
     TwistedCloverArg(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                     const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, double a, double b,
+                     const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, real_t a, real_t b,
                      bool xpay, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
                      const int *comm_override) :
       WilsonArg<Float, nColor, nDim, DDArg, reconstruct_>(out, in, halo, U, xpay ? 1.0 : 0.0, x, parity, dagger,
                                                           comm_override),
       A(A, false),
       A2inv(A, dynamic_clover ? false : true), // if dynamic clover we don't want the inverse field
-      a(a),
-      b(dagger ? -0.5 * b : 0.5 * b), // factor of 0.5 comes from basis transform
-      b2(0.25 * b * b)
+      a(static_cast<real>(a)),
+      b(static_cast<real>(dagger ? -0.5 * b : 0.5 * b)), // factor of 0.5 comes from basis transform
+      b2(static_cast<real>(0.25 * b * b))
     {
       checkPrecision(U, A);
       checkLocation(U, A);
     }
   };
 
-  template <int nParity, bool dagger, bool xpay, KernelType kernel_type, typename Arg>
+  template <bool dagger, bool xpay, KernelType kernel_type, typename Arg>
   struct twistedCloverPreconditioned : dslash_default {
 
     const Arg &arg;
@@ -64,7 +64,7 @@ namespace quda
       int thread_dim;                                        // which dimension is thread working on (fused kernel only)
       auto coord = getCoords<QUDA_4D_PC, mykernel_type>(arg, idx, 0, parity, thread_dim);
 
-      const int my_spinor_parity = nParity == 2 ? parity : 0;
+      const int my_spinor_parity = arg.nParity == 2 ? parity : 0;
 
       Vector out;
       if (arg.dd_out.isZero(coord)) {
@@ -73,7 +73,7 @@ namespace quda
       }
 
       // defined in dslash_wilson.cuh
-      applyWilson<nParity, dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
+      applyWilson<dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
 
       if (mykernel_type != INTERIOR_KERNEL && active) {
         // if we're not the interior kernel, then we must sum the partial
@@ -89,7 +89,7 @@ namespace quda
 #pragma unroll
         for (int chirality = 0; chirality < 2; chirality++) {
 
-          const complex<real> b(0.0, chirality == 0 ? arg.b : -arg.b);
+          const complex<real> b(real(0.0), chirality == 0 ? arg.b : -arg.b);
           Mat A = arg.A(coord.x_cb, parity, chirality);
           HalfVector chi = out.chiral_project(chirality);
           chi = A * chi + b * chi;

@@ -23,7 +23,7 @@ namespace quda {
     GaugeField& Y;
     GaugeField& X;
     const GaugeField& g;
-    double mass;
+    real_t mass;
 
     const int nDim = 4;
 
@@ -41,12 +41,8 @@ namespace quda {
     unsigned int minThreads() const { return g.VolumeCB(); }
 
   public:
-    CalculateStaggeredY(GaugeField &Y, GaugeField &X, const GaugeField &g, const double mass) :
-      TunableKernel3D(g, fineColor*fineColor, 2),
-      Y(Y),
-      X(X),
-      g(g),
-      mass(mass)
+    CalculateStaggeredY(GaugeField &Y, GaugeField &X, const GaugeField &g, const real_t mass) :
+      TunableKernel3D(g, fineColor * fineColor, 2), Y(Y), X(X), g(g), mass(mass)
     {
       checkPrecision(Y, X);
       checkLocation(Y, X, g);
@@ -69,9 +65,9 @@ namespace quda {
 
       // reset scales as appropriate
       if constexpr (sizeof(Float) < QUDA_SINGLE_PRECISION) {
-        double max_scale = g.abs_max();
-        if (getVerbosity() >= QUDA_VERBOSE) printfQuda("Global U_max = %e\n", max_scale);
-        X.Scale(max_scale > 2.0*mass ? max_scale : 2.0*mass);
+        auto max_scale = g.abs_max();
+        logQuda(QUDA_VERBOSE, "Global U_max = %e\n", double(max_scale));
+        X.Scale(max_scale > 2.0 * mass ? max_scale : 2.0 * mass);
         Y.Scale(max_scale);
       }
 
@@ -79,12 +75,10 @@ namespace quda {
 
       apply(device::get_default_stream());
 
-        if (getVerbosity() >= QUDA_VERBOSE) {
-        for (int d = 0; d < nDim; d++) printfQuda("Y2[%d] = %e\n", 4+d, Y.norm2( 4+d ));
-        for (int d = 0; d < nDim; d++) printfQuda("Y2[%d] = %e\n", d, Y.norm2( d ));
-      }
+      for (int d = 0; d < nDim; d++) logQuda(QUDA_VERBOSE, "Y2[%d] = %e\n", 4 + d, double(Y.norm2(4 + d)));
+      for (int d = 0; d < nDim; d++) logQuda(QUDA_VERBOSE, "Y2[%d] = %e\n", d, double(Y.norm2(d)));
 
-      if (getVerbosity() >= QUDA_VERBOSE) printfQuda("X2 = %e\n", X.norm2(0));
+      logQuda(QUDA_VERBOSE, "X2 = %e\n", double(X.norm2(0)));
     }
 
     void apply(const qudaStream_t &stream)
@@ -97,7 +91,7 @@ namespace quda {
         CalculateStaggeredYArg<Float,fineColor,order,kd_build_x> arg(Y, X, g, mass);
         launch_host<ComputeStaggeredVUV>(tp, stream, arg);
       } else if (X.Location() == QUDA_CUDA_FIELD_LOCATION) {
-        constexpr QudaGaugeFieldOrder order = QUDA_FLOAT2_GAUGE_ORDER;
+        constexpr QudaGaugeFieldOrder order = QUDA_NATIVE_GAUGE_ORDER;
         CalculateStaggeredYArg<Float,fineColor,order,kd_build_x> arg(Y, X, g, mass);
         launch_device<ComputeStaggeredVUV>(tp, stream, arg);
       }
@@ -106,9 +100,9 @@ namespace quda {
   };
 
   template <typename Float, typename vFloat, int fineColor, int fineSpin, int coarseColor, int coarseSpin, int uvSpin>
-  void aggregateStaggeredY(GaugeField &Y, GaugeField &X,
-                        const Transfer &T, const GaugeField &g, const GaugeField &l, const GaugeField &XinvKD,
-                        double mass, bool allow_truncation, QudaDiracType dirac, QudaMatPCType matpc)
+  void aggregateStaggeredY(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &g, const GaugeField &l,
+                           const GaugeField &XinvKD, real_t mass, bool allow_truncation, QudaDiracType dirac,
+                           QudaMatPCType matpc)
   {
     // Actually create the temporaries like UV, etc.
     auto location = Y.Location();
@@ -144,9 +138,9 @@ namespace quda {
 
     // Moving along to the build
 
-    const double kappa = -1.; // cancels a minus sign factor for kappa w/in the dslash application
-    const double mu_dummy = 0.; 
-    const double mu_factor_dummy = 0.;
+    const real_t kappa = -1.; // cancels a minus sign factor for kappa w/in the dslash application
+    const real_t mu_dummy = 0.;
+    const real_t mu_factor_dummy = 0.;
     constexpr bool use_mma = false;
     
     bool need_bidirectional = false;
@@ -190,8 +184,8 @@ namespace quda {
         T.coarseToFine(Y.Location()));
     } else {
 
-      constexpr QudaFieldOrder csOrder = colorspinor::getNative<vFloat>(fineSpin);
-      constexpr QudaGaugeFieldOrder gOrder = QUDA_FLOAT2_GAUGE_ORDER;
+      constexpr QudaFieldOrder csOrder = QUDA_NATIVE_FIELD_ORDER;
+      constexpr QudaGaugeFieldOrder gOrder = QUDA_NATIVE_GAUGE_ORDER;
 
       if (T.Vectors().FieldOrder() != csOrder) errorQuda("Unsupported field order %d\n", T.Vectors().FieldOrder());
       if (g.FieldOrder() != gOrder) errorQuda("Unsupported field order %d\n", g.FieldOrder());
@@ -234,7 +228,8 @@ namespace quda {
   // template on UV spin, which can be 1 for the non-KD ops but needs to be 2 for the KD op
   template <typename Float, typename vFloat, int fineColor, int fineSpin, int coarseColor, int coarseSpin>
   void aggregateStaggeredY(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &g, const GaugeField &l,
-                           const GaugeField &XinvKD, double mass, bool allow_truncation, QudaDiracType dirac, QudaMatPCType matpc)
+                           const GaugeField &XinvKD, real_t mass, bool allow_truncation, QudaDiracType dirac,
+                           QudaMatPCType matpc)
   {
     if (dirac == QUDA_STAGGERED_DIRAC || dirac == QUDA_STAGGEREDPC_DIRAC || dirac == QUDA_ASQTAD_DIRAC || dirac == QUDA_ASQTADPC_DIRAC) {
       // uvSpin == 1
@@ -251,7 +246,8 @@ namespace quda {
   // and actual aggregation
   template <typename Float, typename vFloat, int fineColor, int coarseColor>
   void calculateStaggeredY(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &g, const GaugeField &l,
-                           const GaugeField &XinvKD, double mass, bool allow_truncation, QudaDiracType dirac, QudaMatPCType matpc)
+                           const GaugeField &XinvKD, real_t mass, bool allow_truncation, QudaDiracType dirac,
+                           QudaMatPCType matpc)
   {
     if (T.Vectors().Nspin() != 1) errorQuda("Unsupported number of spins %d", T.Vectors().Nspin());
     constexpr int fineSpin = 1;
@@ -273,7 +269,8 @@ namespace quda {
 
   template <int fineColor, int coarseColor>
   void calculateStaggeredY(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &g, const GaugeField &l,
-                           const GaugeField &XinvKD, double mass, bool allow_truncation, QudaDiracType dirac, QudaMatPCType matpc)
+                           const GaugeField &XinvKD, real_t mass, bool allow_truncation, QudaDiracType dirac,
+                           QudaMatPCType matpc)
   {
     if constexpr (is_enabled_multigrid() && is_enabled_spin(1)) {
       logQuda(QUDA_SUMMARIZE, "Computing Y field......\n");
@@ -307,11 +304,13 @@ namespace quda {
 
   template <>
   void StaggeredCoarseOp<fineColor, coarseColor>(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &gauge,
-                                                 const GaugeField &longGauge, const GaugeField &XinvKD, double mass,
+                                                 const GaugeField &longGauge, const GaugeField &XinvKD, real_t mass,
                                                  bool allow_truncation, QudaDiracType dirac, QudaMatPCType matpc)
   {
     QudaPrecision precision = checkPrecision(T.Vectors(), X, Y);
     QudaFieldLocation location = checkLocation(Y, X);
+    if (location == QUDA_CPU_FIELD_LOCATION && (dirac == QUDA_STAGGEREDKD_DIRAC || dirac == QUDA_ASQTADKD_DIRAC))
+      errorQuda("CPU KD coarsening is not supported");
 
     // sanity check long link coarsening
     if ((dirac == QUDA_ASQTAD_DIRAC || dirac == QUDA_ASQTADPC_DIRAC || dirac == QUDA_ASQTADKD_DIRAC) && &gauge == &longGauge)
@@ -359,8 +358,14 @@ namespace quda {
 
       // Create either a real or a dummy L field
       GaugeFieldParam lgf_param(longGauge.X(), precision, QUDA_RECONSTRUCT_NO, pad, longGauge.Geometry());
-      if (!(dirac == QUDA_ASQTAD_DIRAC || dirac == QUDA_ASQTADKD_DIRAC))
+      if (!(dirac == QUDA_ASQTAD_DIRAC || dirac == QUDA_ASQTADKD_DIRAC)) {
         for (int i = 0; i < lgf_param.nDim; i++) lgf_param.x[i] = 0;
+        lgf_param.nFace = 0;
+        lgf_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+      } else {
+        lgf_param.nFace = 3;
+        lgf_param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
+      }
       lgf_param.location = location;
       lgf_param.order = QUDA_QDP_GAUGE_ORDER;
       lgf_param.fixed = longGauge.GaugeFixed();
@@ -416,17 +421,17 @@ namespace quda {
         GaugeFieldParam lgf_param(longGauge);
         for (int i = 0; i < lgf_param.nDim; i++) lgf_param.x[i] = 0;
         lgf_param.reconstruct = QUDA_RECONSTRUCT_NO;
-        lgf_param.order = QUDA_FLOAT2_GAUGE_ORDER;
-        lgf_param.setPrecision(lgf_param.Precision());
+        lgf_param.setPrecision(lgf_param.Precision(), true);
         lgf_param.create = QUDA_NULL_FIELD_CREATE;
+        lgf_param.nFace = 0;
+        lgf_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
         tmp_L = std::make_unique<GaugeField>(lgf_param);
         need_tmp_L = true;
       } else if ((dirac == QUDA_ASQTAD_DIRAC || dirac == QUDA_ASQTADPC_DIRAC || dirac == QUDA_ASQTADKD_DIRAC) && longGauge.Reconstruct() != QUDA_RECONSTRUCT_NO) {
         // create a copy of the gauge field with no reconstruction
         GaugeFieldParam lgf_param(longGauge);
         lgf_param.reconstruct = QUDA_RECONSTRUCT_NO;
-        lgf_param.order = QUDA_FLOAT2_GAUGE_ORDER;
-        lgf_param.setPrecision(lgf_param.Precision());
+        lgf_param.setPrecision(lgf_param.Precision(), true);
         tmp_L = std::make_unique<GaugeField>(lgf_param);
 
         tmp_L->copy(longGauge);
@@ -440,8 +445,7 @@ namespace quda {
         for (int i = 0; i < xgf_param.nDim; i++) xgf_param.x[i] = 0;
         xgf_param.location = location;
         xgf_param.reconstruct = QUDA_RECONSTRUCT_NO;
-        xgf_param.order = QUDA_FLOAT2_GAUGE_ORDER;
-        xgf_param.setPrecision(xgf_param.Precision());
+        xgf_param.setPrecision(xgf_param.Precision(), true);
         xgf_param.create = QUDA_NULL_FIELD_CREATE;
         tmp_Xinv = std::make_unique<GaugeField>(xgf_param);
         need_tmp_Xinv = true;
@@ -452,8 +456,7 @@ namespace quda {
         //Create a copy of the gauge field with no reconstruction, required for fine-grained access
         GaugeFieldParam gf_param(gauge);
         gf_param.reconstruct = QUDA_RECONSTRUCT_NO;
-        gf_param.order = QUDA_FLOAT2_GAUGE_ORDER;
-        gf_param.setPrecision(gf_param.Precision());
+        gf_param.setPrecision(gf_param.Precision(), true);
         tmp_U = std::make_unique<GaugeField>(gf_param);
         need_tmp_U = true;
 

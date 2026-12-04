@@ -10,11 +10,11 @@ namespace quda {
 
   template <typename store_t, int nColor_, QudaReconstructType recon_>
   struct GaugeInsertTimesliceArg : public kernel_param<> {
-    using real = typename::mapper<store_t>::type;
+    using real = typename mapper<store_t>::type;
     static constexpr int nColor = nColor_;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
-    using Gauge = typename gauge_mapper<real,recon>::type;
+    using Gauge = typename gauge_mapper<store_t, recon>::type;
     using Link = Matrix<complex<real>, 3>;
 
     int X_bulk[4];
@@ -108,16 +108,16 @@ namespace quda {
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
     static constexpr QudaFieldGeometry geometry = QUDA_VECTOR_GEOMETRY;
-    using Gauge = typename gauge_mapper<real,recon>::type;
+    using Gauge = typename gauge_mapper<store_t, recon>::type;
     using AccumGauge = typename gauge_mapper<AccumFloat,recon>::type;
     using Link = Matrix<complex<real>, 3>;
-    using HighPrecLink = Matrix<complex<double>, 3>;
+    using HighPrecLink = Matrix<complex<typename mapper<double>::type>, 3>;
 
     // While the Polyakov loop doesn't need extended fields, it is a gauge
     // observable, which means it tends to get passed extended fields. This
     // logic keeps it robust to this reality.
-    int E[4]; // extended grid dimensions
-    int X[4]; // true grid dimensions
+    int_fastdiv E[4]; // extended grid dimensions
+    int_fastdiv X[4]; // true grid dimensions
     int border[4];
 
     AccumGauge P;
@@ -166,20 +166,20 @@ namespace quda {
   };
 
   template <typename store_t, int nColor_, QudaReconstructType recon_>
-  struct GaugePolyakovLoopTraceArg : public ReduceArg<array<double, 2>> {
+  struct GaugePolyakovLoopTraceArg : public ReduceArg<array<device_reduce_t, 2>> {
     using real = typename mapper<store_t>::type;
     static constexpr int nColor = nColor_;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
-    using Gauge = typename gauge_mapper<real,recon>::type;
+    using Gauge = typename gauge_mapper<store_t, recon>::type;
     using Link = Matrix<complex<real>, 3>;
-    using HighPrecLink = Matrix<complex<double>, 3>;
+    using HighPrecLink = Matrix<complex<typename mapper<double>::type>, 3>;
 
     // While the Polyakov loop doesn't need extended fields, it is a gauge
     // observable, which means it tends to get passed extended fields. This
     // logic keeps it robust to this reality.
-    int E[4]; // extended grid dimensions
-    int X[4]; // true grid dimensions
+    int_fastdiv E[4]; // extended grid dimensions
+    int_fastdiv X[4]; // true grid dimensions
     int border[4];
     Gauge U;
     QudaFieldGeometry geometry;
@@ -195,7 +195,6 @@ namespace quda {
         X[dir] = U_.X()[dir] - 2 * border[dir];
       }
     }
-
   };
 
   template <typename Arg> struct PolyakovLoopTrace : plus<typename Arg::reduce_t> {
@@ -212,7 +211,6 @@ namespace quda {
       using HighPrecLink = typename Arg::HighPrecLink;
 
       HighPrecLink polyloop;
-      reduce_t ploop{0, 0};
 
       int x[4];
       getCoords(x, x_cb, arg.X, parity);
@@ -231,11 +229,9 @@ namespace quda {
       }
 
       // accumulate trace
-      auto tr = getTrace( polyloop );
-      ploop[0] = tr.real();
-      ploop[1] = tr.imag();
-
-      return operator()(ploop, value);
+      auto tr = getTrace(polyloop);
+      const array<reduction_t, 2> trace {static_cast<reduction_t>(tr.real()), static_cast<reduction_t>(tr.imag())};
+      return operator()(value, trace);
     }
 
   };

@@ -10,23 +10,20 @@ namespace quda
 
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon>
   struct NdegTwistedCloverPreconditionedApply {
-    template <bool distance_pc>
     NdegTwistedCloverPreconditionedApply(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                                          cvector_ref<const ColorSpinorField> &x, const GaugeField &U,
-                                         const CloverField &A, double a, double b, double c, bool xpay, int parity,
-                                         bool dagger, const int *comm_override, DistanceType<distance_pc>,
-                                         TimeProfile &profile);
+                                         const CloverField &A, real_t a, real_t b, real_t c, bool xpay, int parity,
+                                         bool dagger, const int *comm_override, TimeProfile &profile);
   };
 
   void ApplyNdegTwistedCloverPreconditioned(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                                            const GaugeField &U, const CloverField &A, double a, double b, double c,
+                                            const GaugeField &U, const CloverField &A, real_t a, real_t b, real_t c,
                                             bool xpay, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
                                             const int *comm_override, TimeProfile &profile)
   {
     if constexpr (is_enabled<QUDA_TWISTED_CLOVER_DSLASH>()) {
-      auto dummy = DistanceType<false>();
       instantiate<NdegTwistedCloverPreconditionedApply>(out, in, x, U, A, a, b, c, xpay, parity, dagger, comm_override,
-                                                        dummy, profile);
+                                                        profile);
     } else {
       errorQuda("Non-degenerate preconditioned twisted-clover operator has not been built");
     }

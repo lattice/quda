@@ -23,19 +23,19 @@ namespace quda
 
     WilsonCloverHasenbuschTwistPCArg(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                                      const ColorSpinorField &halo, const GaugeField &U, const CloverField &A_,
-                                     double a_, double b_, cvector_ref<const ColorSpinorField> &x, int parity,
+                                     real_t a_, real_t b_, cvector_ref<const ColorSpinorField> &x, int parity,
                                      bool dagger, const int *comm_override) :
       WilsonArg<Float, nColor, nDim, DDArg, reconstruct_>(out, in, halo, U, a_, x, parity, dagger, comm_override),
       A(A_, false),
       A_inv(A_, dynamic_clover ? false : true),
-      b(dagger ? -0.5 * b_ : 0.5 * b_) // if dynamic clover we don't want the inverse field
+      b(static_cast<real>(dagger ? -0.5 * b_ : 0.5 * b_)) // if dynamic clover we don't want the inverse field
     {
       checkPrecision(U, A_);
       checkLocation(U, A_);
     }
   };
 
-  template <int nParity, bool dagger, bool xpay, KernelType kernel_type, typename Arg>
+  template <bool dagger, bool xpay, KernelType kernel_type, typename Arg>
   struct cloverHasenbuschPreconditioned : dslash_default {
 
     const Arg &arg;
@@ -60,7 +60,7 @@ namespace quda
       int thread_dim;                                        // which dimension is thread working on (fused kernel only)
       auto coord = getCoords<QUDA_4D_PC, mykernel_type>(arg, idx, 0, parity, thread_dim);
 
-      const int my_spinor_parity = nParity == 2 ? parity : 0;
+      const int my_spinor_parity = arg.nParity == 2 ? parity : 0;
 
       Vector out;
 
@@ -70,7 +70,7 @@ namespace quda
       }
 
       // defined in dslash_wilson.cuh
-      applyWilson<nParity, dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
+      applyWilson<dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
 
       if (mykernel_type != INTERIOR_KERNEL && active) {
         // if we're not the interior kernel, then we must sum the partial
@@ -128,7 +128,7 @@ namespace quda
             HMatrix<real, Arg::nColor *Arg::nSpin / 2> A = arg.A(coord.x_cb, parity, chirality);
             HalfVector x_chi = x.chiral_project(chirality);
             HalfVector Ax_chi = A * x_chi;
-            const complex<real> b(0.0, chirality == 0 ? static_cast<real>(arg.b) : -static_cast<real>(arg.b));
+            const complex<real> b(real(0.0), chirality == 0 ? static_cast<real>(arg.b) : -static_cast<real>(arg.b));
             x_chi = b * Ax_chi;
             tmp += x_chi.chiral_reconstruct(chirality);
           }

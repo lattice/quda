@@ -85,7 +85,7 @@ namespace quda {
     lat_dim_t r = {};
 
     /** For fixed-point fields that need a global scaling factor */
-    double scale = 1.0;
+    real_t scale = 1.0;
 
     /**
        @brief Default constructor for LatticeFieldParam
@@ -228,7 +228,7 @@ namespace quda {
     mutable bool ghost_precision_reset = false;
 
     /** For fixed-point fields that need a global scaling factor */
-    double scale = 0.0;
+    real_t scale = 0.0;
 
     /** Whether the field is full or single parity */
     QudaSiteSubset siteSubset = QUDA_INVALID_SITE_SUBSET;
@@ -677,13 +677,13 @@ namespace quda {
     /**
        @return The global scaling factor for a fixed-point field
     */
-    double Scale() const { return scale; }
+    real_t Scale() const { return scale; }
 
     /**
        @brief Set the scale factor for a fixed-point field
        @param[in] scale_ The new scale factor
     */
-    void Scale(double scale_) { scale = scale_; }
+    void Scale(real_t scale_) { scale = scale_; }
 
     /**
        @return Field subset type
@@ -800,6 +800,18 @@ namespace quda {
 
     /** @brief Restores the LatticeField */
     virtual void restore() const { errorQuda("Not implemented"); }
+
+    /**
+       @brief The memory type of the field's backups: host memory for a host field, and for a device field the one
+       set by the environment variable QUDA_TUNE_BACKUP_MEMORY, host (the default), pinned or device, matched
+       case-insensitively
+    */
+    QudaMemoryType BackupMemType() const;
+
+    /**
+       @brief Whether the field's backups are allocated from QUDA's memory pools: all but device-memory backups
+    */
+    bool BackupMemPool() const { return BackupMemType() != QUDA_MEMORY_DEVICE; }
 
     /**
       @brief If managed memory and prefetch is enabled, prefetch

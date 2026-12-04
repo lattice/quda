@@ -14,7 +14,7 @@ namespace quda {
    * @brief container to pass parameters for the gauge fixing quality kernel
    */
   template <typename store_t, QudaReconstructType recon_, int gauge_dir_>
-  struct GaugeFixQualityOVRArg : public ReduceArg<array<double, 2>> {
+  struct GaugeFixQualityOVRArg : public ReduceArg<array<device_reduce_t, 2>> {
     using real = typename mapper<store_t>::type;
     static constexpr QudaReconstructType recon = recon_;
     using Gauge = typename gauge_mapper<store_t, recon>::type;
@@ -23,7 +23,7 @@ namespace quda {
     int X[4]; // grid dimensions
     int border[4];
     Gauge data;
-    reduce_t result;
+    array<real_t, 2> result;
 
     GaugeFixQualityOVRArg(const GaugeField &data) :
       ReduceArg<reduce_t>(dim3(data.LocalVolumeCB(), 2, 1), 1, true), // reset = true
@@ -36,8 +36,8 @@ namespace quda {
       }
     }
 
-    double getAction(){ return result[0]; }
-    double getTheta(){ return result[1]; }
+    auto getAction() { return result[0]; }
+    auto getTheta() { return result[1]; }
   };
 
   template <typename Arg> struct FixQualityOVR : plus<typename Arg::reduce_t> {
@@ -53,7 +53,7 @@ namespace quda {
      */
     __device__ __host__ inline reduce_t operator()(reduce_t &value, int x_cb, int parity)
     {
-      reduce_t data{0, 0};
+      array<reduction_t, 2> data {};
       using Link = Matrix<complex<typename Arg::real>, 3>;
 
       int X[4];
@@ -75,7 +75,7 @@ namespace quda {
         delta -= U;
       }
       //18*gauge_dir
-      data[0] = -delta(0, 0).real() - delta(1, 1).real() - delta(2, 2).real();
+      data[0] = static_cast<reduction_t>(-delta(0, 0).real() - delta(1, 1).real() - delta(2, 2).real());
       //2
       //load downward links
 #pragma unroll
@@ -88,11 +88,11 @@ namespace quda {
       //18
       SubTraceUnit(delta);
       //12
-      data[1] = getRealTraceUVdagger(delta, delta);
+      data[1] = static_cast<reduction_t>(getRealTraceUVdagger(delta, delta));
       //35
       //T=36*gauge_dir+65
 
-      return operator()(data, value);
+      return operator()(value, data);
     }
   };
 
@@ -101,7 +101,7 @@ namespace quda {
    */
   template <typename store_t, QudaReconstructType recon, int gauge_dir_, bool halo_, int type_>
   struct GaugeFixArg : kernel_param<> {
-    using real = typename mapper<store_t>::type;
+    using real = typename promote_mapper<store_t>::type;
     static constexpr int gauge_dir = gauge_dir_;
     static constexpr bool halo = halo_;
     static constexpr int type = type_;
@@ -115,7 +115,7 @@ namespace quda {
     int border[4];
     int *borderpoints[2];
 
-    GaugeFixArg(const GaugeField &u, const double relax_boost, int parity, int *borderpoints[2], unsigned threads) :
+    GaugeFixArg(const GaugeField &u, const real_t relax_boost, int parity, int *borderpoints[2], unsigned threads) :
       kernel_param(dim3(threads, (type == 0 || type == 1) ? 8 : 4, 1)),
       u(u),
       relax_boost(static_cast<real>(relax_boost)),
@@ -146,7 +146,8 @@ namespace quda {
     constexpr computeFix(const Arg &arg, const Ops &...ops) : KernelOpsT(ops...), arg(arg) { }
     static constexpr const char *filename() { return KERNEL_FILE; }
 
-    __device__ inline void operator()(int idx, int mu)
+    template <bool allthreads = false> // true if all threads in block will enter, even if out of range
+    __device__ inline void operator()(int idx, int mu, bool alive = true)
     {
       using real = typename Arg::real;
       using Link = Matrix<complex<real>, 3>;
@@ -161,7 +162,7 @@ namespace quda {
         for (int dr = 0; dr < 4; dr++) p += arg.border[dr];
         getCoords(x, idx, arg.X, p + parity);
       } else {
-        idx = arg.borderpoints[parity][idx];  // load the lattice site assigment
+        if (!allthreads || alive) idx = arg.borderpoints[parity][idx]; // load the lattice site assigment
         x[3] = idx / (X[0] * X[1]  * X[2]);
         x[2] = (idx / (X[0] * X[1])) % X[2];
         x[1] = (idx / X[0]) % X[1];
@@ -188,7 +189,8 @@ namespace quda {
           parity = 1 - parity;
         }
         idx = (((x[3] * X[2] + x[2]) * X[1] + x[1]) * X[0] + x[0]) >> 1;
-        Link link = arg.u(dim, idx, parity);
+        Link link;
+        if (!allthreads || alive) link = arg.u(dim, idx, parity);
 
         if constexpr (Arg::type == 0) {
           // 8 threads per lattice site, the reduction is performed by shared memory without using atomicadd.
@@ -201,11 +203,12 @@ namespace quda {
           GaugeFixHit_NoAtomicAdd_LessSM<real, Arg::gauge_dir, 3>(link, arg.relax_boost, mu, *this);
         }
 
-        arg.u(dim, idx, parity) = link;
+        if (!allthreads || alive) arg.u(dim, idx, parity) = link;
       } else if constexpr (Arg::type == 2 || Arg::type == 3) {
         // 4 threads per lattice site
         idx = (((x[3] * X[2] + x[2]) * X[1] + x[1]) * X[0] + x[0]) >> 1;
-        Link link = arg.u(mu, idx, parity);
+        Link link;
+        if (!allthreads || alive) link = arg.u(mu, idx, parity);
 
         switch (mu) {
         case 0: x[0] = (x[0] - 1 + X[0]) % X[0]; break;
@@ -214,7 +217,8 @@ namespace quda {
         case 3: x[3] = (x[3] - 1 + X[3]) % X[3]; break;
         }
         int idx1 = (((x[3] * X[2] + x[2]) * X[1] + x[1]) * X[0] + x[0]) >> 1;
-        Link link1 = arg.u(mu, idx1, 1 - parity);
+        Link link1;
+        if (!allthreads || alive) link1 = arg.u(mu, idx1, 1 - parity);
 
         if constexpr (Arg::type == 2) {
           // 4 threads per lattice site, the reduction is performed by shared memory without using atomicadd.
@@ -227,8 +231,10 @@ namespace quda {
           GaugeFixHit_NoAtomicAdd_LessSM<real, Arg::gauge_dir, 3>(link, link1, arg.relax_boost, mu, *this);
         }
 
-        arg.u(mu, idx, parity) = link;
-        arg.u(mu, idx1, 1 - parity) = link1;
+        if (!allthreads || alive) {
+          arg.u(mu, idx, parity) = link;
+          arg.u(mu, idx1, 1 - parity) = link1;
+        }
       }
     }
   };
@@ -323,7 +329,7 @@ namespace quda {
         parity = 1 - parity;
       }
       int id = (((x[3] * X[2] + x[2]) * X[1] + x[1]) * X[0] + x[0]) >> 1;
-      using complex = complex<typename Arg::store_t>;
+      using complex = complex<typename Arg::real>;
       typename Arg::real tmp[Arg::NElems];
       complex data[9];
       if (Arg::pack) {
@@ -332,8 +338,8 @@ namespace quda {
         for ( int i = 0; i < Arg::NElems / 2; ++i ) arg.array[idx + arg.threads.x * i] = complex(tmp[2*i+0], tmp[2*i+1]);
       } else {
         for ( int i = 0; i < Arg::NElems / 2; ++i ) {
-          tmp[2*i+0] = arg.array[idx + arg.threads.x * i].real();
-          tmp[2*i+1] = arg.array[idx + arg.threads.x * i].imag();
+          tmp[2 * i + 0] = static_cast<typename Arg::real>(arg.array[idx + arg.threads.x * i].real());
+          tmp[2 * i + 1] = static_cast<typename Arg::real>(arg.array[idx + arg.threads.x * i].imag());
         }
         arg.u.reconstruct.Unpack(data, tmp, id, arg.dim, 0, arg.u.X, arg.u.R);
         arg.u.save(data, id, arg.dim, parity);

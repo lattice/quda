@@ -21,9 +21,15 @@
 #elif defined CHECK_PARAM
 #define P(x, val) if (param->x == val) errorQuda("Parameter " #x " undefined")
 #elif defined PRINT_PARAM
-#define P(x, val)							\
-  { if (val == INVALID_DOUBLE) printfQuda(#x " = %g\n", (double)param->x); \
-    else printfQuda(#x " = %d\n", (int)param->x); }
+#include <type_traits>
+#define P(x, val)                                                                                      \
+  do {                                                                                                 \
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype((val))>, double>) {                       \
+      printfQuda(#x " = %g\n", (double)(param->x));                                                    \
+    } else {                                                                                           \
+      printfQuda(#x " = %d\n", (int)(param->x));                                                       \
+    }                                                                                                  \
+  } while (0)
 #else
 #error INIT_PARAM, CHECK_PARAM, and PRINT_PARAM all undefined in check_params.h
 #endif
@@ -104,18 +110,26 @@ void printQudaGaugeParam(QudaGaugeParam *param) {
 #endif
 
   P(gauge_fix, QUDA_GAUGE_FIXED_INVALID);
+
+#ifndef CHECK_PARAM
+  P(ga_pad, 0);
+#elif defined CHECK_PARAM
   P(ga_pad, INVALID_INT);
+  param->ga_pad = 0;
+#endif
 
 #if defined INIT_PARAM
   P(staggered_phase_type, QUDA_STAGGERED_PHASE_NO);
   P(staggered_phase_applied, 0);
   P(i_mu, 0.0);
   P(overlap, 0);
+  P(use_split_gauge_bkup, QUDA_BOOLEAN_TRUE);
 #else
   P(staggered_phase_type, QUDA_STAGGERED_PHASE_INVALID);
   P(staggered_phase_applied, INVALID_INT);
   P(i_mu, INVALID_DOUBLE);
   P(overlap, INVALID_INT);
+  P(use_split_gauge_bkup, QUDA_BOOLEAN_INVALID);
 #endif
 
 #if defined INIT_PARAM
@@ -212,6 +226,7 @@ void printQudaEigParam(QudaEigParam *param) {
   P(use_norm_op, QUDA_BOOLEAN_INVALID);
   P(compute_svd, QUDA_BOOLEAN_INVALID);
   P(require_convergence, QUDA_BOOLEAN_INVALID);
+  P(spectrum, QUDA_SPECTRUM_INVALID);
   P(n_ev, INVALID_INT);
   P(n_kr, INVALID_INT);
   P(n_conv, INVALID_INT);
@@ -255,6 +270,11 @@ void printQudaEigParam(QudaEigParam *param) {
   P(io_parity_inflate, QUDA_BOOLEAN_FALSE);
 #else
   P(io_parity_inflate, QUDA_BOOLEAN_INVALID);
+#endif
+
+  // mat_norm is an output, so it is never checked for being undefined
+#if defined INIT_PARAM || defined PRINT_PARAM
+  P(mat_norm, 0.0);
 #endif
 
 #ifdef INIT_PARAM
@@ -760,16 +780,13 @@ void printQudaInvertParam(QudaInvertParam *param) {
 #endif
 
 #ifdef INIT_PARAM
-#ifdef NVSHMEM_COMMS
-  P(use_mobius_fused_kernel, QUDA_BOOLEAN_FALSE);
-#else
   P(use_mobius_fused_kernel, QUDA_BOOLEAN_TRUE);
-#endif
 #else
   P(use_mobius_fused_kernel, QUDA_BOOLEAN_INVALID);
 #endif
 
 #ifdef INIT_PARAM
+  P(additional_prop, 0);
   P(distance_pc_alpha0, 0.0);
   P(distance_pc_t0, -1);
 #else
@@ -1148,6 +1165,20 @@ void printQudaGaugeObservableParam(QudaGaugeObservableParam *param)
   P(compute_qcharge, QUDA_BOOLEAN_INVALID);
   P(compute_qcharge_density, QUDA_BOOLEAN_INVALID);
   P(remove_staggered_phase, QUDA_BOOLEAN_INVALID);
+#endif
+
+#ifdef INIT_PARAM
+  for (int i = 0; i < 3; i++) P(plaquette[i], 0.0);
+  for (int i = 0; i < 3; i++) P(rectangle[i], 0.0);
+  for (int i = 0; i < 2; i++) P(ploop[i], 0.0);
+  P(qcharge, 0.0);
+  for (int i = 0; i < 3; i++) P(energy[i], 0.0);
+#elif defined(PRINT_PARAM)
+  for (int i = 0; i < 3; i++) P(plaquette[i], INVALID_DOUBLE);
+  for (int i = 0; i < 3; i++) P(rectangle[i], INVALID_DOUBLE);
+  for (int i = 0; i < 2; i++) P(ploop[i], INVALID_DOUBLE);
+  P(qcharge, INVALID_DOUBLE);
+  for (int i = 0; i < 3; i++) P(energy[i], INVALID_DOUBLE);
 #endif
 
 #ifdef INIT_PARAM

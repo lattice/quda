@@ -20,21 +20,21 @@ namespace quda
     const real b; /** chiral twist factor (twisted-clover only) */
 
     WilsonCloverHasenbuschTwistArg(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                                   const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, double a,
-                                   double b, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
+                                   const ColorSpinorField &halo, const GaugeField &U, const CloverField &A, real_t a,
+                                   real_t b, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
                                    const int *comm_override) :
       WilsonArg<Float, nColor, nDim, DDArg, reconstruct_>(out, in, halo, U, a, x, parity, dagger, comm_override),
       A(A, false),
-      a(a),
-      b(dagger ? -0.5 * b : 0.5 * b) // factor of 1/2 comes from clover normalization we need to correct for
+      a(static_cast<real>(a)),
+      b(static_cast<real>(dagger ? -0.5 * b :
+                                   0.5 * b)) // factor of 1/2 comes from clover normalization we need to correct for
     {
       checkPrecision(U, A);
       checkLocation(U, A);
     }
   };
 
-  template <int nParity, bool dagger, bool xpay, KernelType kernel_type, typename Arg>
-  struct cloverHasenbusch : dslash_default {
+  template <bool dagger, bool xpay, KernelType kernel_type, typename Arg> struct cloverHasenbusch : dslash_default {
 
     const Arg &arg;
     template <typename Ftor> constexpr cloverHasenbusch(const Ftor &ftor) : arg(ftor.arg) { }
@@ -57,7 +57,7 @@ namespace quda
       int thread_dim;                                        // which dimension is thread working on (fused kernel only)
       auto coord = getCoords<QUDA_4D_PC, mykernel_type>(arg, idx, 0, parity, thread_dim);
 
-      const int my_spinor_parity = nParity == 2 ? parity : 0;
+      const int my_spinor_parity = arg.nParity == 2 ? parity : 0;
       Vector out;
 
       if (arg.dd_out.isZero(coord)) {
@@ -66,7 +66,7 @@ namespace quda
       }
 
       // defined in dslash_wilson.cuh
-      applyWilson<nParity, dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
+      applyWilson<dagger, mykernel_type>(out, arg, coord, parity, idx, thread_dim, active, src_idx);
 
       if (mykernel_type == INTERIOR_KERNEL && arg.dd_x.isZero(coord)) {
         out = arg.a * out;
@@ -84,7 +84,7 @@ namespace quda
           HalfVector Ax_chi = A * x_chi; // A x_chi
 
           HalfVector A2x_chi = A * Ax_chi; // A2x_chi
-          const complex<real> b(0.0, chirality == 0 ? static_cast<real>(arg.b) : -static_cast<real>(arg.b));
+          const complex<real> b(real(0.0), chirality == 0 ? static_cast<real>(arg.b) : -static_cast<real>(arg.b));
           Ax_chi += b * A2x_chi;
 
           tmp += Ax_chi.chiral_reconstruct(chirality);

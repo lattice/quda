@@ -1,4 +1,5 @@
 #include "command_line_params.h"
+#include <cmath>
 #include <comm_quda.h>
 
 // parameters parsed from the command line
@@ -40,12 +41,16 @@ int &ydim = dim[1];
 int &zdim = dim[2];
 int &tdim = dim[3];
 int Lsdim = 16;
+int use_split_gauge_bkup = 1;
 
 bool dagger = false;
 QudaDslashType dslash_type = QUDA_WILSON_DSLASH;
 int laplace3D = 4;
 std::string latfile;
 bool unit_gauge = false;
+std::string gauge_input;
+double gauge_input_width = 0.25;
+bool gauge_input_width_explicit = false;
 double gaussian_sigma = 0.2;
 std::string gauge_outfile;
 int Nsrc = 1;
@@ -196,11 +201,7 @@ quda::mgarray<std::array<int, 4>> geo_block_size = {};
 bool mg_allow_truncation = false;
 bool mg_staggered_kd_dagger_approximation = false;
 
-#ifdef NVSHMEM_COMMS
-bool use_mobius_fused_kernel = false;
-#else
 bool use_mobius_fused_kernel = true;
-#endif
 
 int n_ev = 8;
 int max_search_dim = 64;
@@ -242,7 +243,9 @@ bool eig_use_dagger = false;
 bool eig_use_pc = false;
 bool eig_compute_svd = false;
 bool eig_compute_gamma5 = false;
-QudaEigSpectrumType eig_spectrum = QUDA_SPECTRUM_LR_EIG;
+// SR is the default because polynomial acceleration, which defaults to on above,
+// supports the smallest-real spectrum only.
+QudaEigSpectrumType eig_spectrum = QUDA_SPECTRUM_SR_EIG;
 QudaEigType eig_type = QUDA_EIG_TR_LANCZOS;
 bool eig_arpack_check = false;
 std::string eig_arpack_logfile = "arpack_logfile.log";
@@ -317,6 +320,8 @@ double gauge_smear_alpha = 0.6;
 double gauge_smear_alpha1 = 0.75;
 double gauge_smear_alpha2 = 0.6;
 double gauge_smear_alpha3 = 0.3;
+double gauge_smear_anisotropy = 1.0;
+unsigned int gauge_smear_rk_order = 3;
 int gauge_smear_steps = 5;
 int gauge_n_save = 3;
 int hier_threshold = 6;
@@ -346,7 +351,7 @@ bool prop_read_sources = false;
 int prop_n_sources = 1;
 QudaPrecision prop_save_prec = QUDA_SINGLE_PRECISION;
 
-std::array<int, 4> covdev_mu = {1, 1, 1, 1};
+int covdev_mu = 3;
 
 // Parameters for the (gaussian) quark smearing operator
 int    smear_n_steps = 50;
@@ -358,23 +363,11 @@ bool   smear_delete_two_link  = true;
 bool enable_testing = false;
 
 bool detratio = false;
+int rhmc_flavors = 0;
 
 namespace
 {
   CLI::TransformPairs<QudaCABasis> ca_basis_map {{"power", QUDA_POWER_BASIS}, {"chebyshev", QUDA_CHEBYSHEV_BASIS}};
-
-  CLI::TransformPairs<QudaDslashType> dslash_type_map {{"wilson", QUDA_WILSON_DSLASH},
-                                                       {"clover", QUDA_CLOVER_WILSON_DSLASH},
-                                                       {"twisted-mass", QUDA_TWISTED_MASS_DSLASH},
-                                                       {"twisted-clover", QUDA_TWISTED_CLOVER_DSLASH},
-                                                       {"clover-hasenbusch-twist", QUDA_CLOVER_HASENBUSCH_TWIST_DSLASH},
-                                                       {"staggered", QUDA_STAGGERED_DSLASH},
-                                                       {"asqtad", QUDA_ASQTAD_DSLASH},
-                                                       {"domain-wall", QUDA_DOMAIN_WALL_DSLASH},
-                                                       {"domain-wall-4d", QUDA_DOMAIN_WALL_4D_DSLASH},
-                                                       {"mobius", QUDA_MOBIUS_DWF_DSLASH},
-                                                       {"mobius-eofa", QUDA_MOBIUS_DWF_EOFA_DSLASH},
-                                                       {"laplace", QUDA_LAPLACE_DSLASH}};
 
   CLI::TransformPairs<QudaTwistFlavorType> twist_flavor_type_map {
     {"singlet", QUDA_TWIST_SINGLET}, {"nondeg-doublet", QUDA_TWIST_NONDEG_DOUBLET}, {"no", QUDA_TWIST_NO}};
@@ -578,6 +571,27 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
     "--laplace3D", laplace3D,
     "Restrict laplace operator to omit the t dimension (n=3), or include all dims (n=4) (default 4)");
   quda_app->add_option("--load-gauge", latfile, "Load gauge field \" file \" for the test (requires QIO)");
+  quda_app
+    ->add_option(
+      "--gauge-input",
+      gauge_input, "Gauge field input mode: haar, unit, gaussian-su3, or load (default: legacy --unit-gauge / --load-gauge selection)")
+    ->check(CLI::IsMember({"haar", "unit", "gaussian-su3", "load"}));
+  quda_app
+    ->add_option(
+      "--gauge-input-width",
+      [&](CLI::results_t res) {
+        gauge_input_width_explicit = true;
+        double width = 0;
+        if (!CLI::detail::lexical_cast(res[0], width)) return false;
+        if (!std::isfinite(width) || width < 0) {
+          throw CLI::ValidationError("--gauge-input-width", "expected a finite nonnegative value");
+        }
+        gauge_input_width = width;
+        return true;
+      },
+      "Gaussian width sigma for --gauge-input gaussian-su3 (default 0.25)")
+    ->type_name("FLOAT");
+  quda_app->add_option("--use-split-gauge-bkup", use_split_gauge_bkup, "Use gauge split buff or not");
   quda_app->add_option("--Lsdim", Lsdim, "Set Ls dimension size(default 16)");
   quda_app->add_option("--mass", mass, "Mass of Dirac operator (default 0.1)");
 
@@ -818,7 +832,8 @@ void add_eigen_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup->add_option("--eig-n-kr", eig_n_kr, "The size of the Krylov subspace to use in the eigensolver");
   opgroup->add_option("--eig-batched-rotate", eig_batched_rotate,
                       "The maximum number of extra eigenvectors the solver may allocate to perform a Ritz rotation.");
-  opgroup->add_option("--eig-poly-deg", eig_poly_deg, "TODO");
+  opgroup->add_option("--eig-poly-deg", eig_poly_deg,
+                      "Degree of the Chebyshev polynomial used for acceleration (default 100)");
   opgroup->add_option(
     "--eig-require-convergence",
     eig_require_convergence, "If true, the solver will error out if convergence is not attained. If false, a warning will be given (default true)");
@@ -854,7 +869,8 @@ void add_eigen_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup->add_option(
     "--eig-use-pc", eig_use_pc,
     "Solve the Even-Odd preconditioned problem (default false for Wilson-type, true for staggered-type)");
-  opgroup->add_option("--eig-use-poly-acc", eig_use_poly_acc, "Use Chebyshev polynomial acceleration in the eigensolver");
+  opgroup->add_option("--eig-use-poly-acc", eig_use_poly_acc,
+                      "Use Chebyshev polynomial acceleration in the eigensolver (smallest-real spectrum only)");
 }
 
 void add_deflation_option_group(std::shared_ptr<QUDAApp> quda_app)
@@ -1173,6 +1189,13 @@ void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup->add_option("--su3-smear-alpha2", gauge_smear_alpha2, "alpha2 coefficient for HYP smearing (default 0.6)");
   opgroup->add_option("--su3-smear-alpha3", gauge_smear_alpha3, "alpha3 coefficient for HYP smearing (default 0.3)");
 
+  opgroup->add_option("--su3-smear-anisotropy", gauge_smear_anisotropy, "Smearing anisotropy factor (default 1.0)")
+    ->check(CLI::PositiveNumber);
+
+  opgroup
+    ->add_option("--su3-smear-rk-order", gauge_smear_rk_order, "Runge-Kutta order for gauge flow (3 or 4, default 3)")
+    ->check(CLI::Range(3u, 4u));
+
   opgroup->add_option(
     "--su3-smear-dir-ignore", gauge_smear_dir_ignore,
     "Direction to be ignored by the smearing, negative value means decided by --su3-smear-type (default -1)");
@@ -1342,8 +1365,11 @@ void add_testing_option_group(std::shared_ptr<QUDAApp> quda_app)
 void add_quark_smear_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Quark smearing", "Options controlling quark smearing testing");
-  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link, "Compute two link field (default true)");
-  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link, "Delete two link field (default true)");
+  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link,
+                      "Compute the two-link field for every smearing; if false, reuse the two-link field kept by the "
+                      "previous smearing (default true)");
+  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link,
+                      "Delete the two-link field after each smearing; set false to keep it for reuse (default true)");
   opgroup->add_option("--smear-coeff", smear_coeff, "Set smearing coefficient (default 0.1)");
   opgroup->add_option("--smear-nsteps", smear_n_steps, "Number of smearing steps (default 50)");
   opgroup->add_option("--smear-t0", smear_t0, "Index of the time slice (default -1)");
@@ -1353,10 +1379,12 @@ void add_clover_force_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Clover force", "Options controlling clover force testing");
   opgroup->add_option("--determinant-ratio", detratio, "Test a ratio of determinants. Default is false");
+  opgroup->add_option("--rhmc-flavors", rhmc_flavors,
+                      "Number of RHMC flavors (0: no RHMC, 1: single flavor, 2: non-degenerate doublet). Default is 0");
 }
 
 void add_covdev_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Covdev", "Options controlling  cov derivative parameteres");
-  opgroup->add_option("--covdev-mu", covdev_mu, "Set the direction(s) (default 1 1 1 1 - all directions)")->expected(4);
+  opgroup->add_option("--covdev-mu", covdev_mu, "Set the direction for the covariant derivative");
 }

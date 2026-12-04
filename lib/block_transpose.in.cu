@@ -39,7 +39,9 @@ namespace quda
         if constexpr (std::is_const_v<v_t>) {
           strcat(aux, ",v2b");
         } else {
-          strcat(aux, ",b2v");
+          // Forward transpose must also write the padded columns of V.
+          resizeVector(nVec);
+          strcat(aux, ",b2v,pad_zero");
         }
         setRHSstring(aux, B.size());
         if (from_to_non_rel) { strcat(aux, ",from_to_non_rel"); }
@@ -85,7 +87,7 @@ namespace quda
           errorQuda("BlockTranspose does not support host invocation yet.");
         } else {
           constexpr auto vOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
-          constexpr auto bOrder = colorspinor::getNative<bFloat>(nSpin);
+          constexpr auto bOrder = QUDA_NATIVE_FIELD_ORDER;
           if (V.FieldOrder() == vOrder && B[0].FieldOrder() == bOrder) {
             typedef FieldOrderCB<real, nSpin, nColor, nVec, vOrder, vFloat, vFloat, disable_ghost> vAccessor;
             typedef FieldOrderCB<real, nSpin, nColor, 1, bOrder, bFloat, bFloat, disable_ghost, true> bAccessor;

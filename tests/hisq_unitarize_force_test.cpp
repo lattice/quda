@@ -10,6 +10,7 @@
 #include "test.h"
 #include "hisq_force_reference.h"
 #include "ks_improved_force.h"
+#include "unitarize_reference.h"
 #include <sys/time.h>
 #include <gtest/gtest.h>
 
@@ -107,23 +108,22 @@ TEST(hisq_force_unitarize, verify)
 
   device_free(num_failures_dev);
 
+  int res[4] = {1, 1, 1, 1};
   if (verify_results) {
-    printfQuda("Calling unitarizeForceCPU\n");
-    quda::fermion_force::unitarizeForceCPU(*cpuResult, *cpuOprod, *cpuFatLink);
-  }
+    printfQuda("Calling unitarize_force_reference\n");
+    unitarize_force_reference(*cpuResult, *cpuOprod, *cpuFatLink, hisq_force_filter);
 
-  cpuReference->copy(*cudaResult);
+    cpuReference->copy(*cudaResult);
 
-  printfQuda("Comparing CPU and GPU results\n");
-  int res[4];
+    printfQuda("Comparing CPU and GPU results\n");
+    double accuracy = prec == QUDA_DOUBLE_PRECISION ? 1e-10 : 1e-5;
+    for (int dir = 0; dir < 4; ++dir) {
+      res[dir] = compare_floats(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
+                                cpuReference->Volume() * gauge_site_size, accuracy, gaugeParam.cpu_prec);
 
-  double accuracy = prec == QUDA_DOUBLE_PRECISION ? 1e-10 : 1e-5;
-  for (int dir = 0; dir < 4; ++dir) {
-    res[dir] = compare_floats(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
-                              cpuReference->Volume() * gauge_site_size, accuracy, gaugeParam.cpu_prec);
-
-    quda::comm_allreduce_int(res[dir]);
-    res[dir] /= quda::comm_size();
+      quda::comm_allreduce_int(res[dir]);
+      res[dir] /= quda::comm_size();
+    }
   }
 
   hisq_force_end();

@@ -13,9 +13,9 @@
 namespace quda {
 
   template <typename Float, typename vFloat, int fineColor, int coarseColor>
-  void calculateY(GaugeField &Y, GaugeField &X, GaugeField &Yatomic, GaugeField &Xatomic,
-                  ColorSpinorField &uv, ColorSpinorField &av, const Transfer &T,
-		  const GaugeField &g, const CloverField &c, double kappa, double mass, double mu, double mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
+  void calculateY(GaugeField &Y, GaugeField &X, GaugeField &Yatomic, GaugeField &Xatomic, ColorSpinorField &uv,
+                  ColorSpinorField &av, const Transfer &T, const GaugeField &g, const CloverField &c, real_t kappa,
+                  real_t mass, real_t mu, real_t mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
   {
     QudaFieldLocation location = Y.Location();
     constexpr int fineSpin = 4;
@@ -47,7 +47,7 @@ namespace quda {
       using gFine = typename gauge::FieldOrder<Float,fineColor,1,gOrder>;
       using gCoarse = typename gauge::FieldOrder<Float,coarseColor*coarseSpin,coarseSpin,gOrder,true,vFloat>;
       using gCoarseAtomic = typename gauge::FieldOrder<Float,coarseColor*coarseSpin,coarseSpin,gOrder,true,storeType>;
-      using cFine = typename clover::FieldOrder<Float,fineColor,fineSpin,clOrder>;
+      using cFine = typename clover::FieldOrder<typename mapper<Float>::type, fineColor, fineSpin, clOrder, Float>;
 
       const ColorSpinorField &v = T.Vectors();
 
@@ -70,9 +70,9 @@ namespace quda {
 
     } else {
 
-      constexpr QudaFieldOrder csOrder = colorspinor::getNative<vFloat>(fineSpin);
-      constexpr QudaGaugeFieldOrder gOrder = QUDA_FLOAT2_GAUGE_ORDER;
-      constexpr QudaCloverFieldOrder clOrder = QUDA_FLOAT4_CLOVER_ORDER;
+      constexpr QudaFieldOrder csOrder = QUDA_NATIVE_FIELD_ORDER;
+      constexpr QudaGaugeFieldOrder gOrder = QUDA_NATIVE_GAUGE_ORDER;
+      constexpr QudaCloverFieldOrder clOrder = QUDA_NATIVE_CLOVER_ORDER;
 
       if (T.Vectors().FieldOrder() != csOrder) errorQuda("Unsupported field order %d", T.Vectors().FieldOrder());
       if (g.FieldOrder() != gOrder) errorQuda("Unsupported field order %d", g.FieldOrder());
@@ -82,7 +82,7 @@ namespace quda {
       using gFine = typename gauge::FieldOrder<Float,fineColor,1,gOrder,true,Float>;
       using gCoarse = typename gauge::FieldOrder<Float,coarseColor*coarseSpin,coarseSpin,gOrder,true,vFloat>;
       using gCoarseAtomic = typename gauge::FieldOrder<Float,coarseColor*coarseSpin,coarseSpin,gOrder,true,storeType>;
-      using cFine = typename clover::FieldOrder<Float,fineColor,fineSpin,clOrder>;
+      using cFine = typename clover::FieldOrder<typename mapper<Float>::type, fineColor, fineSpin, clOrder, Float>;
 
       const ColorSpinorField &v = T.Vectors();
 
@@ -107,9 +107,9 @@ namespace quda {
   }
 
   template <int fineColor, int coarseColor>
-  void calculateY(GaugeField &Y, GaugeField &X, GaugeField &Yatomic, GaugeField &Xatomic,
-                  ColorSpinorField &uv, ColorSpinorField &av, const Transfer &T, const GaugeField &g,
-                  const CloverField &c, double kappa, double mass, double mu, double mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
+  void calculateY(GaugeField &Y, GaugeField &X, GaugeField &Yatomic, GaugeField &Xatomic, ColorSpinorField &uv,
+                  ColorSpinorField &av, const Transfer &T, const GaugeField &g, const CloverField &c, real_t kappa,
+                  real_t mass, real_t mu, real_t mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
   {
     if constexpr (is_enabled_multigrid()) {
       checkPrecision(Xatomic, Yatomic, g);
@@ -146,9 +146,9 @@ namespace quda {
   //Calculates the coarse color matrix and puts the result in Y.
   //N.B. Assumes Y, X have been allocated.
   template <>
-  void CoarseOp<fineColor, coarseColor>(GaugeField &Y, GaugeField &X, const Transfer &T,
-                                        const GaugeField &gauge, const CloverField *clover,
-                                        double kappa, double mass, double mu, double mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
+  void CoarseOp<fineColor, coarseColor>(GaugeField &Y, GaugeField &X, const Transfer &T, const GaugeField &gauge,
+                                        const CloverField *clover, real_t kappa, real_t mass, real_t mu,
+                                        real_t mu_factor, QudaDiracType dirac, QudaMatPCType matpc)
   {
     QudaPrecision precision = Y.Precision();
     QudaFieldLocation location = checkLocation(Y, X);
@@ -179,8 +179,7 @@ namespace quda {
       //Create a copy of the gauge field with no reconstruction, required for fine-grained access
       GaugeFieldParam gf_param(gauge);
       gf_param.reconstruct = QUDA_RECONSTRUCT_NO;
-      gf_param.order = QUDA_FLOAT2_GAUGE_ORDER;
-      gf_param.setPrecision(gf_param.Precision());
+      gf_param.setPrecision(gf_param.Precision(), true);
       U = new GaugeField(gf_param);
 
       U->copy(gauge);

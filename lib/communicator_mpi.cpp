@@ -1,5 +1,7 @@
 #include <communicator_quda.h>
 
+#include <cstdlib>
+
 #define MPI_CHECK(mpi_call)                                                                                            \
   do {                                                                                                                 \
     int status = mpi_call;                                                                                             \
@@ -275,7 +277,8 @@ namespace quda
     return query;
   }
 
-  void Communicator::comm_allreduce_sum_array(double *data, size_t size)
+  // Fast path / performance metrics (independent of reduction algorithm).
+  template <> void Communicator::comm_allreduce_sum_array<double>(double *data, size_t size)
   {
     if (!comm_deterministic_reduce()) {
       std::vector<double> recvbuf(size);
@@ -291,9 +294,193 @@ namespace quda
         for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
       }
 
-      for (size_t i = 0; i < size; i++) { data[i] = deterministic_reduce(recv_trans.data() + i * n, n); }
+      for (size_t i = 0; i < size; i++) { data[i] = deterministic_sum_reduce(recv_trans.data() + i * n, n); }
     }
   }
+
+#if defined(QUDA_REDUCTION_IS_DOUBLEDOUBLE)
+#define QUDA_COMM_DD_T reduction_t
+#elif defined(QUDA_ENABLE_DOUBLEDOUBLE)
+#define QUDA_COMM_DD_T doubledouble
+#endif
+
+// real_t follows QUDA_FPMP_DOUBLEDOUBLE_ACCURACY. reduction_t can pin a
+// different fp64mp2 accuracy (QUDA_REDUCTION_TYPE=doubledouble_low, for
+// example). Both symbols are required: vector<complex_t> reduces real_t.
+#if defined(QUDA_SCALAR_IS_DOUBLEDOUBLE) && defined(QUDA_REDUCTION_IS_DOUBLEDOUBLE)                                    \
+  && !((defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_LOW) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_LOW))             \
+       || (defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_MID) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_MID))          \
+       || (defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_HIGH) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_HIGH)))
+#define QUDA_COMM_DD_SCALAR_DISTINCT doubledouble
+#endif
+
+  namespace
+  {
+
+    template <typename T> void dd_sum_array(Communicator &comm, T *data, size_t size)
+    {
+      size_t n = comm.comm_size();
+      std::vector<T> recv_buf(size * n);
+      MPI_CHECK(
+        MPI_Allgather(data, size, MPI_DOUBLE_COMPLEX, recv_buf.data(), size, MPI_DOUBLE_COMPLEX, comm.MPI_COMM_HANDLE));
+
+      std::vector<T> recv_trans(size * n);
+      for (size_t i = 0; i < n; i++) {
+        for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+      }
+
+      for (size_t i = 0; i < size; i++) {
+        data[i] = comm.deterministic_sum_reduce(recv_trans.data() + i * n, static_cast<int>(n));
+      }
+    }
+
+    template <typename T> void dd_max_array(Communicator &comm, T *data, size_t size)
+    {
+      size_t n = comm.comm_size();
+      std::vector<T> recv_buf(size * n);
+      MPI_CHECK(
+        MPI_Allgather(data, size, MPI_DOUBLE_COMPLEX, recv_buf.data(), size, MPI_DOUBLE_COMPLEX, comm.MPI_COMM_HANDLE));
+
+      std::vector<T> recv_trans(size * n);
+      for (size_t i = 0; i < n; i++) {
+        for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+      }
+
+      for (size_t i = 0; i < size; i++) {
+        data[i] = recv_trans[i * n];
+        for (size_t j = 1; j < n; j++) { data[i] = data[i] > recv_trans[i * n + j] ? data[i] : recv_trans[i * n + j]; }
+      }
+    }
+
+    template <typename T> void dd_max_deviation(Communicator &comm, deviation_t<T> *data, size_t size)
+    {
+      size_t n = comm.comm_size();
+      std::vector<deviation_t<T>> recv_buf(size * n);
+      MPI_CHECK(MPI_Allgather(data, 2 * size, MPI_DOUBLE_COMPLEX, recv_buf.data(), 2 * size, MPI_DOUBLE_COMPLEX,
+                              comm.MPI_COMM_HANDLE));
+
+      std::vector<deviation_t<T>> recv_trans(size * n);
+      for (size_t i = 0; i < n; i++) {
+        for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+      }
+
+      for (size_t i = 0; i < size; i++) {
+        data[i] = recv_trans[i * n];
+        for (size_t j = 1; j < n; j++) { data[i] = data[i] > recv_trans[i * n + j] ? data[i] : recv_trans[i * n + j]; }
+      }
+    }
+
+  } // namespace
+
+#ifdef QUDA_COMM_DD_T
+    // reduction_t when a doubledouble accuracy is the reduction type; otherwise
+  // the bulk `doubledouble` alias (host scalar).
+  template <> void Communicator::comm_allreduce_sum_array<QUDA_COMM_DD_T>(QUDA_COMM_DD_T *data, size_t size)
+  {
+    dd_sum_array(*this, data, size);
+  }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<deviation_t<QUDA_COMM_DD_T>>(deviation_t<QUDA_COMM_DD_T> *data, size_t size)
+  {
+    dd_max_deviation(*this, data, size);
+  }
+
+  template <> void Communicator::comm_allreduce_max_array<QUDA_COMM_DD_T>(QUDA_COMM_DD_T *data, size_t size)
+  {
+    dd_max_array(*this, data, size);
+  }
+#undef QUDA_COMM_DD_T
+#endif
+
+#ifdef QUDA_COMM_DD_SCALAR_DISTINCT
+  template <>
+  void Communicator::comm_allreduce_sum_array<QUDA_COMM_DD_SCALAR_DISTINCT>(QUDA_COMM_DD_SCALAR_DISTINCT *data,
+                                                                            size_t size)
+  {
+    dd_sum_array(*this, data, size);
+  }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<deviation_t<QUDA_COMM_DD_SCALAR_DISTINCT>>(
+    deviation_t<QUDA_COMM_DD_SCALAR_DISTINCT> *data, size_t size)
+  {
+    dd_max_deviation(*this, data, size);
+  }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<QUDA_COMM_DD_SCALAR_DISTINCT>(QUDA_COMM_DD_SCALAR_DISTINCT *data,
+                                                                            size_t size)
+  {
+    dd_max_array(*this, data, size);
+  }
+#undef QUDA_COMM_DD_SCALAR_DISTINCT
+#endif
+
+#if defined(QUDA_REDUCTION_IS_FLOATFLOAT)
+  template <> void Communicator::comm_allreduce_sum_array<reduction_t>(reduction_t *data, size_t size)
+  {
+    size_t n = comm_size();
+    std::vector<reduction_t> recv_buf(size * n);
+    MPI_CHECK(MPI_Allgather(data, size, MPI_C_FLOAT_COMPLEX, recv_buf.data(), size, MPI_C_FLOAT_COMPLEX, MPI_COMM_HANDLE));
+
+    std::vector<reduction_t> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) { data[i] = deterministic_sum_reduce(recv_trans.data() + i * n, n); }
+  }
+#endif
+
+#if defined(QUDA_USE_QUAD_SCALAR)
+  template <> void Communicator::comm_allreduce_sum_array<real_t>(real_t *data, size_t size)
+  {
+    static_assert(sizeof(real_t) == 2 * sizeof(double));
+    size_t n = comm_size();
+    std::vector<real_t> recv_buf(size * n);
+    MPI_CHECK(MPI_Allgather(data, size, MPI_DOUBLE_COMPLEX, recv_buf.data(), size, MPI_DOUBLE_COMPLEX, MPI_COMM_HANDLE));
+
+    std::vector<real_t> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) { data[i] = deterministic_sum_reduce(recv_trans.data() + i * n, n); }
+  }
+#endif
+
+#if defined(QUDA_REDUCTION_ALGORITHM_REPRODUCIBLE)
+  template <> void Communicator::comm_allreduce_sum_array<rfa_t<reduction_t>>(rfa_t<reduction_t> *data, size_t size)
+  {
+    (void)reducer::get_rfa_bins();
+
+    size_t n = comm_size();
+    std::vector<rfa_t<reduction_t>> recv_buf(size * n);
+    static_assert(sizeof(rfa_t<reduction_t>) % (2 * sizeof(double)) == 0);
+    auto gather_size = size * sizeof(rfa_t<reduction_t>) / (2 * sizeof(double));
+    MPI_CHECK(MPI_Allgather(data, gather_size, MPI_DOUBLE_COMPLEX, recv_buf.data(), gather_size, MPI_DOUBLE_COMPLEX,
+                            MPI_COMM_HANDLE));
+
+    std::vector<rfa_t<reduction_t>> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) {
+      data[i] = 0.0;
+      for (size_t j = 0; j < n; j++) { data[i] += recv_trans[i * n + j]; }
+    }
+  }
+#endif
+
+#if defined(QUDA_REDUCTION_ALGORITHM_KAHAN)
+  // device_reduce_t is kahan_t<reduction_t> (distinct from reduction_t); RFA uses rfa_t specialization above.
+  template <> void Communicator::comm_allreduce_sum_array<device_reduce_t>(device_reduce_t *data, size_t size)
+  {
+    comm_allreduce_sum_array<reduction_t>(reinterpret_cast<reduction_t *>(data), size);
+  }
+#endif
 
   void Communicator::comm_allreduce_sum(size_t &a)
   {
@@ -305,7 +492,14 @@ namespace quda
     a = recv;
   }
 
-  void Communicator::comm_allreduce_max_array(deviation_t<double> *data, size_t size)
+  template <> void Communicator::comm_allreduce_max_array<double>(double *data, size_t size)
+  {
+    std::vector<double> recvbuf(size);
+    MPI_CHECK(MPI_Allreduce(data, recvbuf.data(), size, MPI_DOUBLE, MPI_MAX, MPI_COMM_HANDLE));
+    memcpy(data, recvbuf.data(), size * sizeof(double));
+  }
+
+  template <> void Communicator::comm_allreduce_max_array<deviation_t<double>>(deviation_t<double> *data, size_t size)
   {
     size_t n = comm_size();
     std::vector<deviation_t<double>> recv_buf(size * n);
@@ -322,14 +516,65 @@ namespace quda
     }
   }
 
-  void Communicator::comm_allreduce_max_array(double *data, size_t size)
+#if defined(QUDA_REDUCTION_IS_FLOATFLOAT)
+  template <>
+  void Communicator::comm_allreduce_max_array<deviation_t<reduction_t>>(deviation_t<reduction_t> *data, size_t size)
   {
-    std::vector<double> recvbuf(size);
-    MPI_CHECK(MPI_Allreduce(data, recvbuf.data(), size, MPI_DOUBLE, MPI_MAX, MPI_COMM_HANDLE));
-    memcpy(data, recvbuf.data(), size * sizeof(double));
+    size_t n = comm_size();
+    std::vector<deviation_t<reduction_t>> recv_buf(size * n);
+    MPI_CHECK(MPI_Allgather(data, 2 * size, MPI_C_FLOAT_COMPLEX, recv_buf.data(), 2 * size, MPI_C_FLOAT_COMPLEX,
+                            MPI_COMM_HANDLE));
+
+    std::vector<deviation_t<reduction_t>> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) {
+      data[i] = recv_trans[i * n];
+      for (size_t j = 1; j < n; j++) { data[i] = data[i] > recv_trans[i * n + j] ? data[i] : recv_trans[i * n + j]; }
+    }
   }
 
-  void Communicator::comm_allreduce_min_array(double *data, size_t size)
+  template <> void Communicator::comm_allreduce_max_array<reduction_t>(reduction_t *data, size_t size)
+  {
+    size_t n = comm_size();
+    std::vector<reduction_t> recv_buf(size * n);
+    MPI_CHECK(MPI_Allgather(data, size, MPI_C_FLOAT_COMPLEX, recv_buf.data(), size, MPI_C_FLOAT_COMPLEX, MPI_COMM_HANDLE));
+
+    std::vector<reduction_t> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) {
+      data[i] = recv_trans[i * n];
+      for (size_t j = 1; j < n; j++) data[i] = data[i] > recv_trans[i * n + j] ? data[i] : recv_trans[i * n + j];
+    }
+  }
+#endif
+
+#if defined(QUDA_USE_QUAD_SCALAR)
+  template <> void Communicator::comm_allreduce_max_array<real_t>(real_t *data, size_t size)
+  {
+    static_assert(sizeof(real_t) == 2 * sizeof(double));
+    size_t n = comm_size();
+    std::vector<real_t> recv_buf(size * n);
+    MPI_CHECK(MPI_Allgather(data, size, MPI_DOUBLE_COMPLEX, recv_buf.data(), size, MPI_DOUBLE_COMPLEX, MPI_COMM_HANDLE));
+
+    std::vector<real_t> recv_trans(size * n);
+    for (size_t i = 0; i < n; i++) {
+      for (size_t j = 0; j < size; j++) { recv_trans[j * n + i] = recv_buf[i * size + j]; }
+    }
+
+    for (size_t i = 0; i < size; i++) {
+      data[i] = recv_trans[i * n];
+      for (size_t j = 1; j < n; j++) { data[i] = data[i] > recv_trans[i * n + j] ? data[i] : recv_trans[i * n + j]; }
+    }
+  }
+#endif
+
+  template <> void Communicator::comm_allreduce_min_array<double>(double *data, size_t size)
   {
     std::vector<double> recvbuf(size);
     MPI_CHECK(MPI_Allreduce(data, recvbuf.data(), size, MPI_DOUBLE, MPI_MIN, MPI_COMM_HANDLE));
@@ -359,7 +604,11 @@ namespace quda
 
   void Communicator::comm_barrier(void) { MPI_CHECK(MPI_Barrier(MPI_COMM_HANDLE)); }
 
-  void Communicator::comm_abort_(int status) { MPI_Abort(MPI_COMM_WORLD, status); }
+  [[noreturn]] void Communicator::comm_abort_(int status)
+  {
+    MPI_Abort(MPI_COMM_WORLD, status);
+    std::abort();
+  }
 
   int Communicator::comm_rank_global()
   {

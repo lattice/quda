@@ -1,4 +1,5 @@
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +21,7 @@
 #include <eigensolve_quda.h>
 #include <color_spinor_field.h>
 #include <clover_field.h>
-#include <llfat_quda.h>
+#include <llfat.h>
 #include <unitarization_links.h>
 #include <algorithm>
 #include <staggered_oprod.h>
@@ -64,6 +65,7 @@ void checkBLASParam(QudaBLASParam &param) { checkBLASParam(&param); }
 
 #include <gauge_tools.h>
 #include <contract_quda.h>
+#include <exact_current.h>
 #include <momentum.h>
 
 using namespace quda;
@@ -109,6 +111,31 @@ CloverField *cloverEigensolver = nullptr;
 GaugeField momResident;
 GaugeField *extendedGaugeResident = nullptr;
 
+/**
+ * callMultiSrcQuda related gauge split
+ * update_split_gauge :
+ * - QUDA_UPDATE_SPLIT_GAUGE_TRUE: the input gauge fields will be split and the buffered (split) gauges will be updated
+ accordingly;
+ * - QUDA_UPDATE_SPLIT_GAUGE_FALSE: the input gauge fields will not be split and the buffered (split) gauges will be
+ used for split grid solves;
+ * - QUDA_UPDATE_SPLIT_GAUGE_OFF: nothing will be done.
+
+ * split_grid_bkup will be used to check whether split layout is changed or not
+ * change in gauge precsions will need loadGaugeQuda which results in re-distribute
+ * assumed no change in clover parameters
+ */
+QudaUpdateSplitGauge update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_OFF;
+int split_grid_bkup[QUDA_MAX_DIM];
+quda::GaugeField *collected_gauge = nullptr;
+quda::GaugeField *collected_milc_fatlink_field = nullptr;
+quda::GaugeField *collected_milc_longlink_field = nullptr;
+quda::CloverField *collected_clover = nullptr;
+GaugeBundleBackup *thin_links_bkup = nullptr;
+GaugeBundleBackup *fat_links_bkup = nullptr;
+GaugeBundleBackup *long_links_bkup = nullptr;
+CloverBundleBackup *clov_bkup = nullptr;
+lat_dim_t X_bkup;
+
 namespace quda
 {
 
@@ -139,6 +166,7 @@ static TimeProfile profileInvert("invertQuda");
 
 //!< Profiler for invertMultiSrcQuda
 static TimeProfile profileInvertMultiSrc("invertMultiSrcQuda");
+static TimeProfile profileUpdateSplitGauge("UpdateSplitGauge");
 
 //!< Profiler for invertMultiShiftQuda
 static TimeProfile profileMulti("invertMultiShiftQuda");
@@ -210,6 +238,9 @@ static TimeProfile profilePhase("staggeredPhaseQuda");
 
 //!< Profiler for contractions
 static TimeProfile profileContract("contractQuda");
+
+//!< Profiler for the exact staggered current
+static TimeProfile profileExactCurrent("exactCurrentQuda");
 
 //!< Profiler for FT contractions
 static TimeProfile profileContractFT("contractFTQuda");
@@ -494,7 +525,7 @@ void initQudaDevice(int dev)
 /*
  * Any persistent memory allocations that QUDA uses are done here.
  */
-void initQudaMemory()
+void initQudaMemory(void)
 {
   auto profile = pushProfile(profileInit);
   profileInit.TPSTART(QUDA_PROFILE_INIT);
@@ -512,7 +543,7 @@ void initQudaMemory()
 
   blas_lapack::native::init();
 
-  num_failures_h = static_cast<int *>(mapped_malloc(sizeof(int)));
+  num_failures_h = static_cast<int *>(host_pinned_malloc(sizeof(int)));
   num_failures_d = static_cast<int *>(get_mapped_device_pointer(num_failures_h));
 
   for (int d=0; d<4; d++) R[d] = 2 * (redundant_comms || commDimPartitioned(d));
@@ -520,7 +551,7 @@ void initQudaMemory()
   profileInit.TPSTOP(QUDA_PROFILE_INIT);
 }
 
-void updateR()
+void updateR(void)
 {
   for (int d=0; d<4; d++) R[d] = 2 * (redundant_comms || commDimPartitioned(d));
 }
@@ -573,6 +604,27 @@ void freeUniqueSloppyGaugeUtility(GaugeField *&precise, GaugeField *&sloppy, Gau
  */
 void freeUniqueGaugeUtility(GaugeField *&precise, GaugeField *&sloppy, GaugeField *&precondition, GaugeField *&refinement,
                             GaugeField *&eigensolver, GaugeField *&extended, bool preserve_precise);
+
+/**
+ * Generate the re-distributed gauge links based on is_asqtad, is_clover, split_key and current gauges
+ * Swap the current gauges into buffers
+ * If the split_key/gauges is the same as previous ones, the already splitted buffers will swap in
+ */
+void UpdateSplitGauge(QudaInvertParam *param, const int is_asqtad, const bool is_clover, CommKey &split_key);
+
+/**
+ * If keep_buffer == true :
+ *   Swap the current gauges with the buffered ones (possibly split gauges or original gauges)
+ * If keep_buffer == false:
+ *   Delete the current split gauges and then swap the gauges in buffers with the current gauges
+ */
+void swapGaugeSplit(const bool keep_buffer);
+
+/**
+ * Free the split gauge buffers : thin_links_bkup, fat_links_bkup, long_links_bkup, clov_bkup
+ * Wrapper usage of swapGaugeSplit
+ */
+void freeGaugeSplit();
 
 /**
  * Make extendedGaugeResident up to date with gaugePrecise. If new_gauge is true, a new extended gauge will
@@ -644,6 +696,16 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
     invalidate_clover = true;
   }
 
+  // set update_split_gauge to reuse backup or not and free the buf if needed
+  // always update the flag even gauge reuse with checksum
+  // better way would be do the checks more consistently along with clover/stagger
+  if (param->use_split_gauge_bkup) {
+    update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE;
+  } else {
+    update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_OFF;
+    freeGaugeSplit(); // free the buf when not using
+  }
+
   // free any current gauge field before new allocations to reduce memory overhead
   switch (param->type) {
     case QUDA_WILSON_LINKS:
@@ -671,7 +733,6 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
   gauge_param.reconstruct = param->reconstruct;
   gauge_param.setPrecision(param->cuda_prec, true);
   gauge_param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
-  gauge_param.pad = param->ga_pad;
   gauge_param.location = QUDA_CUDA_FIELD_LOCATION;
 
   precise = new GaugeField(gauge_param);
@@ -828,7 +889,6 @@ void saveGaugeQuda(void *h_gauge, QudaGaugeParam *param)
     gauge_param.reconstruct = param->reconstruct;
     gauge_param.setPrecision(param->cuda_prec, true);
     gauge_param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
-    gauge_param.pad = param->ga_pad;
     cudaGauge = new GaugeField(gauge_param);
     copyExtendedGauge(*cudaGauge, *gaugeSmeared, QUDA_CUDA_FIELD_LOCATION);
     break;
@@ -839,6 +899,58 @@ void saveGaugeQuda(void *h_gauge, QudaGaugeParam *param)
 
   if (param->type == QUDA_SMEARED_LINKS) { delete cudaGauge; }
 }
+
+/** Write gauge field to disk **/
+void writeGaugeQuda(const char *file, QudaGaugeParam *param)
+{
+
+  if (!initialized) errorQuda("QUDA not initialized");
+
+  // Create CPU field
+  GaugeFieldParam cpu_param(*param);
+  cpu_param.pad = 0;
+  cpu_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  cpu_param.location = QUDA_CPU_FIELD_LOCATION;
+  cpu_param.order = QUDA_QDP_GAUGE_ORDER;
+  cpu_param.create = QUDA_NULL_FIELD_CREATE;
+  cpu_param.setPrecision(param->cpu_prec);
+  GaugeField cpuGauge(cpu_param);
+
+  // Select source and copy into cpuGauge
+  switch (param->type) {
+  case QUDA_WILSON_LINKS:
+    if (gaugePrecise == nullptr) errorQuda("gaugePrecise is not loaded");
+    cpuGauge.copy(*gaugePrecise);
+    break;
+  case QUDA_ASQTAD_FAT_LINKS:
+    if (gaugeFatPrecise == nullptr) errorQuda("gaugeFatPrecise is not loaded");
+    cpuGauge.copy(*gaugeFatPrecise);
+    break;
+  case QUDA_ASQTAD_LONG_LINKS:
+    if (gaugeLongPrecise == nullptr) errorQuda("gaugeLongPrecise is not loaded");
+    cpuGauge.copy(*gaugeLongPrecise);
+    break;
+  case QUDA_SMEARED_LINKS: {
+    if (gaugeSmeared == nullptr) errorQuda("gaugeSmeared is not loaded");
+    // Copy to intermediate non-extended field before copying to cpuGauge
+    GaugeFieldParam cuda_param(*param);
+    cuda_param.location = QUDA_CUDA_FIELD_LOCATION;
+    cuda_param.create = QUDA_NULL_FIELD_CREATE;
+    cuda_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    cuda_param.pad = 0;
+    cuda_param.setPrecision(param->cuda_prec);
+    GaugeField cudaGauge(cuda_param);
+    copyExtendedGauge(cudaGauge, *gaugeSmeared, QUDA_CUDA_FIELD_LOCATION);
+    cpuGauge.copy(cudaGauge);
+  } break;
+  default: errorQuda("Invalid gauge type");
+  }
+
+  // Write to disk using QIO writer
+  write_gauge_field(file, reinterpret_cast<void **>(cpuGauge.raw_pointer()), cpuGauge.Precision(), param->X, 0,
+                    (char **)0);
+
+} // writeGaugeQuda
 
 void loadSloppyCloverQuda(const QudaPrecision prec[]);
 void freeSloppyCloverQuda();
@@ -929,7 +1041,10 @@ void loadCloverQuda(void *h_clover, void *h_clovinv, QudaInvertParam *inv_param)
       createCloverQuda(inv_param);
     }
 
-    for (auto i = 0; i < 2; i++) inv_param->trlogA[i] = cloverPrecise->TrLog()[i];
+    for (auto i = 0; i < 2; i++) inv_param->trlogA[i] = static_cast<double>(cloverPrecise->TrLog()[i]);
+
+    // update split gauge when clover field updated
+    if (update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_FALSE) { update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE; }
   } else {
     logQuda(QUDA_VERBOSE, "Gauge field unchanged - using cached clover field\n");
   }
@@ -1385,7 +1500,7 @@ void flushPoolQuda(QudaMemoryType type)
     pool::flush_device();
     break;
   case QUDA_MEMORY_HOST_PINNED:
-    pool::flush_pinned();
+    pool::flush_host_pinned();
     break;
   default:
     errorQuda("MemoryType %d not supported", type);
@@ -1398,6 +1513,8 @@ void endQuda(void)
 
   {
     auto profile = pushProfile(profileEnd);
+
+    freeGaugeSplit(); // free the split gauges and restore the original gauges
 
     freeGaugeQuda();
     freeCloverQuda();
@@ -1415,7 +1532,7 @@ void endQuda(void)
     blas_lapack::native::destroy();
     reducer::destroy();
 
-    pool::flush_pinned();
+    pool::flush_host_pinned();
     pool::flush_device();
 
     host_free(num_failures_h);
@@ -1433,6 +1550,11 @@ void endQuda(void)
     initialized = false;
 
     assertAllMemFree();
+
+    // Destroy the pool subsystem (and, with NVSHMEM, finalize NVSHMEM itself)
+    // while the GPU context and MPI are still live, before the device is torn down.
+    pool::destroy();
+
     device::destroy();
   }
 
@@ -1490,9 +1612,43 @@ void endQuda(void)
 
 namespace quda {
 
+  static void copy_mobius_coeff(complex_t *dst, const double _Complex *src, int Ls)
+  {
+    for (int i = 0; i < Ls; i++) dst[i] = complex_t(real_t(__real__(src[i])), real_t(__imag__(src[i])));
+  }
+
+  static void copy_evals_to_host(double _Complex *dst, const std::vector<complex_t> &src)
+  {
+    for (size_t i = 0; i < src.size(); i++) {
+      __real__(dst[i]) = to_double(src[i].real());
+      __imag__(dst[i]) = to_double(src[i].imag());
+    }
+  }
+
+  // Copy n complexes from native device storage into an IEEE host buffer.
+  // Single precision is a plain device-to-host copy. Double precision converts
+  // fp32mp2 to IEEE complex<double> when float-float is enabled.
+  static void copyInternalComplexToHost(QudaPrecision precision, void *dst, const void *src, size_t n_complex)
+  {
+    if (!dst || !src) errorQuda("copyInternalComplexToHost called with a null pointer");
+    const size_t bytes = n_complex * 2 * static_cast<size_t>(precision);
+
+#if defined(QUDA_FPMP_FLOATFLOAT)
+    if (precision == QUDA_DOUBLE_PRECISION) {
+      std::vector<floatfloat2> tmp(n_complex);
+      qudaMemcpy(tmp.data(), src, bytes, qudaMemcpyDeviceToHost);
+      auto *out = static_cast<complex<double> *>(dst);
+      for (size_t i = 0; i < n_complex; i++)
+        out[i] = complex<double>(static_cast<double>(tmp[i].x), static_cast<double>(tmp[i].y));
+      return;
+    }
+#endif
+    qudaMemcpy(dst, src, bytes, qudaMemcpyDeviceToHost);
+  }
+
   void setDiracParam(DiracParam &diracParam, QudaInvertParam *inv_param, bool pc)
   {
-    double kappa = inv_param->kappa;
+    real_t kappa = inv_param->kappa;
     if (inv_param->dirac_order == QUDA_CPS_WILSON_DIRAC_ORDER) {
       kappa *= gaugePrecise->Anisotropy();
     }
@@ -1521,12 +1677,8 @@ namespace quda {
       }
       diracParam.type = pc ? QUDA_MOBIUS_DOMAIN_WALLPC_EOFA_DIRAC : QUDA_MOBIUS_DOMAIN_WALL_EOFA_DIRAC;
       diracParam.Ls = inv_param->Ls;
-      // check we are safe to cast into a Complex (= std::complex<double>)
-      static_assert(sizeof(Complex) == sizeof(double _Complex),
-                    "Irreconcilable difference between interface and internal complex number conventions");
-
-      memcpy(diracParam.b_5, inv_param->b_5, sizeof(Complex) * inv_param->Ls);
-      memcpy(diracParam.c_5, inv_param->c_5, sizeof(Complex) * inv_param->Ls);
+      copy_mobius_coeff(diracParam.b_5, inv_param->b_5, inv_param->Ls);
+      copy_mobius_coeff(diracParam.c_5, inv_param->c_5, inv_param->Ls);
       diracParam.eofa_shift = inv_param->eofa_shift;
       diracParam.eofa_pm = inv_param->eofa_pm;
       diracParam.mq1 = inv_param->mq1;
@@ -1538,11 +1690,8 @@ namespace quda {
 	errorQuda("Length of Ls dimension %d greater than QUDA_MAX_DWF_LS %d", inv_param->Ls, QUDA_MAX_DWF_LS);
       diracParam.type = pc ? QUDA_MOBIUS_DOMAIN_WALLPC_DIRAC : QUDA_MOBIUS_DOMAIN_WALL_DIRAC;
       diracParam.Ls = inv_param->Ls;
-      if (sizeof(Complex) != sizeof(double _Complex)) {
-        errorQuda("Irreconcilable difference between interface and internal complex number conventions");
-      }
-      memcpy(diracParam.b_5, inv_param->b_5, sizeof(Complex) * inv_param->Ls);
-      memcpy(diracParam.c_5, inv_param->c_5, sizeof(Complex) * inv_param->Ls);
+      copy_mobius_coeff(diracParam.b_5, inv_param->b_5, inv_param->Ls);
+      copy_mobius_coeff(diracParam.c_5, inv_param->c_5, inv_param->Ls);
       break;
     case QUDA_STAGGERED_DSLASH:
       diracParam.type = pc ? QUDA_STAGGEREDPC_DIRAC : QUDA_STAGGERED_DIRAC;
@@ -1854,7 +2003,7 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
 void shiftQuda(void *h_out, void *h_in, int dir, int sym, QudaInvertParam *param)
 {
   auto profile = pushProfile(profileCovDev, param);
-  const auto &gauge = *gaugePrecise; //(inv_param->dslash_type != QUDA_ASQTAD_DSLASH) ? *gaugePrecise : *gaugeFatPrecise;
+  const auto &gauge = *gaugePrecise;
 
   QudaInvertParam &inv_param = *param;
 
@@ -1883,12 +2032,7 @@ void shiftQuda(void *h_out, void *h_in, int dir, int sym, QudaInvertParam *param
   tmp = in;
 
   profileCovDev.TPSTART(QUDA_PROFILE_COMPUTE);
-
-  if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(in_h);
-    double gpu = blas::norm2(in);
-    printfQuda("In CPU %e CUDA %e\n", cpu, gpu);
-  }
+  logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
 
   inv_param.dslash_type = QUDA_COVDEV_DSLASH; // ensure we use the correct dslash
   DiracParam diracParam;
@@ -1896,34 +2040,34 @@ void shiftQuda(void *h_out, void *h_in, int dir, int sym, QudaInvertParam *param
 
   GaugeCovDev myCovDev(diracParam); // create the Dirac operator
 
-  if (sym & 1) {
-    myCovDev.MCD(out, in, dir); // apply the operator
+  switch (sym) {
+  case 1: // Forward shift
+    myCovDev.MCD(out, in, dir);
+    break;
+  case 2: // Backward shift
+    myCovDev.MCD(out, in, dir + 4);
+    break;
+  case 3: // Symmetric shift
+    myCovDev.MCD(out, in, dir);
+    myCovDev.MCD(tmp, in, dir + 4);
+    quda::blas::xpy(tmp, out);
+    quda::blas::ax(0.5, out);
+    break;
+  default: errorQuda("Invalid shift type = %d\n", sym);
   }
-  if (sym & 2) {
-    myCovDev.MCD(tmp, in, dir + 4); // apply the operator
-  }
-
-  quda::blas::xpy(tmp, out);
-
-  if (sym == 3) quda::blas::ax(0.5, out);
 
   profileCovDev.TPSTOP(QUDA_PROFILE_COMPUTE);
 
   out_h = out;
 
-  if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(out_h);
-    double gpu = blas::norm2(out);
-    printfQuda("Out CPU %e CUDA %e\n", cpu, gpu);
-  }
-
+  logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out));
   popVerbosity();
 }
 
 void spinTasteQuda(void *h_out, void *h_in, int spin_, int taste, QudaInvertParam *param)
 {
   auto profile = pushProfile(profileCovDev, param);
-  const auto &gauge = *gaugePrecise; //(inv_param->dslash_type != QUDA_ASQTAD_DSLASH) ? *gaugePrecise : *gaugeFatPrecise;
+  const auto &gauge = *gaugePrecise;
 
   QudaInvertParam &inv_param = *param;
 
@@ -1952,11 +2096,7 @@ void spinTasteQuda(void *h_out, void *h_in, int spin_, int taste, QudaInvertPara
 
   profileCovDev.TPSTART(QUDA_PROFILE_COMPUTE);
 
-  if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(in_h);
-    double gpu = blas::norm2(in);
-    printfQuda("In CPU %e CUDA %e\n", cpu, gpu);
-  }
+  logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
 
   inv_param.dslash_type = QUDA_COVDEV_DSLASH; // ensure we use the correct dslash
   DiracParam diracParam;
@@ -2221,12 +2361,7 @@ void spinTasteQuda(void *h_out, void *h_in, int spin_, int taste, QudaInvertPara
 
   out_h = out;
 
-  if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(out_h);
-    double gpu = blas::norm2(out);
-    printfQuda("Out CPU %e CUDA %e\n", cpu, gpu);
-  }
-
+  logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out));
   popVerbosity();
 }
 
@@ -2264,8 +2399,8 @@ void covDevQuda(void *h_out, void *h_in, int dir, QudaInvertParam *param)
   profileCovDev.TPSTART(QUDA_PROFILE_COMPUTE);
 
   if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(in_h);
-    double gpu = blas::norm2(in);
+    auto cpu = blas::norm2(in_h);
+    auto gpu = blas::norm2(in);
     printfQuda("In CPU %e CUDA %e\n", cpu, gpu);
   }
 
@@ -2280,8 +2415,8 @@ void covDevQuda(void *h_out, void *h_in, int dir, QudaInvertParam *param)
   out_h = out;
 
   if (getVerbosity() >= QUDA_DEBUG_VERBOSE) {
-    double cpu = blas::norm2(out_h);
-    double gpu = blas::norm2(out);
+    auto cpu = blas::norm2(out_h);
+    auto gpu = blas::norm2(out);
     printfQuda("Out CPU %e CUDA %e\n", cpu, gpu);
   }
 
@@ -2680,7 +2815,7 @@ void eigensolveQuda(void **host_evecs, double _Complex *host_evals, QudaEigParam
   }
 
   // Simple vector for eigenvalues.
-  std::vector<Complex> evals(eig_param->n_conv, 0.0);
+  std::vector<complex_t> evals(eig_param->n_conv, 0.0);
   //------------------------------------------------------
 
   // Sanity checks for operator/eigensolver compatibility.
@@ -2724,7 +2859,9 @@ void eigensolveQuda(void **host_evecs, double _Complex *host_evals, QudaEigParam
     errorQuda("Invalid use_norm_op, dagger, gamma_5 combination");
   }
 
-  // Perform the eigensolve
+  // Perform the eigensolve. Paths that return without reportMatNorm()
+  // (vec_infile, arpack_check) must not keep a previous estimate.
+  eig_param->mat_norm = 0;
   if (eig_param->arpack_check) {
     arpack_solve(host_evecs_, evals, *m, eig_param);
   } else {
@@ -2738,7 +2875,7 @@ void eigensolveQuda(void **host_evecs, double _Complex *host_evals, QudaEigParam
   // Transfer Eigenpairs back to host if using GPU eigensolver. The copy
   // will automatically rotate from device UKQCD gamma basis to the
   // host side gamma basis.
-  memcpy(host_evals, evals.data(), sizeof(Complex) * evals.size());
+  copy_evals_to_host(host_evals, evals);
 
   if (!(eig_param->arpack_check)) {
     for (int i = 0; i < n_eig; i++) host_evecs_[i] = kSpace[i];
@@ -3020,8 +3157,8 @@ deflated_solver::deflated_solver(QudaEigParam &eig_param, TimeProfile &profile)
     printfQuda("allocating bytes: %lu (lattice volume %d, prec %d)", byte_estimate, ritzVolume, ritzParam.Precision());
     if (ritzParam.mem_type == QUDA_MEMORY_DEVICE)
       printfQuda("Using device memory type.\n");
-    else if (ritzParam.mem_type == QUDA_MEMORY_MAPPED)
-      printfQuda("Using mapped memory type.\n");
+    else if (ritzParam.mem_type == QUDA_MEMORY_HOST_PINNED)
+      printfQuda("Using host-pinned (GPU-mapped) memory type.\n");
   }
 
   RV = ColorSpinorField::Create(ritzParam);
@@ -3074,25 +3211,10 @@ void loadFatLongGaugeQuda(QudaInvertParam *inv_param, QudaGaugeParam *gauge_para
   auto link_recon_precondition = gauge_param->reconstruct_precondition;
 
   // Specific gauge parameters for MILC
-  int pad_size = 0;
-#ifdef MULTI_GPU
-  int x_face_size = gauge_param->X[1] * gauge_param->X[2] * gauge_param->X[3] / 2;
-  int y_face_size = gauge_param->X[0] * gauge_param->X[2] * gauge_param->X[3] / 2;
-  int z_face_size = gauge_param->X[0] * gauge_param->X[1] * gauge_param->X[3] / 2;
-  int t_face_size = gauge_param->X[0] * gauge_param->X[1] * gauge_param->X[2] / 2;
-  pad_size = MAX(x_face_size, y_face_size);
-  pad_size = MAX(pad_size, z_face_size);
-  pad_size = MAX(pad_size, t_face_size);
-#endif
-
-  int fat_pad = pad_size;
-  int link_pad = 3 * pad_size;
-
   gauge_param->type = (inv_param->dslash_type == QUDA_STAGGERED_DSLASH || inv_param->dslash_type == QUDA_LAPLACE_DSLASH) ?
     QUDA_SU3_LINKS :
     QUDA_ASQTAD_FAT_LINKS;
 
-  gauge_param->ga_pad = fat_pad;
   if (inv_param->dslash_type == QUDA_STAGGERED_DSLASH || inv_param->dslash_type == QUDA_LAPLACE_DSLASH) {
     gauge_param->reconstruct = link_recon;
     gauge_param->reconstruct_sloppy = link_recon_sloppy;
@@ -3108,7 +3230,6 @@ void loadFatLongGaugeQuda(QudaInvertParam *inv_param, QudaGaugeParam *gauge_para
 
   if (inv_param->dslash_type == QUDA_ASQTAD_DSLASH) {
     gauge_param->type = QUDA_ASQTAD_LONG_LINKS;
-    gauge_param->ga_pad = link_pad;
     gauge_param->staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
     gauge_param->reconstruct = link_recon;
     gauge_param->reconstruct_sloppy = link_recon_sloppy;
@@ -3118,6 +3239,233 @@ void loadFatLongGaugeQuda(QudaInvertParam *inv_param, QudaGaugeParam *gauge_para
   }
 }
 
+void swapGaugeSplit(const bool keep_buffer)
+{
+  if (thin_links_bkup) {
+    if (!keep_buffer) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
+    std::swap(gaugePrecise, thin_links_bkup->precise);
+    std::swap(gaugeSloppy, thin_links_bkup->sloppy);
+    std::swap(gaugePrecondition, thin_links_bkup->precondition);
+    std::swap(gaugeRefinement, thin_links_bkup->refinement);
+    std::swap(gaugeEigensolver, thin_links_bkup->eigensolver);
+    std::swap(gaugeExtended, thin_links_bkup->extended);
+    if (!keep_buffer) {
+      delete thin_links_bkup;
+      thin_links_bkup = nullptr;
+    }
+  }
+
+  if (fat_links_bkup) {
+    if (!keep_buffer) freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);
+    std::swap(gaugeFatPrecise, fat_links_bkup->precise);
+    std::swap(gaugeFatSloppy, fat_links_bkup->sloppy);
+    std::swap(gaugeFatPrecondition, fat_links_bkup->precondition);
+    std::swap(gaugeFatRefinement, fat_links_bkup->refinement);
+    std::swap(gaugeFatEigensolver, fat_links_bkup->eigensolver);
+    std::swap(gaugeFatExtended, fat_links_bkup->extended);
+    if (!keep_buffer) {
+      delete fat_links_bkup;
+      fat_links_bkup = nullptr;
+    }
+  }
+
+  if (long_links_bkup) {
+    if (!keep_buffer) freeUniqueGaugeQuda(QUDA_ASQTAD_LONG_LINKS);
+    std::swap(gaugeLongPrecise, long_links_bkup->precise);
+    std::swap(gaugeLongSloppy, long_links_bkup->sloppy);
+    std::swap(gaugeLongPrecondition, long_links_bkup->precondition);
+    std::swap(gaugeLongRefinement, long_links_bkup->refinement);
+    std::swap(gaugeLongEigensolver, long_links_bkup->eigensolver);
+    std::swap(gaugeLongExtended, long_links_bkup->extended);
+    if (!keep_buffer) {
+      delete long_links_bkup;
+      long_links_bkup = nullptr;
+    }
+  }
+
+  if (clov_bkup) {
+    if (!keep_buffer) freeCloverQuda();
+    std::swap(cloverPrecise, clov_bkup->precise);
+    std::swap(cloverSloppy, clov_bkup->sloppy);
+    std::swap(cloverPrecondition, clov_bkup->precondition);
+    std::swap(cloverRefinement, clov_bkup->refinement);
+    std::swap(cloverEigensolver, clov_bkup->eigensolver);
+    if (!keep_buffer) {
+      delete clov_bkup;
+      clov_bkup = nullptr;
+    }
+  }
+
+  if (!keep_buffer) {
+    for (int i = 0; i < 4; i++) { split_grid_bkup[i] = 0; }
+  }
+
+  if (!keep_buffer and update_split_gauge != QUDA_UPDATE_SPLIT_GAUGE_OFF) {
+    update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE;
+  }
+}
+
+void freeGaugeSplit()
+{
+  // swap current gauges with the split ones if split ones are not null
+  swapGaugeSplit(true);
+
+  // free the split gauges and swap the split gauges with the buffered gauges, if split gauges are not null
+  swapGaugeSplit(false);
+}
+
+void UpdateSplitGauge(QudaInvertParam *param, const int is_asqtad, const bool is_clover, CommKey &split_key)
+{
+  if (update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_FALSE) {
+    for (int i = 0; i < 4; i++) {
+      if (param->split_grid[i] != split_grid_bkup[i]) { update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE; }
+    }
+  }
+
+  int is_clover_bkup = 0;
+  int is_asqtad_bkup = 0;
+  if (clov_bkup) { is_clover_bkup = 1; }
+  if (long_links_bkup or fat_links_bkup) { is_asqtad_bkup = 1; }
+
+  if (update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_FALSE and is_clover_bkup == is_clover
+      and is_asqtad_bkup == is_asqtad) {
+    if (getVerbosity() >= QUDA_DEBUG_VERBOSE) printfQuda("Reuse split Gauge.\n");
+    // swap to the buffered split gauge
+    swapGaugeSplit(true);
+    return;
+  } else if (update_split_gauge != QUDA_UPDATE_SPLIT_GAUGE_OFF) {
+    // OFF must survive the split: it is what tells the epilogue to free the buffers again
+    update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE;
+  }
+
+  profilerStart(__func__);
+  auto profile = pushProfile(profileUpdateSplitGauge, param);
+  profileUpdateSplitGauge.TPSTART(QUDA_PROFILE_PREAMBLE);
+
+  // delete the buffered split gauge
+  freeGaugeSplit();
+
+  if (is_asqtad) {
+    fat_links_bkup = new GaugeBundleBackup;
+    long_links_bkup = new GaugeBundleBackup;
+    if (!gaugeFatPrecise || !gaugeLongPrecise)
+      errorQuda("Both milc_fatlinks and milc_longlinks need to be non-null for asqtad-type dslash");
+
+    fat_links_bkup->backup(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
+                           gaugeFatEigensolver, gaugeFatExtended);
+    long_links_bkup->backup(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
+                            gaugeLongEigensolver, gaugeLongExtended);
+  } else {
+    thin_links_bkup = new GaugeBundleBackup;
+    if (!gaugePrecise) errorQuda("h_gauge is null for a Wilson-type or naive staggered dslash");
+    thin_links_bkup->backup(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
+                            gaugeExtended);
+  }
+
+  // Gauge fields/params
+  GaugeFieldParam gf_param;
+  GaugeFieldParam milc_fatlink_param;
+  GaugeFieldParam milc_longlink_param;
+
+  logQuda(QUDA_DEBUG_VERBOSE, "Spliting the grid into sub-partitions: (%2d,%2d,%2d,%2d) / (%2d,%2d,%2d,%2d)\n",
+          comm_dim(0), comm_dim(1), comm_dim(2), comm_dim(3), split_key[0], split_key[1], split_key[2], split_key[3]);
+
+  if (!is_asqtad)
+    gf_param = GaugeFieldParam(*(thin_links_bkup->precise));
+  else {
+    milc_fatlink_param = GaugeFieldParam(*(fat_links_bkup->precise));
+    milc_longlink_param = GaugeFieldParam(*(long_links_bkup->precise));
+  }
+
+  for (int d = 0; d < CommKey::n_dim; d++) {
+    if (comm_dim(d) % split_key[d] != 0) {
+      errorQuda("Split not possible: %2d %% %2d != 0", comm_dim(d), split_key[d]);
+    }
+    if (!is_asqtad) {
+      gf_param.x[d] *= split_key[d];
+      gf_param.pad *= split_key[d];
+    } else {
+      milc_fatlink_param.x[d] *= split_key[d];
+      milc_longlink_param.x[d] *= split_key[d];
+    }
+  }
+
+  if (!is_asqtad) {
+    gf_param.create = QUDA_NULL_FIELD_CREATE;
+    collected_gauge = new quda::GaugeField(gf_param);
+    quda::split_field(*collected_gauge, {*(thin_links_bkup->precise)}, split_key);
+  } else {
+    std::vector<quda::GaugeField *> v_g(1);
+
+    milc_fatlink_param.create = QUDA_NULL_FIELD_CREATE;
+    collected_milc_fatlink_field = new GaugeField(milc_fatlink_param);
+    quda::split_field(*collected_milc_fatlink_field, {*(fat_links_bkup->precise)}, split_key);
+
+    milc_longlink_param.create = QUDA_NULL_FIELD_CREATE;
+    collected_milc_longlink_field = new GaugeField(milc_longlink_param);
+    quda::split_field(*collected_milc_longlink_field, {*(long_links_bkup->precise)}, split_key);
+  }
+
+  if (is_clover) {
+    clov_bkup = new CloverBundleBackup;
+    if (param->clover_coeff == 0.0 && param->clover_csw == 0.0)
+      errorQuda("called with neither clover term nor inverse and clover coefficient nor Csw not set");
+    if (gaugePrecise->Anisotropy() != 1.0) errorQuda("cannot compute anisotropic clover field");
+
+    clov_bkup->backup(cloverPrecise, cloverSloppy, cloverPrecondition, cloverRefinement, cloverEigensolver);
+
+    CloverFieldParam clover_param(*clov_bkup->precise);
+
+    for (int d = 0; d < CommKey::n_dim; d++) { clover_param.x[d] *= split_key[d]; }
+    clover_param.create = QUDA_NULL_FIELD_CREATE;
+    collected_clover = new CloverField(clover_param);
+    quda::split_field(*collected_clover, {*clov_bkup->precise}, split_key); // Clover uses 4d even-odd preconditioning.
+  }
+
+  X_bkup = is_asqtad ? gaugeFatPrecise->X() : gaugePrecise->X();
+
+  // Switch communicator
+  comm_barrier();
+
+  push_communicator(split_key);
+  updateR();
+  comm_barrier();
+
+  // Load 'collected gauge field'
+  logQuda(QUDA_DEBUG_VERBOSE, "Split grid loading gauge field...\n");
+  if (!is_asqtad) {
+    setupGaugeFields(collected_gauge, gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
+                     gaugeExtended, *thin_links_bkup, profile.profile);
+
+  } else {
+    setupGaugeFields(collected_milc_fatlink_field, gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition,
+                     gaugeFatRefinement, gaugeFatEigensolver, gaugeFatExtended, *fat_links_bkup, profile.profile);
+
+    setupGaugeFields(collected_milc_longlink_field, gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition,
+                     gaugeLongRefinement, gaugeLongEigensolver, gaugeLongExtended, *long_links_bkup, profile.profile);
+  }
+  logQuda(QUDA_DEBUG_VERBOSE, "Split grid loaded gauge field...\n");
+
+  // Load 'collected clover field'
+  if (is_clover) {
+    logQuda(QUDA_DEBUG_VERBOSE, "Split grid loading clover field...\n");
+    setupCloverFields(collected_clover, cloverPrecise, cloverSloppy, cloverPrecondition, cloverRefinement,
+                      cloverEigensolver, *clov_bkup);
+    logQuda(QUDA_DEBUG_VERBOSE, "Split grid loaded clover field...\n");
+  }
+
+  comm_barrier();
+  // switch back assuming switching have almost zero cost
+  push_communicator(default_comm_key);
+  updateR();
+  comm_barrier();
+
+  for (int i = 0; i < 4; i++) { split_grid_bkup[i] = param->split_grid[i]; }
+
+  if (update_split_gauge != QUDA_UPDATE_SPLIT_GAUGE_OFF) { update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_FALSE; }
+  profileUpdateSplitGauge.TPSTOP(QUDA_PROFILE_PREAMBLE);
+  profilerStop(__func__);
+}
 
 template <class Interface, class... Args>
 void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // color spinor field pointers, and inv_param
@@ -3168,32 +3516,17 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
 
     // Asqtad loads fat and long links; all others (including naive staggered) load thin links
     bool is_asqtad = Dirac::is_asqtad(param->dslash_type);
+    bool is_clover = param->dslash_type == QUDA_CLOVER_WILSON_DSLASH || param->dslash_type == QUDA_TWISTED_CLOVER_DSLASH
+      || param->dslash_type == QUDA_CLOVER_HASENBUSCH_TWIST_DSLASH;
 
-    GaugeBundleBackup thin_links_bkup;
-    GaugeBundleBackup fat_links_bkup;
-    GaugeBundleBackup long_links_bkup;
-
-    if (is_asqtad) {
-      if (!gaugeFatPrecise || !gaugeLongPrecise)
-        errorQuda("Both milc_fatlinks and milc_longlinks need to be non-null for asqtad-type dslash");
-
-      fat_links_bkup.backup(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
-                            gaugeFatEigensolver, gaugeFatExtended);
-      long_links_bkup.backup(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
-                             gaugeLongEigensolver, gaugeLongExtended);
-    } else {
-      if (!gaugePrecise) errorQuda("h_gauge is null for a Wilson-type or naive staggered dslash");
-      thin_links_bkup.backup(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
-                             gaugeExtended);
-    }
+    // split the gauges into split_key form
+    UpdateSplitGauge(param, is_asqtad, is_clover, split_key);
 
     // Deal with Spinors
     bool pc_solution
       = (param->solution_type == QUDA_MATPC_SOLUTION) || (param->solution_type == QUDA_MATPCDAG_MATPC_SOLUTION);
 
-    lat_dim_t X = is_asqtad ? gaugeFatPrecise->X() : gaugePrecise->X();
-
-    ColorSpinorParam spinorParam(_hp_b[0], *param, X, pc_solution, param->input_location);
+    ColorSpinorParam spinorParam(_hp_b[0], *param, X_bkup, pc_solution, param->input_location);
     std::vector<ColorSpinorField> _h_b(param->num_src);
     std::vector<ColorSpinorField> _h_x(param->num_src); // wrappers -- for output
 
@@ -3206,77 +3539,6 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
     for (int i = 0; i < param->num_src; i++) {
       spinorParam.v = _hp_x[i];
       _h_x[i] = ColorSpinorField(spinorParam);
-    }
-
-    // Gauge fields/params
-    GaugeFieldParam gf_param;
-    GaugeFieldParam milc_fatlink_param;
-    GaugeFieldParam milc_longlink_param;
-
-    logQuda(QUDA_DEBUG_VERBOSE, "Spliting the grid into sub-partitions: (%2d,%2d,%2d,%2d) / (%2d,%2d,%2d,%2d)\n",
-            comm_dim(0), comm_dim(1), comm_dim(2), comm_dim(3), split_key[0], split_key[1], split_key[2], split_key[3]);
-
-    if (!is_asqtad)
-      gf_param = GaugeFieldParam(*(thin_links_bkup.precise));
-    else {
-      milc_fatlink_param = GaugeFieldParam(*(fat_links_bkup.precise));
-      milc_longlink_param = GaugeFieldParam(*(long_links_bkup.precise));
-    }
-
-    for (int d = 0; d < CommKey::n_dim; d++) {
-      if (comm_dim(d) % split_key[d] != 0) {
-        errorQuda("Split not possible: %2d %% %2d != 0", comm_dim(d), split_key[d]);
-      }
-      if (!is_asqtad) {
-        gf_param.x[d] *= split_key[d];
-        gf_param.pad *= split_key[d];
-      } else {
-        milc_fatlink_param.x[d] *= split_key[d];
-        milc_longlink_param.x[d] *= split_key[d];
-      }
-    }
-
-    quda::GaugeField *collected_gauge = nullptr;
-    quda::GaugeField *collected_milc_fatlink_field = nullptr;
-    quda::GaugeField *collected_milc_longlink_field = nullptr;
-
-    if (!is_asqtad) {
-      gf_param.create = QUDA_NULL_FIELD_CREATE;
-      collected_gauge = new quda::GaugeField(gf_param);
-      quda::split_field(*collected_gauge, {*(thin_links_bkup.precise)}, split_key);
-    } else {
-      std::vector<quda::GaugeField *> v_g(1);
-
-      milc_fatlink_param.create = QUDA_NULL_FIELD_CREATE;
-      collected_milc_fatlink_field = new GaugeField(milc_fatlink_param);
-      quda::split_field(*collected_milc_fatlink_field, {*(fat_links_bkup.precise)}, split_key);
-
-      milc_longlink_param.create = QUDA_NULL_FIELD_CREATE;
-      collected_milc_longlink_field = new GaugeField(milc_longlink_param);
-      quda::split_field(*collected_milc_longlink_field, {*(long_links_bkup.precise)}, split_key);
-    }
-
-    //  ------ Clover field
-    //
-    quda::CloverField *collected_clover = nullptr;
-
-    CloverBundleBackup clov_bkup;
-    bool is_clover = param->dslash_type == QUDA_CLOVER_WILSON_DSLASH || param->dslash_type == QUDA_TWISTED_CLOVER_DSLASH
-      || param->dslash_type == QUDA_CLOVER_HASENBUSCH_TWIST_DSLASH;
-
-    if (is_clover) {
-      if (param->clover_coeff == 0.0 && param->clover_csw == 0.0)
-        errorQuda("called with neither clover term nor inverse and clover coefficient nor Csw not set");
-      if (gaugePrecise->Anisotropy() != 1.0) errorQuda("cannot compute anisotropic clover field");
-
-      clov_bkup.backup(cloverPrecise, cloverSloppy, cloverPrecondition, cloverRefinement, cloverEigensolver);
-
-      CloverFieldParam clover_param(*clov_bkup.precise);
-
-      for (int d = 0; d < CommKey::n_dim; d++) { clover_param.x[d] *= split_key[d]; }
-      clover_param.create = QUDA_NULL_FIELD_CREATE;
-      collected_clover = new CloverField(clover_param);
-      quda::split_field(*collected_clover, {*clov_bkup.precise}, split_key); // Clover uses 4d even-odd preconditioning.
     }
 
     profileInvertMultiSrc.TPSTART(QUDA_PROFILE_PREAMBLE);
@@ -3317,29 +3579,6 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
     comm_barrier();
 
     profileInvertMultiSrc.TPSTOP(QUDA_PROFILE_PREAMBLE);
-
-    // Load 'collected gauge field'
-    logQuda(QUDA_DEBUG_VERBOSE, "Split grid loading gauge field...\n");
-    if (!is_asqtad) {
-      setupGaugeFields(collected_gauge, gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
-                       gaugeExtended, thin_links_bkup, profile.profile);
-
-    } else {
-      setupGaugeFields(collected_milc_fatlink_field, gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition,
-                       gaugeFatRefinement, gaugeFatEigensolver, gaugeFatExtended, fat_links_bkup, profile.profile);
-
-      setupGaugeFields(collected_milc_longlink_field, gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition,
-                       gaugeLongRefinement, gaugeLongEigensolver, gaugeLongExtended, long_links_bkup, profile.profile);
-    }
-    logQuda(QUDA_DEBUG_VERBOSE, "Split grid loaded gauge field...\n");
-
-    // Load 'collected clover field'
-    if (is_clover) {
-      logQuda(QUDA_DEBUG_VERBOSE, "Split grid loading clover field...\n");
-      setupCloverFields(collected_clover, cloverPrecise, cloverSloppy, cloverPrecondition, cloverRefinement,
-                        cloverEigensolver, clov_bkup);
-      logQuda(QUDA_DEBUG_VERBOSE, "Split grid loaded clover field...\n");
-    }
 
     // Make a copy of the params we can mess with
     auto param_copy = *param;
@@ -3385,47 +3624,15 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
       for (int j = 0; j < num_sub_partition; j++) _h_x[n * num_sub_partition + j].copy(dev_buf[j]);
     }
 
-    profileInvertMultiSrc.TPSTOP(QUDA_PROFILE_EPILOGUE);
-
-    // Restore the gauge field
-    if (!is_asqtad) {
-
-      freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
-      gaugePrecise = thin_links_bkup.precise;
-      gaugeSloppy = thin_links_bkup.sloppy;
-      gaugePrecondition = thin_links_bkup.precondition;
-      gaugeRefinement = thin_links_bkup.refinement;
-      gaugeEigensolver = thin_links_bkup.eigensolver;
-      gaugeExtended = thin_links_bkup.extended;
-
+    // switch back to the original links, delete split gauge if update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_OFF
+    if (update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_OFF) {
+      // do not use freeGaugeSplit which have additional swap
+      swapGaugeSplit(false);
     } else {
-      // freeGaugeQuda();
-
-      freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);
-      gaugeFatPrecise = fat_links_bkup.precise;
-      gaugeFatSloppy = fat_links_bkup.sloppy;
-      gaugeFatPrecondition = fat_links_bkup.precondition;
-      gaugeFatRefinement = fat_links_bkup.refinement;
-      gaugeFatEigensolver = fat_links_bkup.eigensolver;
-      gaugeFatExtended = fat_links_bkup.extended;
-
-      freeUniqueGaugeQuda(QUDA_ASQTAD_LONG_LINKS);
-      gaugeLongPrecise = long_links_bkup.precise;
-      gaugeLongSloppy = long_links_bkup.sloppy;
-      gaugeLongPrecondition = long_links_bkup.precondition;
-      gaugeLongRefinement = long_links_bkup.refinement;
-      gaugeLongEigensolver = long_links_bkup.eigensolver;
-      gaugeLongExtended = long_links_bkup.extended;
+      swapGaugeSplit(true);
     }
 
-    if (is_clover) {
-      freeCloverQuda();
-      cloverPrecise = clov_bkup.precise;
-      cloverSloppy = clov_bkup.sloppy;
-      cloverPrecondition = clov_bkup.precondition;
-      cloverRefinement = clov_bkup.refinement;
-      cloverEigensolver = clov_bkup.eigensolver;
-    }
+    profileInvertMultiSrc.TPSTOP(QUDA_PROFILE_EPILOGUE);
   }
 
   profilerStop(__func__);
@@ -3548,7 +3755,7 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   dirac.prefetch(QUDA_CUDA_FIELD_LOCATION);
   diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
 
-  std::vector<double> r2_old(param->num_offset);
+  std::vector<real_t> r2_old(param->num_offset);
 
   // Grab the dimension array of the input gauge field.
   const auto X = (param->dslash_type == QUDA_ASQTAD_DSLASH) ? gaugeFatPrecise->X() : gaugePrecise->X();
@@ -3599,12 +3806,12 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   profileMulti.TPSTART(QUDA_PROFILE_PREAMBLE);
 
   // Check source norms
-  double nb = blas::norm2(b);
-  if (nb==0.0) errorQuda("Source has zero norm");
+  real_t nb = blas::norm2(b);
+  if (nb == 0.0) errorQuda("Source has zero norm");
   logQuda(QUDA_VERBOSE, "Source: %g\n", nb);
 
   // rescale the source vector to help prevent the onset of underflow
-  if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { blas::ax(1.0 / sqrt(nb), b); }
+  if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { blas::ax(1.0 / quda::sqrt(nb), b); }
 
   // backup shifts
   double unscaled_shifts[QUDA_MAX_MULTI_SHIFT];
@@ -3736,8 +3943,8 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
             cg(x[i], b);
         }
 
-        solverParam.true_res_offset[i] = static_cast<double>(solverParam.true_res);
-        solverParam.true_res_hq_offset[i] = static_cast<double>(solverParam.true_res_hq);
+        solverParam.true_res_offset[i] = solverParam.true_res[i];
+        solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[i];
         solverParam.updateInvertParam(*param,i);
 
         if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
@@ -3756,15 +3963,15 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   for (int i = 0; i < param->num_offset; i++) param->offset[i] = unscaled_shifts[i];
 
   if (param->compute_action) {
-    Complex action(0);
-    for (int i = 0; i < param->num_offset; i++) action += param->residue[i] * blas::cDotProduct(b, x[i]);
-    param->action[0] = action.real();
-    param->action[1] = action.imag();
+    complex_t action(0);
+    for (int i = 0; i < param->num_offset; i++) action += real_t(param->residue[i]) * blas::cDotProduct(b, x[i]);
+    param->action[0] = static_cast<double>(action.real());
+    param->action[1] = static_cast<double>(action.imag());
   }
 
   for(int i=0; i < param->num_offset; i++) {
     if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { // rescale the solution
-      blas::ax(sqrt(nb), x[i]);
+      blas::ax(quda::sqrt(nb), x[i]);
     }
 
     logQuda(QUDA_VERBOSE, "Solution %d = %g\n", i, blas::norm2(x[i]));
@@ -3953,7 +4160,7 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
 
   // wrap 1-d arrays in std::vector
   std::vector<int> path_length_v(num_paths);
-  std::vector<double> loop_coeff_v(num_paths);
+  std::vector<real_t> loop_coeff_v(num_paths);
   for (int i = 0; i < num_paths; i++) {
     path_length_v[i] = path_length[i];
     loop_coeff_v[i] = loop_coeff[i];
@@ -4031,7 +4238,7 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
 
   // wrap 1-d arrays in a std::vector
   std::vector<int> path_length_v(num_paths);
-  std::vector<double> loop_coeff_v(num_paths);
+  std::vector<real_t> loop_coeff_v(num_paths);
   for (int i = 0; i < num_paths; i++) {
     path_length_v[i] = path_length[i];
     loop_coeff_v[i] = loop_coeff[i];
@@ -4255,7 +4462,8 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
 
     if (inv_param->use_resident_solution)
       x.Even() = solutionResident[i];
-    else errorQuda("%s requires resident solution", __func__);
+    else
+      errorQuda("Resident solution required");
 
     // set the odd solution component
     dirac->Dslash(x.Odd(), x.Even(), QUDA_ODD_PARITY);
@@ -4402,8 +4610,7 @@ void computeHISQForceQuda(void* const milc_momentum,
     }
 
     { // naik terms
-      oneLinkOprod.copy(stapleOprod);
-      ax(level2_coeff[0], oneLinkOprod);
+      oneLinkOprod.copy(stapleOprod, level2_coeff[0]);
       GaugeField *oprod[2] = {&oneLinkOprod, &naikOprod};
 
       // loop over different quark fields
@@ -4419,20 +4626,9 @@ void computeHISQForceQuda(void* const milc_momentum,
     }
   }
 
-  // Compute the pad size
-  int pad_size = 0;
-#ifdef MULTI_GPU
-  int x_face_size = gParam->X[1] * gParam->X[2] * gParam->X[3] / 2;
-  int y_face_size = gParam->X[0] * gParam->X[2] * gParam->X[3] / 2;
-  int z_face_size = gParam->X[0] * gParam->X[1] * gParam->X[3] / 2;
-  int t_face_size = gParam->X[0] * gParam->X[1] * gParam->X[2] / 2;
-  pad_size = std::max({x_face_size, y_face_size, z_face_size, t_face_size});
-#endif
-
   // Copy outer product fields into input force fields
   oParam.create = QUDA_NULL_FIELD_CREATE;
   oParam.nFace = 1;
-  oParam.pad = pad_size;
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   lat_dim_t R = {2 * comm_dim_partitioned(0), 2 * comm_dim_partitioned(1), 2 * comm_dim_partitioned(2),
                  2 * comm_dim_partitioned(3)};
@@ -4488,7 +4684,6 @@ void computeHISQForceQuda(void* const milc_momentum,
   GaugeField cpuULink(uParam);
 
   // Load the W field, which contains U(3) matrices, to the device
-  gParam_field.ga_pad = 3 * pad_size;
   wParam = GaugeFieldParam(gParam_field);
   for (int dir = 0; dir < 4; dir++) {
     wParam.x[dir] += 2 * R[dir];
@@ -4536,7 +4731,6 @@ void computeHISQForceQuda(void* const milc_momentum,
   vParam.create = QUDA_NULL_FIELD_CREATE;
   vParam.setPrecision(gParam->cpu_prec, true);
   vParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  vParam.pad = 3 * pad_size;
   GaugeField cudaVLink(vParam);
 
   cudaVLink.copy(cpuVLink);
@@ -4561,7 +4755,6 @@ void computeHISQForceQuda(void* const milc_momentum,
   uParam.create = QUDA_NULL_FIELD_CREATE;
   uParam.setPrecision(gParam->cpu_prec, true);
   uParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  uParam.pad = 3 * pad_size;
   GaugeField cudaULink(uParam);
 
   cudaULink.copy(cpuULink);
@@ -4622,8 +4815,8 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
   qParam.gammaBasis = QUDA_UKQCD_GAMMA_BASIS;
 
   std::vector<ColorSpinorField> x(nvector), x0(nvector);
-  std::vector<double> force_coeff(nvector);
-  std::vector<array<double, 2>> ferm_epsilon(nvector);
+  std::vector<real_t> force_coeff(nvector);
+  std::vector<array<real_t, 2>> ferm_epsilon(nvector);
 
   QudaParity parity = inv_param->matpc_type == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC ? QUDA_EVEN_PARITY : QUDA_ODD_PARITY;
 
@@ -4652,7 +4845,7 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
   GaugeField &gaugeEx = *extendedGaugeResident;
 
   computeCloverForce(cudaMom, gaugeEx, *gaugePrecise, *cloverPrecise, x, x0, force_coeff, ferm_epsilon,
-                     2.0 * ck * multiplicity * dt, false, *inv_param);
+                     2.0 * ck * multiplicity * dt, false, true, false, *inv_param);
 
   // copy the outer product field back to the host
   if (gauge_param->return_result_mom) cpuMom.copy(cudaMom);
@@ -4663,7 +4856,7 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
 }
 
 void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coeff, int nvector,
-                              QudaGaugeParam *gauge_param, QudaInvertParam *inv_param, int detratio)
+                              QudaGaugeParam *gauge_param, QudaInvertParam *inv_param, int detratio, bool trlog, int rhmc_flavors)
 {
   using namespace quda;
   auto profile = pushProfile(profileTMCloverForce, inv_param);
@@ -4697,8 +4890,8 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
   qParam.gammaBasis = QUDA_UKQCD_GAMMA_BASIS;
 
   std::vector<ColorSpinorField> x(nvector), x0(nvector);
-  std::vector<double> force_coeff(nvector);
-  std::vector<array<double, 2>> ferm_epsilon(nvector);
+  std::vector<real_t> force_coeff(nvector);
+  std::vector<array<real_t, 2>> ferm_epsilon(nvector);
 
   QudaParity parity = inv_param->matpc_type == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC ? QUDA_EVEN_PARITY : QUDA_ODD_PARITY;
 
@@ -4708,7 +4901,7 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
     ColorSpinorField cpuQuarkX(cpuParam);
     x[i][parity] = cpuQuarkX; // in tmLQCD-parlance this is the odd part of X
 
-    if (detratio && inv_param->twist_flavor != QUDA_TWIST_NONDEG_DOUBLET) {
+    if (detratio) {
       x0[i] = ColorSpinorField(qParam);
       ColorSpinorParam cpuParam0(h_x0[i], *inv_param, gParamMom.x, true, inv_param->input_location);
       ColorSpinorField cpuQuarkX0(cpuParam0);
@@ -4725,8 +4918,17 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
   updateExtendedGaugeResident(false, R, profileTMCloverForce);
   GaugeField &gaugeEx = *extendedGaugeResident;
 
-  computeCloverForce(gpuMom, gaugeEx, *gaugePrecise, *cloverPrecise, x, x0, force_coeff, ferm_epsilon,
-                     k_csw_ov_8 * 32.0, detratio, *inv_param);
+  // Normalization of the tr log term relative to tmLQCD (sw_deriv): for mu -> 0 the twisted branch of
+  // computeCloverSigmaTrace yields 1/4 * A^{-1}, the non-twisted branch yields A^{-1}, while tmLQCD yields
+  // 1 * A^{-1} for two flavors and 0.5 * A^{-1} for a single flavor, independent of the twist. Hence the
+  // coefficient 32 for a twisted clover field corresponds to 8 for a non-twisted one, with an additional
+  // factor 1/2 for a single flavor.
+  bool twisted = cloverPrecise->TwistFlavor() == QUDA_TWIST_SINGLET
+    || cloverPrecise->TwistFlavor() == QUDA_TWIST_NONDEG_DOUBLET;
+  double sigma_coeff = k_csw_ov_8 * 32.0 * (twisted ? 1.0 : 0.25) * (rhmc_flavors == 1 ? 0.5 : 1.0);
+
+  computeCloverForce(gpuMom, gaugeEx, *gaugePrecise, *cloverPrecise, x, x0, force_coeff, ferm_epsilon, sigma_coeff,
+                     detratio, trlog, rhmc_flavors, *inv_param);
 
   if (gauge_param->return_result_mom) cpuMom.copy(gpuMom);
   if (gauge_param->make_resident_mom && gauge_param->use_resident_mom)
@@ -4929,10 +5131,10 @@ void plaqQuda(double plaq[3])
   updateExtendedGaugeResident(false, R, profilePlaq);
   GaugeField *data = extendedGaugeResident;
 
-  double3 plaq3 = quda::plaquette(*data);
-  plaq[0] = plaq3.x;
-  plaq[1] = plaq3.y;
-  plaq[2] = plaq3.z;
+  auto plaq3 = quda::plaquette(*data);
+  plaq[0] = static_cast<double>(plaq3[0]);
+  plaq[1] = static_cast<double>(plaq3[1]);
+  plaq[2] = static_cast<double>(plaq3[2]);
 }
 
 /*
@@ -4981,7 +5183,8 @@ void copyExtendedResidentGaugeQuda(void *resident_gauge)
   static_cast<GaugeField *>(resident_gauge)->copy(*extendedGaugeResident);
 }
 
-void performWuppertalnStep(void *h_out, void *h_in, QudaInvertParam *inv_param, unsigned int n_steps, double alpha)
+void performWuppertalnStepQuda(void **h_out, void **h_in, QudaInvertParam *inv_param, unsigned int n_steps,
+                               double alpha, size_t nSpinors)
 {
   auto profile = pushProfile(profileWuppertal);
   pushVerbosity(inv_param->verbosity);
@@ -5003,17 +5206,20 @@ void performWuppertalnStep(void *h_out, void *h_in, QudaInvertParam *inv_param, 
     precise = gaugePrecise;
   }
 
-  ColorSpinorParam cpuParam(h_in, *inv_param, precise->X(), false, inv_param->input_location);
-  ColorSpinorField in_h(cpuParam);
+  std::vector<ColorSpinorField> in_h, in, out;
+  for (size_t i = 0; i < nSpinors; i++) {
+    ColorSpinorParam cpuParam(h_in[i], *inv_param, precise->X(), false, inv_param->input_location);
+    in_h.push_back(ColorSpinorField(cpuParam));
 
-  ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
-  ColorSpinorField in(cudaParam);
-  in = in_h;
+    ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
+    in.push_back(ColorSpinorField(cudaParam));
+    in[i] = in_h[i];
 
-  logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
+    logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h[i]), blas::norm2(in[i]));
 
-  cudaParam.create = QUDA_NULL_FIELD_CREATE;
-  ColorSpinorField out(cudaParam);
+    cudaParam.create = QUDA_NULL_FIELD_CREATE;
+    out.push_back(ColorSpinorField(cudaParam));
+  }
   int parity = 0;
 
   // Computes out(x) = 1/(1+6*alpha)*(in(x) + alpha*\sum_mu (U_{-\mu}(x)in(x+mu) + U^\dagger_mu(x-mu)in(x-mu)))
@@ -5028,21 +5234,31 @@ void performWuppertalnStep(void *h_out, void *h_in, QudaInvertParam *inv_param, 
   }
 
   for (unsigned int i = 0; i < n_steps; i++) {
-    if (i) in = out;
+    // swap pointers rather than deep copying spinor
+    if (i) std::swap(in, out);
     ApplyLaplace(out, in, *precise, 3, a, b, in, parity, comm_dim, profileWuppertal);
-    logQuda(QUDA_DEBUG_VERBOSE, "Step %d, vector norm %e\n", i, blas::norm2(out));
+    for (size_t j = 0; j < nSpinors; j++)
+      logQuda(QUDA_DEBUG_VERBOSE, "Step %d, vector %lu norm %e\n", i, j, blas::norm2(out[j]));
   }
 
-  cpuParam.v = h_out;
-  cpuParam.location = inv_param->output_location;
-  ColorSpinorField out_h(cpuParam);
-  out_h = out;
+  // copy out to h_out
+  for (size_t i = 0; i < nSpinors; i++) {
+    ColorSpinorParam cpuParam(h_out[i], *inv_param, gaugePrecise->X(), false, inv_param->output_location);
+    ColorSpinorField out_h(cpuParam);
+    out_h = out[i];
 
-  logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out));
+    logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out[i]));
+  }
 
   if (gaugeSmeared != nullptr) delete precise;
 
   popVerbosity();
+}
+
+void performWuppertalnStep(void *h_out, void *h_in, QudaInvertParam *inv_param, unsigned int n_steps, double alpha)
+{
+  // call multi-RHS version with only a single right-hand side
+  performWuppertalnStepQuda(&h_out, &h_in, inv_param, n_steps, alpha, 1);
 }
 
 void performTwoLinkGaussianSmearNStep(void *h_in, QudaQuarkSmearParam *smear_param)
@@ -5477,6 +5693,7 @@ void performGFlowQuda(void **h_out, void **h_in, QudaInvertParam *inv_param, Qud
   }
 
   popOutputPrefix();
+  popVerbosity();
 
 } /* end of performGFlowQuda */
 
@@ -5614,6 +5831,7 @@ void performAdjGFlowSafe(void **h_out, void **h_in, QudaInvertParam *inv_param, 
   }
 
   popOutputPrefix();
+  popVerbosity();
 }
 
 void adjSafeEvolve(std::vector<std::reference_wrapper<std::vector<ColorSpinorField>>> sf_list,
@@ -5929,6 +6147,7 @@ void performAdjGFlowHier(void **h_out, void **h_in, QudaInvertParam *inv_param, 
 
   logQuda(QUDA_DEBUG_VERBOSE, "Spinor written to cpu \n");
   popOutputPrefix();
+  popVerbosity();
 }
 
 /* save list of gauge vectors */
@@ -6077,7 +6296,7 @@ void contractFTQuda(void **prop_array_flavor_1, void **prop_array_flavor_2, void
   }
 
   // Array for all decay slices and spins, is zeroed prior to kernel launch
-  std::vector<Complex> result_global(global_decay_dim_slices * num_out_results);
+  std::vector<complex_t> result_global(global_decay_dim_slices * num_out_results);
 
   profileContractFT.TPSTART(QUDA_PROFILE_COMPUTE);
   for (int mom_idx = 0; mom_idx < n_mom; ++mom_idx) {
@@ -6087,15 +6306,15 @@ void contractFTQuda(void **prop_array_flavor_1, void **prop_array_flavor_2, void
         for (size_t c1 = 0; c1 < src_nColor; c1++) {
 
           std::fill(result_global.begin(), result_global.end(), 0.0);
-          contractSummedQuda(d_prop1[s1 * src_nColor + c1], d_prop2[b1 * src_nColor + c1], result_global, cType,
-                             source_position, &mom_modes[4 * mom_idx], &fft_type[4 * mom_idx], s1, b1);
+          contractSummed(d_prop1[s1 * src_nColor + c1], d_prop2[b1 * src_nColor + c1], result_global, cType,
+                         source_position, &mom_modes[4 * mom_idx], &fft_type[4 * mom_idx], s1, b1);
 
           comm_allreduce_sum(result_global);
           for (size_t t = 0; t < global_decay_dim_slices; t++) {
             for (size_t G_idx = 0; G_idx < num_out_results; G_idx++) {
               int index = 2 * (global_decay_dim_slices * num_out_results * mom_idx + num_out_results * t + G_idx);
-              ((double *)*result)[index + 0] += result_global[num_out_results * t + G_idx].real();
-              ((double *)*result)[index + 1] += result_global[num_out_results * t + G_idx].imag();
+              ((double *)*result)[index + 0] += static_cast<double>(result_global[num_out_results * t + G_idx].real());
+              ((double *)*result)[index + 1] += static_cast<double>(result_global[num_out_results * t + G_idx].imag());
             }
           }
         }
@@ -6135,16 +6354,89 @@ void contractQuda(const void *hp_x, const void *hp_y, void *h_result, const Quda
   size_t data_bytes = x[0].Volume() * x[0].Nspin() * x[0].Nspin() * 2 * x[0].Precision();
   void *d_result = pool_device_malloc(data_bytes);
 
+  // Host spinors are IEEE. The copy into the native device fields is the
+  // conversion into internal precision.
   x[0] = h_x;
   y[0] = h_y;
 
-  contractQuda(x[0], y[0], d_result, cType);
+  contractField(x[0], y[0], d_result, cType);
 
   profileContract.TPSTART(QUDA_PROFILE_D2H);
-  qudaMemcpy(h_result, d_result, data_bytes, qudaMemcpyDeviceToHost);
+  copyInternalComplexToHost(x[0].Precision(), h_result, d_result, x[0].Volume() * x[0].Nspin() * x[0].Nspin());
   profileContract.TPSTOP(QUDA_PROFILE_D2H);
 
   pool_device_free(d_result);
+}
+
+void exactCurrentQuda(void **evec_even, void **evec_odd, const double *evals, int n_ev, const double *masses,
+                      int nmasses, QudaInvertParam *param, const int *X, void *jlow, void *jlow2)
+{
+  auto profile = pushProfile(profileExactCurrent);
+
+  if (!param || !X || !evec_even || !evec_odd || !evals || !masses)
+    errorQuda("exactCurrentQuda called with a null argument");
+  if (n_ev < 1) errorQuda("exactCurrentQuda requires at least one eigenvector");
+  if (nmasses != 1 && nmasses != 2 && nmasses != 3) errorQuda("Wrong number of masses %d!", nmasses);
+
+  // Masses and eigenvalues cross the interface as IEEE doubles. Convert once.
+  std::vector<real_t> mass(nmasses);
+  for (int i = 0; i < nmasses; i++) mass[i] = static_cast<real_t>(masses[i]);
+  std::vector<real_t> eval(n_ev);
+  for (int i = 0; i < n_ev; i++) eval[i] = static_cast<real_t>(evals[i]);
+
+  // Copy so the caller's dslash type is left as the staggered operator.
+  QudaInvertParam invertParam = *param;
+  lat_dim_t X_ = {X[0], X[1], X[2], X[3]};
+
+  // Device eigenvectors are native-order fields at cuda_prec. The invert-param
+  // constructor would otherwise describe a host-order field at cpu_prec.
+  ColorSpinorParam csParam(evec_even[0], invertParam, X_, true, QUDA_CUDA_FIELD_LOCATION);
+  csParam.setPrecision(invertParam.cuda_prec, invertParam.cuda_prec, true);
+
+  std::vector<ColorSpinorField> src_even, src_odd;
+  src_even.reserve(n_ev);
+  src_odd.reserve(n_ev);
+  for (int i = 0; i < n_ev; i++) {
+    csParam.v = evec_even[i];
+    src_even.emplace_back(csParam);
+    csParam.v = evec_odd[i];
+    src_odd.emplace_back(csParam);
+  }
+
+  std::vector<ColorSpinorField> acc_even, acc_odd, acc2_even, acc2_odd;
+  exactCurrent(src_even, src_odd, eval, mass, invertParam, acc_even, acc_odd, acc2_even, acc2_odd);
+
+  // Accumulators are native storage. Convert each one to IEEE here, then
+  // scatter the imaginary part. Even-parity block -> [0, 2V), odd -> [2V, 4V).
+  const bool host_single = (param->cpu_prec == QUDA_SINGLE_PRECISION);
+  const bool device_single = (acc_even[0].Precision() == QUDA_SINGLE_PRECISION);
+  const size_t vol_cb = acc_even[0].Volume();
+  void *h_result = malloc(vol_cb * 2 * acc_even[0].Precision());
+  auto store_imag = [&](void *arr, const ColorSpinorField &acc, int mu, size_t base) {
+    if (!arr) return;
+    copyInternalComplexToHost(acc.Precision(), h_result, acc.data(), vol_cb);
+    for (size_t x = 0; x < vol_cb; x++) {
+      double im = device_single ? static_cast<double>(reinterpret_cast<const std::complex<float> *>(h_result)[x].imag()) :
+                                  reinterpret_cast<const std::complex<double> *>(h_result)[x].imag();
+      if (host_single)
+        reinterpret_cast<float *>(arr)[base + 4 * x + mu] += static_cast<float>(im);
+      else
+        reinterpret_cast<double *>(arr)[base + 4 * x + mu] += im;
+    }
+  };
+
+  profileExactCurrent.TPSTART(QUDA_PROFILE_D2H);
+  for (int mu = 0; mu < 4; mu++) {
+    store_imag(jlow, acc_even[mu], mu, 0);
+    store_imag(jlow, acc_odd[mu], mu, 4 * vol_cb);
+    if (nmasses == 3) {
+      store_imag(jlow2, acc2_even[mu], mu, 0);
+      store_imag(jlow2, acc2_odd[mu], mu, 4 * vol_cb);
+    }
+  }
+  profileExactCurrent.TPSTOP(QUDA_PROFILE_D2H);
+
+  free(h_result);
 }
 
 void gaugeObservablesQuda(QudaGaugeObservableParam *param)
@@ -6235,7 +6527,7 @@ void laphSinkProject(double _Complex *host_sinks, void **host_quark, int n_quark
   std::vector<ColorSpinorField> quda_evec(tile_evec, quda_evec_param);
 
   auto Lt = x[3] * comm_dim(3);
-  std::vector<Complex> hostSink(n_quark * n_evec * Lt * 4);
+  std::vector<complex_t> hostSink(n_quark * n_evec * Lt * 4);
 
   for (auto i = 0; i < n_quark; i += tile_quark) {                       // iterate over all quarks
     auto tile_i = std::min(tile_quark, n_quark - i);                     // handle remainder here
@@ -6245,7 +6537,7 @@ void laphSinkProject(double _Complex *host_sinks, void **host_quark, int n_quark
       auto tile_j = std::min(tile_evec, n_evec - j);                     // handle remainder here
       for (auto te = 0; te < tile_j; te++) quda_evec[te] = evec[j + te]; // download evecs
 
-      std::vector<Complex> tmp(tile_i * tile_j * x[3] * 4);
+      std::vector<complex_t> tmp(tile_i * tile_j * x[3] * 4);
 
       // We now perform the projection onto the eigenspace. The data
       // is placed in host_sinks in  T, spin order
@@ -6269,6 +6561,10 @@ void laphSinkProject(double _Complex *host_sinks, void **host_quark, int n_quark
   comm_allreduce_sum(hostSink);
 
   for (auto i = 0; i < n_quark * n_evec * Lt * 4; i++) { // iterate over all quarks
-    reinterpret_cast<std::complex<double> *>(host_sinks)[i] = hostSink[i];
+    {
+      const auto &z = hostSink[i];
+      reinterpret_cast<std::complex<double> *>(host_sinks)[i]
+        = std::complex<double>(quda::to_double(std::real(z)), quda::to_double(std::imag(z)));
+    }
   }
 }

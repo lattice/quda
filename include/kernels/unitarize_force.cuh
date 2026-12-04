@@ -18,14 +18,13 @@ namespace quda {
 
   namespace fermion_force {
 
-    template <typename Float_, int nColor_, QudaReconstructType recon_, QudaGaugeFieldOrder order = QUDA_NATIVE_GAUGE_ORDER>
+    template <typename Float_, int nColor_, QudaReconstructType recon_>
     struct UnitarizeForceArg : kernel_param<> {
       using Float = Float_;
       static constexpr int nColor = nColor_;
       static constexpr QudaReconstructType recon = recon_;
-      // use long form here to allow specification of order
-      typedef typename gauge_mapper<Float,QUDA_RECONSTRUCT_NO,2*nColor*nColor,QUDA_STAGGERED_PHASE_NO,gauge::default_huge_alloc, QUDA_GHOST_EXCHANGE_INVALID,false,order>::type F;
-      typedef typename gauge_mapper<Float,QUDA_RECONSTRUCT_NO,2*nColor*nColor,QUDA_STAGGERED_PHASE_NO,gauge::default_huge_alloc, QUDA_GHOST_EXCHANGE_INVALID,false,order>::type G;
+      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type F;
+      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type G;
       F force;
       const F force_old;
       const G u;
@@ -342,7 +341,7 @@ namespace quda {
 
       __device__ __host__ void operator()(int x_cb, int parity)
       {
-        using real = typename Arg::Float;
+        using real = typename mapper<typename Arg::Float>::type;
 
         // This part of the calculation is always done in double precision
         Matrix<complex<double>,3> v, result, oprod;

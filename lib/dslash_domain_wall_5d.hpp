@@ -18,18 +18,19 @@ namespace quda
     using Dslash = Dslash<domainWall5D, Arg>;
     using Dslash::arg;
     using Dslash::in;
+    const GaugeField &U;
 
   public:
     DomainWall5D(Arg &arg, cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                 const ColorSpinorField &halo) :
-      Dslash(arg, out, in, halo)
+                 const ColorSpinorField &halo, const GaugeField &U) :
+      Dslash(arg, out, in, halo), U(U)
     {
     }
 
     void apply(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      Dslash::setParam(tp);
+      Dslash::setParam(tp, U);
       Dslash::template instantiate<packShmem>(tp, stream);
     }
 
@@ -66,17 +67,16 @@ namespace quda
   };
 
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon> struct DomainWall5DApply {
-    template <bool distance_pc>
     DomainWall5DApply(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                      cvector_ref<const ColorSpinorField> &x, const GaugeField &U, double a, double m_f, int parity,
-                      bool dagger, const int *comm_override, DistanceType<distance_pc>, TimeProfile &profile)
+                      cvector_ref<const ColorSpinorField> &x, const GaugeField &U, real_t a, real_t m_f, int parity,
+                      bool dagger, const int *comm_override, TimeProfile &profile)
     {
       constexpr int nDim = 5;
       auto halo = ColorSpinorField::create_comms_batch(in);
       DomainWall5DArg<Float, nColor, nDim, DDArg, recon> arg(out, in, halo, U, a, m_f, a != 0.0, x, parity, dagger,
                                                              comm_override);
-      DomainWall5D<decltype(arg)> dwf(arg, out, in, halo);
-      dslash::DslashPolicyTune<decltype(dwf)> policy(dwf, in, halo, profile);
+      DomainWall5D<decltype(arg)> dwf(arg, out, in, halo, U);
+      dslash::DslashPolicyTune<decltype(dwf)> policy(dwf, out, in, halo, profile);
     }
   };
 

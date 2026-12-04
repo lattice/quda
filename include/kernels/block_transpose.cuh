@@ -46,7 +46,7 @@ namespace quda
 
   template <typename Arg> struct BlockTransposeKernelOps {
     struct CacheDims {
-      static constexpr dim3 dims(dim3 block)
+      template <typename... Args> static constexpr dim3 dims(dim3 block, const Args &...)
       {
         block.x += 1;
         block.z = 1;
@@ -73,7 +73,8 @@ namespace quda
         - V: spatial -> spin/color -> nVec
         The transpose uses shared memory to avoid strided memory accesses.
      */
-    __device__ __host__ inline void operator()(int x_cb, int)
+    template <bool allthreads = false> // true if all threads in block will enter, even if out of range
+    __device__ __host__ inline void operator()(int x_cb, int, bool = true)
     {
       int parity_color = target::block_idx().z;
       int color = parity_color % Arg::nColor;
@@ -133,11 +134,15 @@ namespace quda
         {
           int v_ = thread_idx % arg.block_y;
           int x_ = thread_idx / arg.block_y;
-          if (x_ + x_offset < arg.volume_cb && v_ + v_offset < arg.actual_nvec) {
-            color_spinor_t color_spinor = cache.load(x_, v_);
-            if constexpr (Arg::nSpin == 4 && Arg::from_to_non_rel) {
-              color_spinor.toRel();
-              color_spinor *= rsqrt(static_cast<typename Arg::real>(2.0));
+          if (x_ + x_offset < arg.volume_cb && v_ + v_offset < Arg::nVec) {
+            // ColorSpinor initializes to zero; only valid columns have data in the cache.
+            color_spinor_t color_spinor;
+            if (v_ + v_offset < arg.actual_nvec) {
+              color_spinor = cache.load(x_, v_);
+              if constexpr (Arg::nSpin == 4 && Arg::from_to_non_rel) {
+                color_spinor.toRel();
+                color_spinor *= rsqrt(static_cast<typename Arg::real>(2.0));
+              }
             }
 #pragma unroll
             for (int spin = 0; spin < Arg::nSpin; spin++) {
