@@ -443,8 +443,10 @@ namespace quda
     template <class U = T>
     std::enable_if_t<std::is_same_v<std::remove_const_t<U>, ColorSpinorField>, bool> isNative() const
     {
-      for (auto i = 0u; i < vector::size(); i++)
-        if (!operator[](i).isNative()) errorQuda("Non-native field detected %u", i);
+      // all fields must agree; a uniformly non-native batch is valid and simply returns false
+      for (auto i = 1u; i < vector::size(); i++)
+        if (operator[](i - 1).isNative() != operator[](i).isNative())
+          errorQuda("Mixed native / non-native fields detected %u", i);
       return operator[](0).isNative();
     }
 
