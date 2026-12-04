@@ -5,7 +5,6 @@
 #include <index_helper.cuh>
 #include <array.h>
 #include <reduction_kernel.h>
-#include <instantiate.h>
 
 namespace quda {
 
@@ -104,8 +103,7 @@ namespace quda {
   template <typename store_t, int nColor_, QudaReconstructType recon_>
   struct GaugePolyakovLoopProductArg : public kernel_param<> {
     using real = typename mapper<store_t>::type;
-    // double when it is enabled, otherwise the precision of U, matching the field allocated in gaugePolyakovLoop
-    using AccumFloat = std::conditional_t<is_enabled(QUDA_DOUBLE_PRECISION), double, store_t>;
+    using AccumFloat = double;
     static constexpr int nColor = nColor_;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
