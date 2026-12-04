@@ -3,6 +3,23 @@
 
 namespace quda {
 
+  namespace {
+    /**
+       @brief Set Nvec_actual on a (cached) temporary, including its even / odd
+       sub-fields, since these are created with the value from when the
+       cached field was first allocated and would otherwise be stale
+       (e.g., if the cached field is being reused with a smaller tile).
+    */
+    void set_nvec_actual(ColorSpinorField &f, int n)
+    {
+      f.Nvec_actual(n);
+      if (f.SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+        f.Even().Nvec_actual(n);
+        f.Odd().Nvec_actual(n);
+      }
+    }
+  } // namespace
+
   template <typename T> std::map<FieldKey<T>, std::stack<T>> FieldTmp<T>::cache;
 
   template <typename T> FieldTmp<T>::FieldTmp(const T &a) : key(FieldKey(a))
@@ -21,7 +38,7 @@ namespace quda {
     // ensure meta data matches on the produced temporary
     if constexpr (std::is_same_v<T, ColorSpinorField>) {
       tmp.GammaBasis(a.GammaBasis());
-      tmp.Nvec_actual(a.Nvec_actual());
+      set_nvec_actual(tmp, a.Nvec_actual());
     }
   }
 
@@ -56,7 +73,7 @@ namespace quda {
     // ensure meta data matches on the produced temporary
     if constexpr (std::is_same_v<T, ColorSpinorField>) {
       tmp.GammaBasis(param.gammaBasis);
-      tmp.Nvec_actual(param.nVec_actual);
+      set_nvec_actual(tmp, param.nVec_actual);
     }
   }
 

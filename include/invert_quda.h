@@ -380,6 +380,26 @@ namespace quda {
   class Solver {
 
   protected:
+    /**
+       @brief Propagate the actual (non-zero-padded) number of packed
+       vectors of b to persistent workspace fields.  Workspace fields
+       are only recreated when they become incompatible with b, and
+       compatibility ignores Nvec_actual, so without this they retain
+       the value from the first solve (e.g., from a larger tile).
+       @param[in] b Source field whose Nvec_actual we propagate
+       @param[in,out] vs Workspace field vectors (or vectors of vectors) to update
+    */
+    template <typename... Vs> static void update_nvec_actual(const ColorSpinorField &b, Vs &...vs)
+    {
+      auto set = [n = b.Nvec_actual()](auto &&self, auto &v) -> void {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(v)>, ColorSpinorField>)
+          v.Nvec_actual(n);
+        else
+          for (auto &w : v) self(self, w);
+      };
+      (set(set, vs), ...);
+    }
+
     const DiracMatrix &mat;
     const DiracMatrix &matSloppy;
     const DiracMatrix &matPrecon;

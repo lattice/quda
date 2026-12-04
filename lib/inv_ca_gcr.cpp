@@ -62,6 +62,8 @@ namespace quda
       if (!param.is_preconditioner) getProfile().TPSTOP(QUDA_PROFILE_INIT);
       init = true;
     } // init
+
+    update_nvec_actual(b[0], r, p, q);
   }
 
   void CAGCR::solve(std::vector<complex_t> &psi_, cvector_ref<ColorSpinorField> &q, ColorSpinorField &b)

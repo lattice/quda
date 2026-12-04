@@ -30,6 +30,8 @@ namespace quda
       resize(ye, b.size(), csParam);
       init = true;
     }
+
+    update_nvec_actual(b[0], xe, ye);
   }
 
   cvector_ref<const ColorSpinorField> CGNE::get_residual()

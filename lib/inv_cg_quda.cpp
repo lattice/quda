@@ -56,6 +56,8 @@ namespace quda {
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
     }
 
+    update_nvec_actual(b[0], y, r, rnew, p, Ap, r_sloppy, x_sloppy);
+
     // need to reset x_sloppy every solve
     if (!param.use_sloppy_partial_accumulator) create_alias(x_sloppy, x);
   }
