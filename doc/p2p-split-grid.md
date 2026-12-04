@@ -81,18 +81,15 @@ mpirun --oversubscribe -np 4 /path/to/build/tests/dslash_test \
   --nsrc 1 --gtest_filter=DslashTest.communicator_halo_phase_restore
 ```
 
-For the actual split/global transition matrix, use fresh results directories:
-
-```sh
-python3 tests/p2p_split_grid_test.py /path/to/build /path/to/results4 --ranks 4
-python3 tests/p2p_split_grid_test.py /path/to/build /path/to/results8 --ranks 8
-```
-
-Each matrix covers row/column ordering, T/X splits, all valid mask/force
-combinations, uniform/heterogeneous islands, explicit all-peer/no-peer
-controls, and cold/warm disk tuning caches. `--local-dim` and `--sources`
-vary the local lattice size and restored-global RHS count. Numerical tests
-use GDR disabled and explicitly select outer dslash policy 0.
+The actual split/global transition is run by the `dslash_wilson_splitgrid_islands`
+ctest (`split_grid_policy_restore` with uneven islands) and, for the phase
+reset, `dslash_wilson_islands`; `p2p_islands_test` sweeps every valid split.
+Earlier development used a script that also covered row/column ordering, T/X
+splits, all valid mask/force combinations, uniform/heterogeneous islands,
+explicit all-peer/no-peer controls, cold/warm disk tuning caches, and varied
+local lattice size and restored-global RHS count; it has been replaced by the
+ctests (and is in the git history). Numerical tests used GDR disabled and
+explicitly selected outer dslash policy 0.
 
 The available hardware is one L4 shared by MPS ranks, not four/eight physical
 GPUs. These tests do not establish HIP/QMP, CUDA-aware MPI, or MG correctness.
@@ -100,6 +97,8 @@ The mechanism matches the transition/P2P/mapping sensitivity reported for
 Colin's application, but his Laplace/MG sequence remains to be tested.
 
 ## Completed transition matrix
+
+These results were produced by the script mentioned above, since replaced by the ctests.
 
 Both the four-rank and eight-rank matrices passed all 128 invocations each
 (256 total), each invocation containing two split/global cycles. Each of

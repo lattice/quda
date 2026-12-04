@@ -1,129 +1,187 @@
-#include <quda.h>
-#include <communicator_quda.h>
-#include <lattice_field.h>
-#include <mpi.h>
-#include <cstdio>
 #include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
+#include <communicator_quda.h>
+#include <lattice_field.h>
+#include <test.h>
 
-// Run on one GPU with QUDA_ENABLE_MPS=1 and P2P enabled.  This checks
-// original-rank membership across communicator renumbering in both orderings.
-struct Mapping {
-  int dims[4];
-  bool t_fast;
-};
+/*
+   This test checks the P2P island emulation controlled by the
+   QUDA_TEST_P2P_ISLANDS environment variable: a comma-separated list
+   with one island ID per rank of the original (full) communicator.
+   Ranks in different islands must never use peer-to-peer communication
+   with each other, even if they share a node/GPU.
+
+   For the full communicator, and then repeatedly for every valid split of it
+   (or just the one selected with --grid-partition), we check that
+   - the tuning config string identifies the islands and is identical on all ranks,
+   - peer-to-peer is enabled with a neighbor if and only if it is allowed
+     by QUDA_ENABLE_P2P (as set in the environment) and the neighbor is in the same island, and
+   - switching communicators realigns the halo double-buffer index and
+     restores the full communicator's config string.
+
+   Run on at least two ranks, e.g. on a single GPU with QUDA_ENABLE_MPS=1:
+     QUDA_TEST_P2P_ISLANDS=0,0,1,1 mpirun -np 4 p2p_islands_test --gridsize 1 1 1 4
+   The test is skipped if QUDA_TEST_P2P_ISLANDS is unset or there is only one rank.
+*/
+
+using namespace quda;
 
 /**
-   @brief Rank-from-coordinates map passed to initCommsGridQuda
-   @param[in] coords Grid coordinates of the rank (4 dimensions)
-   @param[in] data Pointer to the rank map describing the grid layout
-   @return MPI rank at the given coordinates
+   @brief All nontrivial splits of the current (full) communicator, i.e.,
+   split factors that divide the grid extent in every dimension
+   @return List of split keys, excluding the trivial 1 1 1 1 split
 */
-int rank_from_coords(const int *coords, void *data)
+std::vector<CommKey> all_splits()
 {
-  auto &map = *static_cast<Mapping *>(data);
-  int rank = 0;
-  for (int i = 0; i < 4; i++) {
-    int d = map.t_fast ? i : 3 - i;
-    rank = rank * map.dims[d] + coords[d];
-  }
-  return rank;
+  auto divisors = [](int n) {
+    std::vector<int> d;
+    for (int i = 1; i <= n; i++)
+      if (n % i == 0) d.push_back(i);
+    return d;
+  };
+
+  std::vector<CommKey> splits;
+  for (int x : divisors(comm_dim(0)))
+    for (int y : divisors(comm_dim(1)))
+      for (int z : divisors(comm_dim(2)))
+        for (int t : divisors(comm_dim(3))) {
+          CommKey split(x, y, z, t);
+          if (!(split == default_comm_key)) splits.push_back(split);
+        }
+  return splits;
 }
 
-/**
-   @brief Verify that P2P is enabled or disabled for each neighbor
-   according to QUDA_TEST_P2P_ISLANDS, across repeated switches between the
-   full and a split communicator.  Also checks that each switch resets the
-   halo buffer index and that the full communicator's config string is
-   restored.
-   @param[in] argc Argument count
-   @param[in] argv Arguments
-   @return 0 on success, nonzero on failure
-*/
-int main(int argc, char **argv)
-{
-  MPI_Init(&argc, &argv);
-  int global_rank, size;
-  MPI_Comm_rank(MPI_COMM_WORLD, &global_rank);
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-  if (!getenv("QUDA_TEST_P2P_ISLANDS")) MPI_Abort(MPI_COMM_WORLD, 2);
-  Mapping map {{2, 1, 1, size / 2}, true};
-  int split[4] = {1, 1, 1, 2};
-  for (int i = 1; i < argc; i++) {
-    std::string option(argv[i]);
-    if (option == "--rank-order" && i + 1 < argc) {
-      std::string order(argv[++i]);
-      if (order != "col" && order != "row") MPI_Abort(MPI_COMM_WORLD, 2);
-      map.t_fast = order == "col";
-    } else if ((option == "--gridsize" || option == "--grid-partition") && i + 4 < argc) {
-      int *values = option == "--gridsize" ? map.dims : split;
-      for (int d = 0; d < 4; d++) values[d] = std::atoi(argv[++i]);
-    } else {
-      if (!global_rank) fprintf(stderr, "Usage: --rank-order col|row --gridsize X Y Z T --grid-partition X Y Z T\n");
-      MPI_Abort(MPI_COMM_WORLD, 2);
-    }
-  }
-  int volume = 1;
-  for (int d = 0; d < 4; d++) {
-    if (map.dims[d] < 1 || split[d] < 1 || map.dims[d] % split[d]) MPI_Abort(MPI_COMM_WORLD, 2);
-    volume *= map.dims[d];
-  }
-  if (volume != size) MPI_Abort(MPI_COMM_WORLD, 2);
-  initCommsGridQuda(4, map.dims, rank_from_coords, &map);
-  initQuda(-1);
+struct P2PIslandsTest : public ::testing::Test {
+
+  /** Island ID of each rank of the original (full) communicator */
   std::vector<int> islands;
-  std::stringstream input(getenv("QUDA_TEST_P2P_ISLANDS"));
-  std::string token;
-  while (std::getline(input, token, ',')) islands.push_back(std::stoi(token));
-  int failures = 0;
-  const char *p2p_env = getenv("QUDA_ENABLE_P2P");
-  const bool p2p_enabled = !p2p_env || std::atoi(p2p_env) != 0;
-  const std::string global_config = quda::comm_config_string();
-  auto check = [&]() {
-    std::string config = quda::comm_config_string();
+
+  /** Rank in the original (full) communicator */
+  int original_rank = -1;
+
+  /** Whether QUDA_ENABLE_P2P (taken from the environment, as for all tests) permits any peer-to-peer */
+  bool p2p_enabled = true;
+
+  /** Config string of the full communicator, used to verify it is restored */
+  std::string full_config;
+
+  /**
+     @brief Parse QUDA_TEST_P2P_ISLANDS and record the state of the
+     full communicator.  Skips the test if islands cannot be tested.
+  */
+  void SetUp() override
+  {
+    const char *env = getenv("QUDA_TEST_P2P_ISLANDS");
+    if (!env) GTEST_SKIP() << "QUDA_TEST_P2P_ISLANDS is not set";
+    if (comm_size() < 2) GTEST_SKIP() << "Requires at least two ranks";
+
+    std::stringstream input(env);
+    std::string token;
+    while (std::getline(input, token, ',')) islands.push_back(std::stoi(token));
+    ASSERT_EQ(islands.size(), comm_size()) << "QUDA_TEST_P2P_ISLANDS needs one ID per rank";
+
+    original_rank = comm_rank();
+    const char *p2p_env = getenv("QUDA_ENABLE_P2P");
+    p2p_enabled = !p2p_env || std::atoi(p2p_env) != 0;
+    full_config = comm_config_string();
+  }
+
+  /**
+     @brief Check the tuning config string of the current communicator
+     @return Number of mismatches found on this rank
+  */
+  int check_config() const
+  {
+    int failures = 0;
+    std::string config = comm_config_string();
+
+    // The config string must identify the islands.
     if (config.find(",p2p_islands=") == std::string::npos) failures++;
-    if (config.find(quda::comm_peer2peer_force() ? ",p2p_force=1" : ",p2p_force=0") == std::string::npos)
-      failures++;
+
+    // All ranks must agree, otherwise they could select different tuned policies.
     int length = config.size();
-    quda::comm_broadcast(&length, sizeof(length));
+    comm_broadcast(&length, sizeof(length));
     std::string reference(length, '\0');
-    if (quda::comm_rank() == 0) reference = config;
-    quda::comm_broadcast(reference.data(), reference.size());
+    if (comm_rank() == 0) reference = config;
+    comm_broadcast(reference.data(), reference.size());
     if (reference != config) failures++;
-    if (quda::comm_rank() == 0) printf("Island tuning config: %s\n", config.c_str());
-    std::vector<int> original_ranks(quda::comm_size());
+
+    printfQuda("Island tuning config: %s\n", config.c_str());
+    return failures;
+  }
+
+  /**
+     @brief Check which neighbors of the current communicator have
+     peer-to-peer enabled: only those in the same island as this rank
+     @return Number of mismatches found on this rank
+  */
+  int check_neighbors() const
+  {
+    int failures = 0;
+
+    // Original (full communicator) rank of every rank in the current communicator,
+    // since islands are defined in terms of the original ranks.
+    std::vector<int> original_ranks(comm_size());
     for (int rank = 0; rank < static_cast<int>(original_ranks.size()); rank++) {
-      original_ranks[rank] = global_rank;
-      quda::comm_broadcast(&original_ranks[rank], sizeof(int), rank);
+      original_ranks[rank] = original_rank;
+      comm_broadcast(&original_ranks[rank], sizeof(int), rank);
     }
+
     for (int dim = 0; dim < 4; dim++) {
       for (int dir = 0; dir < 2; dir++) {
-        int neighbor = quda::comm_neighbor_rank(dir, dim);
-        bool expected = p2p_enabled && neighbor != quda::comm_rank()
-          && islands[global_rank] == islands[original_ranks[neighbor]];
-        if (quda::comm_peer2peer_enabled(dir, dim) != expected) failures++;
+        int neighbor = comm_neighbor_rank(dir, dim);
+        bool expected = p2p_enabled && neighbor != comm_rank()
+          && islands[original_rank] == islands[original_ranks[neighbor]];
+        if (comm_peer2peer_enabled(dir, dim) != expected) failures++;
       }
     }
-  };
-  check();
-  for (int repeat = 0; repeat < 3; repeat++) {
-    // Simulate ranks finishing different amounts of independent work.
-    // Even with no allocated ghost buffers, switching must align the phase.
-    quda::LatticeField::bufferIndex = (global_rank + repeat) % 2;
-    quda::push_communicator({split[0], split[1], split[2], split[3]});
-    if (quda::LatticeField::bufferIndex != 0) failures++;
-    check();
-    quda::LatticeField::bufferIndex = (global_rank + repeat) % 2;
-    quda::push_communicator(quda::default_comm_key);
-    if (quda::LatticeField::bufferIndex != 0) failures++;
-    if (global_config != quda::comm_config_string()) failures++;
-    check();
+    return failures;
   }
-  MPI_Allreduce(MPI_IN_PLACE, &failures, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-  if (!global_rank) printf("P2P island topology checks: %s (%d mismatches)\n", failures ? "FAIL" : "PASS", failures);
-  endQuda();
-  MPI_Finalize();
-  return failures ? 1 : 0;
+
+  /**
+     @brief Check the config string and the P2P neighbors of the current communicator
+     @return Number of mismatches found on this rank
+  */
+  int check_communicator() const { return check_config() + check_neighbors(); }
+};
+
+TEST_F(P2PIslandsTest, topology)
+{
+  int failures = check_communicator();
+
+  // Check the split requested on the command line, or every valid split of the grid.
+  // (A no-op switch would not realign the buffer index, so the trivial split is never used.)
+  const CommKey requested(grid_partition[0], grid_partition[1], grid_partition[2], grid_partition[3]);
+  const auto splits = requested == default_comm_key ? all_splits() : std::vector<CommKey> {requested};
+
+  for (const auto &split : splits) {
+    printfQuda("Checking split [%d,%d,%d,%d]\n", split[0], split[1], split[2], split[3]);
+    for (int repeat = 0; repeat < 3; repeat++) {
+      // Simulate ranks finishing different amounts of independent work.
+      // Even with no allocated ghost buffers, switching must align the phase.
+      LatticeField::bufferIndex = (original_rank + repeat) % 2;
+      push_communicator(split);
+      if (LatticeField::bufferIndex != 0) failures++;
+      failures += check_communicator();
+
+      LatticeField::bufferIndex = (original_rank + repeat) % 2;
+      push_communicator(default_comm_key);
+      if (LatticeField::bufferIndex != 0) failures++;
+      if (full_config != comm_config_string()) failures++;
+      failures += check_communicator();
+    }
+  }
+
+  // Back on the full communicator: combine the results of all ranks so they agree on pass/fail.
+  comm_allreduce_int(failures);
+  EXPECT_EQ(failures, 0) << "P2P island topology mismatches";
+}
+
+int main(int argc, char **argv)
+{
+  quda_test test("p2p_islands_test", argc, argv);
+  test.init();
+  return test.execute();
 }

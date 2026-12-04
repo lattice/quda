@@ -32,12 +32,6 @@ endif()
 
 set(TEST_LIBS quda_test)
 
-if(QUDA_MPI)
-  add_executable(p2p_islands_test EXCLUDE_FROM_ALL p2p_islands_test.cpp)
-  target_link_libraries(p2p_islands_test PRIVATE QUDA::quda MPI::MPI_CXX)
-  target_include_directories(p2p_islands_test PRIVATE $<TARGET_PROPERTY:quda_cpp,INCLUDE_DIRECTORIES>)
-endif()
-
 # custom target for building all tests (useful if QUDA_BUILD_ALL_TESTS is OFF)
 add_custom_target(all_tests)
 
@@ -320,6 +314,13 @@ if(QUDA_DIRAC_CLOVER OR QUDA_DIRAC_TWISTED_CLOVER OR QUDA_DIRAC_NDEG_TWISTED_CLO
   target_link_libraries(clover_force_test ${TEST_LIBS})
   quda_checkbuildtest(clover_force_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS clover_force_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(QUDA_MPI OR QUDA_QMP)
+  add_executable(p2p_islands_test p2p_islands_test.cpp)
+  target_link_libraries(p2p_islands_test ${TEST_LIBS})
+  quda_checkbuildtest(p2p_islands_test QUDA_BUILD_ALL_TESTS)
+  install(TARGETS p2p_islands_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 add_executable(gauge_alg_test gauge_alg_test.cpp)
@@ -1765,3 +1766,81 @@ endif()
 add_test(NAME tune_test
          COMMAND  ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:tune_test> ${MPIEXEC_POSTFLAGS}
                    --gtest_output=xml:tune_test.xml)
+
+# P2P island emulation (QUDA_TEST_P2P_ISLANDS): ranks in different islands must not use peer-to-peer
+# communication with each other. Needs at least two ranks. Island layout and rank order are fixed at
+# initialization, so each combination is a separate launch. (p2p_islands_test itself sweeps all valid
+# grid splits.) QUDA_ENABLE_P2P, QUDA_ENABLE_P2P_FORCE and QUDA_ENABLE_GDR are taken from the environment,
+# as for all other tests.
+if((QUDA_MPI OR QUDA_QMP) AND QUDA_TEST_NUM_PROCS GREATER 1)
+  math(EXPR P2P_TEST_LAST_RANK "${QUDA_TEST_NUM_PROCS} - 1")
+
+  # Island IDs, one per rank, for a layout:
+  #   size<N>: contiguous islands of N ranks, isolated: every rank is its own island,
+  #   heterogeneous: the last rank is in a different island from all the others.
+  function(p2p_test_islands layout result)
+    set(ids "")
+    foreach(rank RANGE ${P2P_TEST_LAST_RANK})
+      if("${layout}" STREQUAL "isolated")
+        set(island ${rank})
+      elseif("${layout}" STREQUAL "heterogeneous")
+        if(rank EQUAL P2P_TEST_LAST_RANK)
+          set(island 1)
+        else()
+          set(island 0)
+        endif()
+      else()
+        string(REGEX REPLACE "^size" "" size ${layout})
+        math(EXPR island "${rank} / ${size}")
+      endif()
+      list(APPEND ids ${island})
+    endforeach()
+    list(JOIN ids "," ids)
+    set(${result} ${ids} PARENT_SCOPE)
+  endfunction()
+
+  # Register p2p_islands_test for an island layout and rank order (col: T fastest, row: X fastest).
+  function(p2p_islands_test layout order)
+    set(name p2p_islands_test_${layout}_${order})
+    p2p_test_islands(${layout} islands)
+    add_test(NAME ${name}
+             COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:p2p_islands_test> ${MPIEXEC_POSTFLAGS}
+                     --rank-order ${order}
+                     --gtest_output=xml:${name}.xml)
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "QUDA_TEST_P2P_ISLANDS=${islands}")
+  endfunction()
+
+  # Pairs of ranks pair up different neighbors for the two rank orders; the others are order independent.
+  p2p_islands_test(size2 col)
+  p2p_islands_test(size2 row)
+  p2p_islands_test(heterogeneous col)
+  p2p_islands_test(isolated col)
+
+  # Larger islands, when there are enough ranks for more than one island of that size.
+  foreach(size 4 8)
+    if(QUDA_TEST_NUM_PROCS GREATER ${size})
+      p2p_islands_test(size${size} col)
+    endif()
+  endforeach()
+
+  # Wilson dslash against the CPU reference with islands: halo exchanges must stay correct with a mix of
+  # P2P and MPI faces, and policies must be restored when returning from a split grid.
+  if(QUDA_DIRAC_WILSON AND TARGET dslash_test)
+    p2p_test_islands(size2 islands_size2)
+    add_test(NAME dslash_wilson_islands
+             COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:dslash_test> ${MPIEXEC_POSTFLAGS}
+                     --dim 4 4 4 4 --prec single --recon 18 --niter 2
+                     --gtest_filter=DslashTest.verify:DslashTest.communicator_halo_phase_restore
+                     --gtest_output=xml:dslash_wilson_islands.xml)
+    set_tests_properties(dslash_wilson_islands PROPERTIES ENVIRONMENT "QUDA_TEST_P2P_ISLANDS=${islands_size2}")
+
+    p2p_test_islands(heterogeneous islands_heterogeneous)
+    add_test(NAME dslash_wilson_splitgrid_islands
+             COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:dslash_test> ${MPIEXEC_POSTFLAGS}
+                     --dim 4 4 4 4 --prec single --recon 18 --nsrc ${QUDA_TEST_NUM_PROCS}
+                     --gtest_filter=DslashTest.split_grid_policy_restore
+                     --gtest_output=xml:dslash_wilson_splitgrid_islands.xml)
+    set_tests_properties(dslash_wilson_splitgrid_islands PROPERTIES ENVIRONMENT
+      "QUDA_TEST_P2P_ISLANDS=${islands_heterogeneous};QUDA_TEST_GRID_PARTITION=$ENV{QUDA_TEST_GRID_SIZE}")
+  endif()
+endif()

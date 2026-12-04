@@ -35,43 +35,53 @@ no eligible peers, ordinary MPI remains available even with force set.
 GDR no longer implicitly forces P2P. The cached configuration includes
 `,p2p_force=0|1`, separating tuning entries for the two policy sets.
 
-Build `p2p_islands_test` in an MPI build. On one GPU:
+`p2p_islands_test` is built in MPI (or QMP) builds. When `QUDA_TEST_GRID_SIZE`
+selects at least two ranks, `ctest` runs it for each of these combinations,
+which are fixed at initialization and so need their own launch:
+
+| Island layout | Rank order |
+|---|---|
+| pairs of ranks | col |
+| pairs of ranks | row |
+| last rank apart from the rest | col |
+| every rank isolated | col |
+
+With more than 4 (or 8) ranks, islands of 4 (or 8) ranks are also run. The
+test names encode the combination, e.g. `p2p_islands_test_heterogeneous_col`.
+`QUDA_ENABLE_P2P`, `QUDA_ENABLE_P2P_FORCE` and `QUDA_ENABLE_GDR` are taken from
+the environment, as for all other tests: the test expects P2P to be disabled
+between islands (and everywhere if `QUDA_ENABLE_P2P=0`) whatever they are.
+Two further tests run Wilson `dslash_test` against the CPU reference
+with islands: `dslash_wilson_islands` (`verify` and
+`communicator_halo_phase_restore`) and `dslash_wilson_splitgrid_islands`
+(`split_grid_policy_restore`, with uneven islands).
+To run `p2p_islands_test` by hand on one GPU:
 
 ```sh
 export QUDA_ENABLE_MPS=1 QUDA_ENABLE_GDR=0 QUDA_ENABLE_P2P=3
 export QUDA_TEST_P2P_ISLANDS=0,0,1,1
-mpirun -np 4 ./tests/p2p_islands_test --rank-order col
-mpirun -np 4 ./tests/p2p_islands_test --rank-order row
+mpirun -np 4 ./tests/p2p_islands_test --gridsize 2 1 1 2 --rank-order col
+mpirun -np 4 ./tests/p2p_islands_test --gridsize 2 1 1 2 --rank-order row
 ```
 
-This test checks every neighbor's P2P eligibility on the original grid and
-after three split/restore cycles. It accepts `--gridsize X Y Z T`,
-`--grid-partition X Y Z T`, and the existing QUDA ordering convention:
-`--rank-order col` means T-fastest; `--rank-order row` means X-fastest.
-The default grid is `2 1 1 N/2`, split `1 1 1 2`, ordering `col`.
-It assumes all processes share one GPU and P2P is enabled. Use the existing
-dslash and inversion tests to validate actual halo exchanges and residuals.
+This is a standard gtest on the QUDA test infrastructure and accepts the
+usual options: `--gridsize X Y Z T`, `--grid-partition X Y Z T`, and
+`--rank-order col|row` (`col` means T-fastest; `row` means X-fastest).
+It checks every neighbor's P2P eligibility on the original grid and after
+three split/restore cycles of every valid split of it (or only of the split
+given with `--grid-partition`). It is skipped
+if `QUDA_TEST_P2P_ISLANDS` is unset or only one rank is used, and it honors
+`QUDA_ENABLE_P2P`. Use the existing dslash and inversion tests to validate
+actual halo exchanges and residuals.
 
-For the eight-rank regression matrix, build `p2p_islands_test` and
-`dslash_test`, start MPS, and run:
-
-```sh
-python3 tests/p2p_islands_matrix.py /path/to/build /path/to/results
-```
-
-The runner emulates eight ranks on one GPU, with contiguous islands of
-sizes 1, 2, 4, and 8. It covers both rank orderings, pure X/Y/Z/T process
-grids, and six mixed grids, including splitting multiple dimensions at
-once and splitting into single-rank subgrids. Each case saves its full log.
-Two independent MPI worlds run at a time (16 total MPS clients).
-The runner defaults to `--p2p 1 --p2p-force 1` to force copy-engine P2P
-on eligible faces; use `--p2p 2` to force remote writes. Use
-`--p2p-force 0` to permit the non-P2P policy. With tuning disabled this
-can choose the non-P2P default even when P2P methods are permitted.
+Earlier development used an eight-rank script that swept island sizes 1, 2,
+4, and 8, both rank orderings, pure-axis and mixed process grids, and the
+mask/force/GDR settings; it has been replaced by the ctests above (and is in
+the git history). The results below were produced by it.
 
 ## Checkpoint validation
 
-The eight-rank matrix passed all 448 cases on the L4 under MPS:
+The eight-rank matrix (since replaced by the ctests) passed all 448 cases on the L4 under MPS:
 256 topology checks (each with three split/restore cycles) and 192
 CPU-reference Wilson dslash checks. Each island size (1, 2, 4, 8) passed
 112 cases, covering both orderings. The largest dslash relative L2 deviation
@@ -143,8 +153,9 @@ restoration of the original string after each split/restore cycle.
 
 ## P2P cleanup validation boundary
 
-The mask/force cleanup is covered by `tests/p2p_force_test.py`: 65 checks
-per run, with four or eight MPS ranks, and 16 distinct policy cache keys.
+The mask/force cleanup was validated by a script (since replaced by the
+ctests above) with 65 checks per run, with four or eight MPS ranks, and 16
+distinct policy cache keys.
 GDR-enabled checks cover startup configuration, not device-buffer MPI traffic.
 These are processes sharing one physical L4, not eight physical GPUs.
 

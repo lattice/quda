@@ -174,8 +174,9 @@ shared autotuning cache confirmed H for `8^4`/col/island-8 and R for
   valid, but numerical runs allowed P2P flag 3 with tuning disabled. That can
   choose the no-P2P default and did not establish forced-P2P numerical
   coverage. The 36 checks above supply that coverage for this process grid.
-  The matrix runner now defaults to `--p2p 1 --p2p-force 1` and accepts
-  `--p2p 2` for forced remote-write coverage.
+  The matrix runner (since replaced by the ctests described in
+  [p2p-islands.md](p2p-islands.md)) defaulted to `--p2p 1 --p2p-force 1` and
+  accepted `--p2p 2` for forced remote-write coverage.
 
 ## Why P2P does not produce a large monotonic speedup here
 
