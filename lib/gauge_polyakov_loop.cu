@@ -158,8 +158,9 @@ namespace quda {
       gParam.geometry = QUDA_SCALAR_GEOMETRY;
 
       // We promote the precision to double to maintain sufficient reproducibility
-      // as a function of the number of ranks in the `t` dimension
-      gParam.setPrecision(QUDA_DOUBLE_PRECISION);
+      // as a function of the number of ranks in the `t` dimension; this must match
+      // GaugePolyakovLoopProductArg::AccumFloat
+      gParam.setPrecision(is_enabled(QUDA_DOUBLE_PRECISION) ? QUDA_DOUBLE_PRECISION : u.Precision());
 
       std::unique_ptr<GaugeField> product_field = std::make_unique<GaugeField>(gParam);
       GaugeField& product_field_ref = reinterpret_cast<GaugeField&>(*product_field.get());
