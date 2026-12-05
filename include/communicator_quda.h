@@ -267,10 +267,11 @@ namespace quda
           enable_p2p_max_access_rank = atoi(enable_p2p_max_access_rank_env);
           if (enable_p2p_max_access_rank < 0)
             errorQuda("Invalid QUDA_ENABLE_P2P_MAX_ACCESS_RANK=%d\n", enable_p2p_max_access_rank);
-          if (getVerbosity() > QUDA_SILENT)
-            printfQuda("Limiting peer-to-peer communication to a maximum access rank of %d (lower ranks have higher "
-                       "bandwidth)\n",
-                       enable_p2p_max_access_rank);
+          // printfQuda needs the communicator, which is still under construction
+          if (getVerbosity() > QUDA_SILENT && rank == 0)
+            printf("Limiting peer-to-peer communication to a maximum access rank of %d (lower ranks have higher "
+                   "bandwidth)\n",
+                   enable_p2p_max_access_rank);
         }
 
         comm_set_neighbor_ranks();
@@ -614,7 +615,7 @@ namespace quda
 
     if (gpuid < 0) {
       int device_count = device::get_device_count();
-      if (device_count == 0) { errorQuda("No devices found"); }
+      if (device_count == 0) { warningQuda("No devices found"); }
 
       // We initialize gpuid if it's still negative.
       gpuid = 0;
@@ -628,7 +629,7 @@ namespace quda
           gpuid = gpuid % device_count;
           printf("MPS enabled, rank=%3d -> gpu=%d\n", comm_rank(), gpuid);
         } else {
-          errorQuda("Too few GPUs available on %s", comm_hostname());
+          warningQuda("Too few GPUs available on %s", comm_hostname());
         }
       }
     } // -ve gpuid

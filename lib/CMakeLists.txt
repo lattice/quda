@@ -720,6 +720,9 @@ endif()
 if(${QUDA_TARGET_TYPE} STREQUAL "SYCL")
   include(targets/sycl/target_sycl.cmake)
 endif()
+if(${QUDA_TARGET_TYPE} STREQUAL "OMPTARGET")
+	include(targets/omptarget/target_omptarget.cmake)
+endif()
 
 # Select CCCL FPMP implementations. These cache variables share the QUDA_FPMP_ prefix
 # so they appear together in ccmake. They are independent: float-float does not require
