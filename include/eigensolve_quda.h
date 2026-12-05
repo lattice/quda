@@ -515,7 +515,10 @@ namespace quda
     int ortho_dim_size;
 
     /**
-       @brief Compute eigenpairs
+       @brief Compute eigenpairs of each 3-d time slice, splitting the grid
+       along the time dimension when it is partitioned.  Eigenvalues are
+       distributed to all ranks of the full communicator on return, including
+       when eigenvectors are loaded from file.
        @param[in] kSpace Krylov vector space
        @param[in] evals Computed eigenvalues
     */
