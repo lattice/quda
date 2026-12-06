@@ -4,6 +4,7 @@
 #include <enum_quda.h>
 #include <util_quda.h>
 #include <quda_internal.h>
+#include "reference_wrapper_helper.h"
 
 namespace quda
 {
@@ -67,21 +68,45 @@ namespace quda
   template <> constexpr bool is_enabled<QUDA_TIFR_GAUGE_ORDER>() { return false; }
   template <> constexpr bool is_enabled<QUDA_TIFR_PADDED_GAUGE_ORDER>() { return false; }
 #endif
+#ifdef BUILD_OPENQCD_INTERFACE
+  template <> constexpr bool is_enabled<QUDA_OPENQCD_GAUGE_ORDER>() { return true; }
+#else
+  template <> constexpr bool is_enabled<QUDA_OPENQCD_GAUGE_ORDER>() { return false; }
+#endif
 
   /**
      @brief Helper function for returning if a given precision is enabled
      @tparam precision The precision requested
      @return True if enabled, false if not
   */
-  constexpr bool is_enabled(QudaPrecision precision) {
+  constexpr bool is_enabled(QudaPrecision precision)
+  {
     switch (precision) {
     case QUDA_DOUBLE_PRECISION: return (QUDA_PRECISION & 8) ? true : false;
     case QUDA_SINGLE_PRECISION: return (QUDA_PRECISION & 4) ? true : false;
-    case QUDA_HALF_PRECISION:   return (QUDA_PRECISION & 2) ? true : false;
-    case QUDA_QUARTER_PRECISION:  return (QUDA_PRECISION & 1) ? true : false;
+    case QUDA_HALF_PRECISION: return (QUDA_PRECISION & 2) ? true : false;
+    case QUDA_QUARTER_PRECISION: return (QUDA_PRECISION & 1) ? true : false;
     default: return false;
     }
   }
+
+  /**
+     @brief precision_type_mapper Struct used to convert QudaPrecision to data-type.
+  */
+  template <QudaPrecision precision> struct precision_type_mapper {
+  };
+  template <> struct precision_type_mapper<QUDA_DOUBLE_PRECISION> {
+    using type = double;
+  };
+  template <> struct precision_type_mapper<QUDA_SINGLE_PRECISION> {
+    using type = float;
+  };
+  template <> struct precision_type_mapper<QUDA_HALF_PRECISION> {
+    using type = short;
+  };
+  template <> struct precision_type_mapper<QUDA_QUARTER_PRECISION> {
+    using type = int8_t;
+  };
 
   /**
      @brief Helper function for returning if a given reconstruct is enabled
@@ -96,9 +121,24 @@ namespace quda
   template <> constexpr bool is_enabled<QUDA_RECONSTRUCT_8>() { return (QUDA_RECONSTRUCT & 1) ? true : false; }
   template <> constexpr bool is_enabled<QUDA_RECONSTRUCT_10>() { return true; }
 
+  /**
+     @brief Helper function for returning if a given domain decomposition is enabled
+     @tparam DD The domain decomposition requested
+     @return True if enabled, false if not
+  */
+  constexpr bool is_enabled(QudaDDType DD)
+  {
+    switch (DD) {
+    case QUDA_DD_NO: return true;
+    case QUDA_DD_RED_BLACK: return (QUDA_DOMAIN_DECOMPOSITION & 1) ? true : false;
+    default: return false;
+    }
+  }
+
   struct ReconstructFull {
     static constexpr std::array<QudaReconstructType, 6> recon
-      = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_12, QUDA_RECONSTRUCT_9, QUDA_RECONSTRUCT_8, QUDA_RECONSTRUCT_10};
+      = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_12,
+         QUDA_RECONSTRUCT_9,  QUDA_RECONSTRUCT_8,  QUDA_RECONSTRUCT_10};
   };
 
   struct ReconstructGauge {
@@ -107,8 +147,13 @@ namespace quda
   };
 
   struct ReconstructWilson {
+#ifdef BUILD_QCD_PLUS_QED
+    static constexpr std::array<QudaReconstructType, 3> recon
+      = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9};
+#else
     static constexpr std::array<QudaReconstructType, 3> recon
       = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12, QUDA_RECONSTRUCT_8};
+#endif
   };
 
   struct ReconstructStaggered {
@@ -159,7 +204,7 @@ namespace quda
   */
   template <template <typename, int, QudaReconstructType> class Apply, typename Recon, typename Float, typename G,
             typename... Args>
-  constexpr void instantiate(G &U, Args &&... args)
+  constexpr void instantiate(G &U, Args &&...args)
   {
     if (U.Ncolor() == 3) {
       constexpr int i = Recon::recon.size() - 1;
@@ -194,6 +239,82 @@ namespace quda
   }
 
   /**
+     @brief Host-side nColor=3 and double/single dispatch. Does not instantiate GPU kernels.
+  */
+  template <typename G, typename Fn> void instantiatePrecisionDS(G &U, Fn &&fn)
+  {
+    if (U.Ncolor() != 3) errorQuda("Unsupported number of colors %d", U.Ncolor());
+    if (U.Precision() == QUDA_DOUBLE_PRECISION) {
+      if constexpr (is_enabled(QUDA_DOUBLE_PRECISION))
+        fn.template operator()<double>();
+      else
+        errorQuda("QUDA_PRECISION=%d does not enable double precision", QUDA_PRECISION);
+    } else if (U.Precision() == QUDA_SINGLE_PRECISION) {
+      if constexpr (is_enabled(QUDA_SINGLE_PRECISION))
+        fn.template operator()<float>();
+      else
+        errorQuda("QUDA_PRECISION=%d does not enable single precision", QUDA_PRECISION);
+    } else {
+      errorQuda("Unsupported precision %d", U.Precision());
+    }
+  }
+
+  /**
+     @brief Host-side reconstruct NO/12 dispatch. Does not instantiate GPU kernels.
+  */
+  template <typename G, typename Fn> void instantiateReconstructNo12(G &U, Fn &&fn)
+  {
+    if (U.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+      if constexpr (is_enabled<QUDA_RECONSTRUCT_NO>())
+        fn.template operator()<QUDA_RECONSTRUCT_NO>();
+      else
+        errorQuda("QUDA_RECONSTRUCT=%d does not enable %d", QUDA_RECONSTRUCT, QUDA_RECONSTRUCT_NO);
+    } else if (U.Reconstruct() == QUDA_RECONSTRUCT_12) {
+      if constexpr (is_enabled<QUDA_RECONSTRUCT_12>())
+        fn.template operator()<QUDA_RECONSTRUCT_12>();
+      else
+        errorQuda("QUDA_RECONSTRUCT=%d does not enable %d", QUDA_RECONSTRUCT, QUDA_RECONSTRUCT_12);
+    } else {
+      errorQuda("Unsupported reconstruct type %d", U.Reconstruct());
+    }
+  }
+
+  /**
+     @brief Host-side reconstruct NO dispatch. Does not instantiate GPU kernels.
+  */
+  template <typename G, typename Fn> void instantiateReconstructNone(G &U, Fn &&fn)
+  {
+    if (U.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+      if constexpr (is_enabled<QUDA_RECONSTRUCT_NO>())
+        fn.template operator()<QUDA_RECONSTRUCT_NO>();
+      else
+        errorQuda("QUDA_RECONSTRUCT=%d does not enable %d", QUDA_RECONSTRUCT, QUDA_RECONSTRUCT_NO);
+    } else {
+      errorQuda("Unsupported reconstruct type %d", U.Reconstruct());
+    }
+  }
+
+  /**
+     @brief Host-side double/single × reconstruct NO/12 dispatch for generated TUs.
+  */
+  template <typename G, typename Fn> void instantiatePrecReconNo12(G &U, Fn &&fn)
+  {
+    instantiatePrecisionDS(U, [&]<typename Float>() {
+      instantiateReconstructNo12(U, [&]<QudaReconstructType recon>() { fn.template operator()<Float, recon>(); });
+    });
+  }
+
+  /**
+     @brief Host-side double/single × reconstruct NO dispatch for generated TUs.
+  */
+  template <typename G, typename Fn> void instantiatePrecReconNone(G &U, Fn &&fn)
+  {
+    instantiatePrecisionDS(U, [&]<typename Float>() {
+      instantiateReconstructNone(U, [&]<QudaReconstructType recon>() { fn.template operator()<Float, recon>(); });
+    });
+  }
+
+  /**
      @brief This instantiate2 function is used to instantiate the
      precisions, with double precision always enabled.  This is a
      temporary addition until we fuse this with the original function
@@ -223,7 +344,7 @@ namespace quda
      @param[in,out] args Any additional arguments required for the computation at hand
   */
   template <template <typename> class Apply, typename C, typename... Args>
-  constexpr void instantiate(C &c, Args &&... args)
+  constexpr void instantiate(C &c, Args &&...args)
   {
     if (c.Precision() == QUDA_DOUBLE_PRECISION) {
       Apply<double>(c, args...);
@@ -259,7 +380,7 @@ namespace quda
      @param[in,out] args Any additional arguments required for the computation at hand
   */
   template <template <typename, int> class Apply, typename F, typename... Args>
-  constexpr void instantiate(F &field, Args &&... args)
+  constexpr void instantiate(F &field, Args &&...args)
   {
     if (field.Precision() == QUDA_DOUBLE_PRECISION) {
       if constexpr (is_enabled(QUDA_DOUBLE_PRECISION))
@@ -284,6 +405,55 @@ namespace quda
     } else {
       errorQuda("Unsupported precision %d\n", field.Precision());
     }
+  }
+
+  /**
+     @brief instantiate_recurse2 function is used to instantiate the
+     precision and number of colors for a class that operates on
+     batches.  If necessary the batches are split up if the set size
+     exceeds the maximum.  This specific variant is for when we have
+     two vector sets.
+     @param[out] out Output ColorSpinorField set
+     @param[in] in Input ColorSpinorField set
+     @param[in,out] args Any additional arguments required for the computation at hand
+  */
+  template <template <typename, int> class Apply, typename O, typename I, typename... Args>
+  constexpr void instantiate_recurse2(cvector_ref<O> &out, cvector_ref<I> &in, Args &&...args)
+  {
+    if (in.size() > get_max_multi_rhs()) {
+      instantiate_recurse2<Apply>(cvector_ref<O> {out.begin(), out.begin() + out.size() / 2},
+                                  cvector_ref<I> {in.begin(), in.begin() + in.size() / 2}, args...);
+      instantiate_recurse2<Apply>(cvector_ref<O> {out.begin() + out.size() / 2, out.end()},
+                                  cvector_ref<I> {in.begin() + in.size() / 2, in.end()}, args...);
+      return;
+    }
+    instantiate<Apply>(out, in, args...);
+  }
+
+  /**
+     @brief instantiate_recurse3 function is used to instantiate the
+     precision and number of colors for a class that operates on
+     batches.  If necessary the batches are split up if the set size
+     exceeds the maximum.  This specific variant is for when we have
+     three vector sets.
+     @param[out] out Output set
+     @param[in] in Input set
+     @param[in] x Auxiliary set
+     @param[in,out] args Any additional arguments required for the computation at hand
+  */
+  template <template <typename, int> class Apply, typename O, typename I, typename X, typename... Args>
+  constexpr void instantiate_recurse3(cvector_ref<O> &out, cvector_ref<I> &in, cvector_ref<X> &x, Args &&...args)
+  {
+    if (in.size() > get_max_multi_rhs()) {
+      instantiate_recurse3<Apply>(cvector_ref<O> {out.begin(), out.begin() + out.size() / 2},
+                                  cvector_ref<I> {in.begin(), in.begin() + in.size() / 2},
+                                  cvector_ref<X> {x.begin(), x.begin() + x.size() / 2}, args...);
+      instantiate_recurse3<Apply>(cvector_ref<O> {out.begin() + out.size() / 2, out.end()},
+                                  cvector_ref<I> {in.begin() + in.size() / 2, in.end()},
+                                  cvector_ref<X> {x.begin() + x.size() / 2, x.end()}, args...);
+      return;
+    }
+    instantiate<Apply>(out, in, x, args...);
   }
 
   /**
@@ -357,7 +527,7 @@ namespace quda
      computation at hand
   */
   template <template <typename> class Apply, typename F, typename... Args>
-  constexpr void instantiatePrecision(F &field, Args &&... args)
+  constexpr void instantiatePrecision(F &field, Args &&...args)
   {
     if (!is_enabled(field.Precision()) && field.Precision() != QUDA_DOUBLE_PRECISION)
       errorQuda("QUDA_PRECISION=%d does not enable %d precision", QUDA_PRECISION, field.Precision());
@@ -392,7 +562,7 @@ namespace quda
      computation at hand
   */
   template <template <typename, typename> class Apply, typename T, typename F, typename... Args>
-  constexpr void instantiatePrecision2(F &field, Args &&... args)
+  constexpr void instantiatePrecision2(F &field, Args &&...args)
   {
     if (!is_enabled(field.Precision()) && field.Precision() != QUDA_DOUBLE_PRECISION)
       errorQuda("QUDA_PRECISION=%d does not enable %d precision", QUDA_PRECISION, field.Precision());
@@ -490,16 +660,63 @@ namespace quda
     }
   }
 
-  // these are used in dslash.h
+  /**
+     @brief Helper function for returning if a given dslash type is enabled
+     @tparam dslash_type The dslash_type requested
+     @return True if enabled, false if not
+  */
+  template <QudaDslashType dslash_type> constexpr bool is_enabled() { return false; }
+#ifdef GPU_WILSON_DIRAC
+  template <> constexpr bool is_enabled<QUDA_WILSON_DSLASH>() { return true; }
+#endif
+#ifdef GPU_CLOVER_DIRAC
+  template <> constexpr bool is_enabled<QUDA_CLOVER_WILSON_DSLASH>() { return true; }
+#endif
+#ifdef GPU_CLOVER_HASENBUSCH_TWIST
+  template <> constexpr bool is_enabled<QUDA_CLOVER_HASENBUSCH_TWIST_DSLASH>() { return true; }
+#endif
+#ifdef GPU_DOMAIN_WALL_DIRAC
+  template <> constexpr bool is_enabled<QUDA_DOMAIN_WALL_DSLASH>() { return true; }
+  template <> constexpr bool is_enabled<QUDA_DOMAIN_WALL_4D_DSLASH>() { return true; }
+  template <> constexpr bool is_enabled<QUDA_MOBIUS_DWF_DSLASH>() { return true; }
+  template <> constexpr bool is_enabled<QUDA_MOBIUS_DWF_EOFA_DSLASH>() { return true; }
+#endif
+#ifdef GPU_STAGGERED_DIRAC
+  template <> constexpr bool is_enabled<QUDA_STAGGERED_DSLASH>() { return true; }
+  template <> constexpr bool is_enabled<QUDA_ASQTAD_DSLASH>() { return true; }
+#endif
+#ifdef GPU_TWISTED_MASS_DIRAC
+  template <> constexpr bool is_enabled<QUDA_TWISTED_MASS_DSLASH>() { return true; }
+#endif
+#ifdef GPU_TWISTED_CLOVER_DIRAC
+  template <> constexpr bool is_enabled<QUDA_TWISTED_CLOVER_DSLASH>() { return true; }
+#endif
+#ifdef GPU_LAPLACE
+  template <> constexpr bool is_enabled<QUDA_LAPLACE_DSLASH>() { return true; }
+#endif
+#ifdef GPU_COVDEV
+  template <> constexpr bool is_enabled<QUDA_COVDEV_DSLASH>() { return true; }
+#endif
 
   struct WilsonReconstruct {
+#ifdef BUILD_QCD_PLUS_QED
+    static constexpr std::array<QudaReconstructType, 3> recon
+      = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9};
+#else
     static constexpr std::array<QudaReconstructType, 3> recon
       = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12, QUDA_RECONSTRUCT_8};
+#endif
   };
 
   struct StaggeredReconstruct {
     static constexpr std::array<QudaReconstructType, 3> recon
       = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9};
   };
+
+#ifdef GPU_DISTANCE_PRECONDITIONING
+  constexpr bool is_enabled_distance_precondition() { return true; }
+#else
+  constexpr bool is_enabled_distance_precondition() { return false; }
+#endif
 
 } // namespace quda

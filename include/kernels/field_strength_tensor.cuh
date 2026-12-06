@@ -1,26 +1,34 @@
 #include <gauge_field_order.h>
 #include <index_helper.cuh>
 #include <quda_matrix.h>
-#include <thread_array.h>
+#include <packed_array.h>
 #include <kernel.h>
 
 namespace quda
 {
 
-  template <typename store_t, int nColor_, QudaReconstructType recon_ >
+  /**
+  @brief Kernel arguments for clover field-strength construction.
+
+  X stores the local output-grid dimensions, while E stores the extended input-gauge
+  dimensions.  border translates local output coordinates into the extended input field.
+  */
+  template <typename Float_, int nColor_, QudaReconstructType recon_ >
   struct FmunuArg : kernel_param<>
   {
-    using real = typename mapper<store_t>::type;
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
-    typedef typename gauge_mapper<store_t, recon>::type G;
-    typedef typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type F;
+    typedef typename gauge_mapper<Float,recon>::type G;
+    typedef typename gauge_mapper<Float,QUDA_RECONSTRUCT_NO>::type F;
 
     G u;
     F f;
 
-    int X[4];    // grid dimensions
+    int_fastdiv X[4]; // grid dimensions
+    int_fastdiv E[4]; // extended grid dimensions
     int border[4];
 
     FmunuArg(GaugeField &f, const GaugeField &u) :
@@ -30,6 +38,7 @@ namespace quda
     {
       for (int dir = 0; dir < 4; ++dir) {
         X[dir] = f.X()[dir];
+        E[dir] = u.X()[dir];
         border[dir] = (u.X()[dir] - X[dir]) / 2;
       }
     }
@@ -41,33 +50,31 @@ namespace quda
     using Link = Matrix<complex<typename Arg::real>, 3>;
 
     int x[4];
-    int X[4];
 
     getCoords(x, idx, arg.X, parity);
     for (int dir = 0; dir < 4; ++dir) {
       x[dir] += arg.border[dir];
-      X[dir] = arg.X[dir] + 2 * arg.border[dir];
     }
 
     Link F;
     { // U(x,mu) U(x+mu,nu) U[dagger](x+nu,mu) U[dagger](x,nu)
 
       // load U(x)_(+mu)
-      thread_array<int, 4> dx = {0, 0, 0, 0};
-      Link U1 = arg.u(mu, linkIndexShift(x, dx, X), parity);
+      packed_array<int8_t, 4> dx = {};
+      Link U1 = arg.u(mu, linkIndexShift(x, dx, arg.E), parity);
 
       // load U(x+mu)_(+nu)
       dx[mu]++;
-      Link U2 = arg.u(nu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U2 = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[mu]--;
 
       // load U(x+nu)_(+mu)
       dx[nu]++;
-      Link U3 = arg.u(mu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U3 = arg.u(mu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[nu]--;
 
       // load U(x)_(+nu)
-      Link U4 = arg.u(nu, linkIndexShift(x, dx, X), parity);
+      Link U4 = arg.u(nu, linkIndexShift(x, dx, arg.E), parity);
 
       // compute plaquette
       F = U1 * U2 * conj(U3) * conj(U4);
@@ -76,24 +83,24 @@ namespace quda
     { // U(x,nu) U[dagger](x+nu-mu,mu) U[dagger](x-mu,nu) U(x-mu, mu)
 
       // load U(x)_(+nu)
-      thread_array<int, 4> dx = {0, 0, 0, 0};
-      Link U1 = arg.u(nu, linkIndexShift(x, dx, X), parity);
+      packed_array<int8_t, 4> dx = {};
+      Link U1 = arg.u(nu, linkIndexShift(x, dx, arg.E), parity);
 
       // load U(x+nu)_(-mu) = U(x+nu-mu)_(+mu)
       dx[nu]++;
       dx[mu]--;
-      Link U2 = arg.u(mu, linkIndexShift(x, dx, X), parity);
+      Link U2 = arg.u(mu, linkIndexShift(x, dx, arg.E), parity);
       dx[mu]++;
       dx[nu]--;
 
       // load U(x-mu)_nu
       dx[mu]--;
-      Link U3 = arg.u(nu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U3 = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[mu]++;
 
       // load U(x)_(-mu) = U(x-mu)_(+mu)
       dx[mu]--;
-      Link U4 = arg.u(mu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U4 = arg.u(mu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[mu]++;
 
       // sum this contribution to Fmunu
@@ -103,25 +110,25 @@ namespace quda
     { // U[dagger](x-nu,nu) U(x-nu,mu) U(x+mu-nu,nu) U[dagger](x,mu)
 
       // load U(x)_(-nu)
-      thread_array<int, 4> dx = {0, 0, 0, 0};
+      packed_array<int8_t, 4> dx = {};
       dx[nu]--;
-      Link U1 = arg.u(nu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U1 = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[nu]++;
 
       // load U(x-nu)_(+mu)
       dx[nu]--;
-      Link U2 = arg.u(mu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U2 = arg.u(mu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[nu]++;
 
       // load U(x+mu-nu)_(+nu)
       dx[mu]++;
       dx[nu]--;
-      Link U3 = arg.u(nu, linkIndexShift(x, dx, X), parity);
+      Link U3 = arg.u(nu, linkIndexShift(x, dx, arg.E), parity);
       dx[nu]++;
       dx[mu]--;
 
       // load U(x)_(+mu)
-      Link U4 = arg.u(mu, linkIndexShift(x, dx, X), parity);
+      Link U4 = arg.u(mu, linkIndexShift(x, dx, arg.E), parity);
 
       // sum this contribution to Fmunu
       F += conj(U1) * U2 * U3 * conj(U4);
@@ -130,28 +137,28 @@ namespace quda
     { // U[dagger](x-mu,mu) U[dagger](x-mu-nu,nu) U(x-mu-nu,mu) U(x-nu,nu)
 
       // load U(x)_(-mu)
-      thread_array<int, 4> dx = {0, 0, 0, 0};
+      packed_array<int8_t, 4> dx = {};
       dx[mu]--;
-      Link U1 = arg.u(mu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U1 = arg.u(mu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[mu]++;
 
       // load U(x-mu)_(-nu) = U(x-mu-nu)_(+nu)
       dx[mu]--;
       dx[nu]--;
-      Link U2 = arg.u(nu, linkIndexShift(x, dx, X), parity);
+      Link U2 = arg.u(nu, linkIndexShift(x, dx, arg.E), parity);
       dx[nu]++;
       dx[mu]++;
 
       // load U(x-nu)_mu
       dx[mu]--;
       dx[nu]--;
-      Link U3 = arg.u(mu, linkIndexShift(x, dx, X), parity);
+      Link U3 = arg.u(mu, linkIndexShift(x, dx, arg.E), parity);
       dx[nu]++;
       dx[mu]++;
 
       // load U(x)_(-nu) = U(x-nu)_(+nu)
       dx[nu]--;
-      Link U4 = arg.u(nu, linkIndexShift(x, dx, X), 1 - parity);
+      Link U4 = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[nu]++;
 
       // sum this contribution to Fmunu
@@ -169,14 +176,17 @@ namespace quda
       F *= static_cast<typename Arg::real>(0.125); // 18 real multiplications
       // 36 floating point operations here
     }
-    
+
     int munu_idx = (mu * (mu - 1)) / 2 + nu; // lower-triangular indexing
     arg.f(munu_idx, idx, parity) = F;
   }
 
-  template <typename Arg> struct ComputeFmunu {
+  template <typename Arg_> struct ComputeFmunu {
+    using Arg = Arg_;
     const Arg &arg;
-    constexpr ComputeFmunu(const Arg &arg) : arg(arg) {}
+    constexpr ComputeFmunu(const Arg &arg) : arg(arg)
+    {
+    }
     static constexpr const char* filename() { return KERNEL_FILE; }
 
     __device__ __host__ inline void operator()(int x_cb, int parity, int mu_nu)

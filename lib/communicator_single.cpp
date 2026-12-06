@@ -2,7 +2,7 @@
  * Dummy communications layer for single-GPU backend.
  */
 
-#include <stdlib.h>
+#include <cstdlib>
 #include <string.h>
 
 #include <communicator_quda.h>
@@ -81,15 +81,88 @@ namespace quda
 
   int Communicator::comm_query(MsgHandle *) { return 1; }
 
-  void Communicator::comm_allreduce_sum_array(double *, size_t) { }
-
   void Communicator::comm_allreduce_sum(size_t &) { }
 
-  void Communicator::comm_allreduce_max_array(deviation_t<double> *, size_t) { }
+  // Fast path / performance metrics (independent of reduction algorithm).
+  template <> void Communicator::comm_allreduce_sum_array<double>(double *, size_t) { }
 
-  void Communicator::comm_allreduce_max_array(double *, size_t) { }
+  template <> void Communicator::comm_allreduce_max_array<double>(double *, size_t) { }
 
-  void Communicator::comm_allreduce_min_array(double *, size_t) { }
+#if defined(QUDA_REDUCTION_IS_DOUBLEDOUBLE)
+#define QUDA_COMM_DD_T reduction_t
+#elif defined(QUDA_ENABLE_DOUBLEDOUBLE)
+#define QUDA_COMM_DD_T doubledouble
+#endif
+
+// real_t follows QUDA_FPMP_DOUBLEDOUBLE_ACCURACY. reduction_t can pin a
+// different fp64mp2 accuracy (QUDA_REDUCTION_TYPE=doubledouble_low, for
+// example). Both symbols are required: vector<complex_t> reduces real_t.
+#if defined(QUDA_SCALAR_IS_DOUBLEDOUBLE) && defined(QUDA_REDUCTION_IS_DOUBLEDOUBLE)                                    \
+  && !((defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_LOW) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_LOW))             \
+       || (defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_MID) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_MID))          \
+       || (defined(QUDA_FPMP_DOUBLEDOUBLE_ACCURACY_HIGH) && defined(QUDA_REDUCTION_DOUBLEDOUBLE_ACCURACY_HIGH)))
+#define QUDA_COMM_DD_SCALAR_DISTINCT doubledouble
+#endif
+
+#ifdef QUDA_COMM_DD_T
+  template <> void Communicator::comm_allreduce_sum_array<QUDA_COMM_DD_T>(QUDA_COMM_DD_T *, size_t) { }
+
+  template <> void Communicator::comm_allreduce_max_array<QUDA_COMM_DD_T>(QUDA_COMM_DD_T *, size_t) { }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<deviation_t<QUDA_COMM_DD_T>>(deviation_t<QUDA_COMM_DD_T> *, size_t)
+  {
+  }
+#undef QUDA_COMM_DD_T
+#endif
+
+#ifdef QUDA_COMM_DD_SCALAR_DISTINCT
+  template <>
+  void Communicator::comm_allreduce_sum_array<QUDA_COMM_DD_SCALAR_DISTINCT>(QUDA_COMM_DD_SCALAR_DISTINCT *, size_t)
+  {
+  }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<QUDA_COMM_DD_SCALAR_DISTINCT>(QUDA_COMM_DD_SCALAR_DISTINCT *, size_t)
+  {
+  }
+
+  template <>
+  void Communicator::comm_allreduce_max_array<deviation_t<QUDA_COMM_DD_SCALAR_DISTINCT>>(
+    deviation_t<QUDA_COMM_DD_SCALAR_DISTINCT> *, size_t)
+  {
+  }
+#undef QUDA_COMM_DD_SCALAR_DISTINCT
+#endif
+
+#if defined(QUDA_REDUCTION_IS_FLOATFLOAT)
+  template <> void Communicator::comm_allreduce_sum_array<reduction_t>(reduction_t *, size_t) { }
+
+  template <> void Communicator::comm_allreduce_max_array<reduction_t>(reduction_t *, size_t) { }
+
+  template <> void Communicator::comm_allreduce_max_array<deviation_t<reduction_t>>(deviation_t<reduction_t> *, size_t)
+  {
+  }
+#endif
+
+#if defined(QUDA_USE_QUAD_SCALAR)
+  template <> void Communicator::comm_allreduce_sum_array<real_t>(real_t *, size_t) { }
+
+  template <> void Communicator::comm_allreduce_max_array<real_t>(real_t *, size_t) { }
+#endif
+
+#if defined(QUDA_REDUCTION_ALGORITHM_REPRODUCIBLE)
+  template <> void Communicator::comm_allreduce_sum_array<rfa_t<reduction_t>>(rfa_t<reduction_t> *, size_t) { }
+#endif
+
+#if defined(QUDA_REDUCTION_ALGORITHM_KAHAN)
+  // device_reduce_t is kahan_t<reduction_t> (distinct from reduction_t); RFA uses rfa_t stub above.
+  template <> void Communicator::comm_allreduce_sum_array<device_reduce_t>(device_reduce_t *, size_t) { }
+#endif
+
+  template <> void Communicator::comm_allreduce_max_array<deviation_t<double>>(deviation_t<double> *, size_t) { }
+
+  template <> void Communicator::comm_allreduce_min_array<double>(double *, size_t) { }
 
   void Communicator::comm_allreduce_int(int &) { }
 
@@ -99,7 +172,7 @@ namespace quda
 
   void Communicator::comm_barrier(void) { }
 
-  void Communicator::comm_abort_(int status) { exit(status); }
+  [[noreturn]] void Communicator::comm_abort_(int status) { std::exit(status); }
 
   int Communicator::comm_rank_global() { return 0; }
 

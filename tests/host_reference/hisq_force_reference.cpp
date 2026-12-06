@@ -4,1221 +4,532 @@
 #include <string.h>
 #include <type_traits>
 
-#include <host_utils.h>
-#include <misc.h>
-#include <hisq_force_reference.h>
+#include "host_utils.h"
+#include "dslash_reference.h"
+#include "force_utils.hpp"
+#include "index_utils.hpp"
+#include "instantiate_host.hpp"
+#include "misc.h"
+#include "hisq_force_reference.h"
 
 extern int Z[4];
 extern int V;
 extern int Vh;
 
-#define CADD(a, b, c)                                                                                                  \
-  {                                                                                                                    \
-    (c).real = (a).real + (b).real;                                                                                    \
-    (c).imag = (a).imag + (b).imag;                                                                                    \
-  }
-#define CMUL(a, b, c)                                                                                                  \
-  {                                                                                                                    \
-    (c).real = (a).real * (b).real - (a).imag * (b).imag;                                                              \
-    (c).imag = (a).real * (b).imag + (a).imag * (b).real;                                                              \
-  }
-#define CSUM(a, b)                                                                                                     \
-  {                                                                                                                    \
-    (a).real += (b).real;                                                                                              \
-    (a).imag += (b).imag;                                                                                              \
-  }
+template <typename real> struct ComputeLinkOrderedOuterProduct {
+  void operator()(const quda::ColorSpinorField &src, quda::GaugeField &dest, int nhops)
+  {
+    for (int parity = 0; parity < 2; ++parity) {
+      // nhops is odd, so the forward neighbor of a site lives on the opposite parity
+      const int nbr_parity = 1 - parity;
+      const auto &site_field = parity == 0 ? src.Even() : src.Odd();
+      const auto &nbr_field = nbr_parity == 0 ? src.Even() : src.Odd();
+      nbr_field.exchangeGhost(static_cast<QudaParity>(nbr_parity), nhops, 0);
 
-/* c = a* * b */
-#define CMULJ_(a, b, c)                                                                                                \
-  {                                                                                                                    \
-    (c).real = (a).real * (b).real + (a).imag * (b).imag;                                                              \
-    (c).imag = (a).real * (b).imag - (a).imag * (b).real;                                                              \
-  }
+      const auto site = site_field.data<const su3_vector<real> *>();
+      const auto nbr = nbr_field.data<const real *>();
+      const auto fwd_ghost = typed_ptr_array<const real *>(nbr_field.fwdGhostFaceBuffer);
+      const auto back_ghost = typed_ptr_array<const real *>(nbr_field.backGhostFaceBuffer);
 
-/* c = a * b* */
-#define CMUL_J(a, b, c)                                                                                                \
-  {                                                                                                                    \
-    (c).real = (a).real * (b).real + (a).imag * (b).imag;                                                              \
-    (c).imag = (a).imag * (b).real - (a).real * (b).imag;                                                              \
-  }
-
-#define CONJG(a, b)                                                                                                    \
-  {                                                                                                                    \
-    (b).real = (a).real;                                                                                               \
-    (b).imag = -(a).imag;                                                                                              \
-  }
-
-typedef struct {
-  float real;
-  float imag;
-} fcomplex;
-
-/* specific for double complex */
-typedef struct {
-  double real;
-  double imag;
-} dcomplex;
-
-typedef struct {
-  fcomplex e[3][3];
-} fsu3_matrix;
-typedef struct {
-  fcomplex c[3];
-} fsu3_vector;
-typedef struct {
-  dcomplex e[3][3];
-} dsu3_matrix;
-typedef struct {
-  dcomplex c[3];
-} dsu3_vector;
-
-typedef struct {
-  fcomplex m01, m02, m12;
-  float m00im, m11im, m22im;
-  float space;
-} fanti_hermitmat;
-
-typedef struct {
-  dcomplex m01, m02, m12;
-  double m00im, m11im, m22im;
-  double space;
-} danti_hermitmat;
-
-template <typename su3_matrix> su3_matrix *get_su3_matrix(quda::GaugeField &p, int idx, int dir)
-{
-  auto data = static_cast<su3_matrix *>(p.data(dir));
-  return data + idx;
-}
-
-template <typename su3_vector, typename su3_matrix> void su3_projector(su3_vector *a, su3_vector *b, su3_matrix *c)
-{
-  for (int i = 0; i < 3; i++)
-    for (int j = 0; j < 3; j++) CMUL_J(a->c[i], b->c[j], c->e[i][j]);
-}
-
-template <typename su3_matrix, typename su3_vector>
-void computeLinkOrderedOuterProduct(su3_vector *src, quda::GaugeField &dest, size_t nhops)
-{
 #pragma omp parallel for
-  for (int i = 0; i < V; ++i) {
-    int dx[4];
-    for (int dir = 0; dir < 4; ++dir) {
-      dx[3] = dx[2] = dx[1] = dx[0] = 0;
-      dx[dir] = nhops;
-      int nbr_idx = neighborIndexFullLattice(i, dx[3], dx[2], dx[1], dx[0]);
-      su3_vector *hw = src + nbr_idx;
-      su3_matrix *p = get_su3_matrix<su3_matrix>(dest, i, dir);
-      su3_projector(hw, &src[i], p);
-    } // dir
-  }   // i
+      for (int i = 0; i < Vh; ++i) {
+        for (int dir = 0; dir < 4; ++dir) {
+          auto hw = reinterpret_cast<const su3_vector<real> *>(spinorNeighbor(
+            i, 2 * dir, parity, nbr, fwd_ghost.data(), back_ghost.data(), nhops, nhops, stag_spinor_site_size));
+          auto p = get_su3_matrix<real>(dest, parity * Vh + i, dir);
+          su3_projector(hw, &site[i], p);
+        } // dir
+      } // i
+    } // parity
+  }
+};
+
+void computeLinkOrderedOuterProduct(const quda::ColorSpinorField &src, quda::GaugeField &dst, int nhops)
+{
+  if (src.SiteSubset() != QUDA_FULL_SITE_SUBSET) errorQuda("Expected a full-parity spinor field");
+  if (nhops % 2 == 0) errorQuda("Outer product separation %d must be odd", nhops);
+  instantiate_host<ComputeLinkOrderedOuterProduct>(src.Precision(), src, dst, nhops);
 }
 
-void computeLinkOrderedOuterProduct(void *src, quda::GaugeField &dst, QudaPrecision precision, size_t nhops)
+template <typename real> struct AccumulateByParity {
+  void operator()(quda::GaugeField &y, const quda::GaugeField &x, double a_even, double a_odd)
+  {
+    const size_t half = x.VolumeCB() * gauge_site_size;
+    for (int d = 0; d < 4; d++) {
+      auto yd = y.data<real *>(d);
+      auto xd = x.data<const real *>(d);
+      for (size_t i = 0; i < half; i++) {
+        yd[i] += a_even * xd[i];
+        yd[half + i] += a_odd * xd[half + i];
+      }
+    }
+  }
+};
+
+void computeStaggeredOprodCPU(std::array<quda::GaugeField, 2> &out, const quda::ColorSpinorField &in,
+                              const double coeff[], int nFace)
 {
-  if (precision == QUDA_SINGLE_PRECISION) {
-    computeLinkOrderedOuterProduct<fsu3_matrix>((fsu3_vector *)src, dst, nhops);
-  } else {
-    computeLinkOrderedOuterProduct<dsu3_matrix>((dsu3_vector *)src, dst, nhops);
+  if (nFace != 1 && nFace != 3) errorQuda("Invalid nFace=%d", nFace);
+  for (int i = 0; i < (nFace == 3 ? 2 : 1); i++) {
+    if (out[i].Order() != QUDA_QDP_GAUGE_ORDER) errorQuda("Unsupported gauge order %d", out[i].Order());
+    if (out[i].Precision() != in.Precision())
+      errorQuda("Outer product precision %d does not match quark precision %d", out[i].Precision(), in.Precision());
+  }
+
+  quda::GaugeFieldParam param(out[0]);
+  param.create = QUDA_NULL_FIELD_CREATE;
+  quda::GaugeField oprod(param);
+
+  computeLinkOrderedOuterProduct(in, oprod, 1);
+  instantiate_host<AccumulateByParity>(in.Precision(), out[0], oprod, coeff[0], nFace == 1 ? -coeff[0] : coeff[0]);
+
+  if (nFace == 3) {
+    computeLinkOrderedOuterProduct(in, oprod, 3);
+    instantiate_host<AccumulateByParity>(in.Precision(), out[1], oprod, coeff[1], coeff[1]);
   }
 }
 
 #define RETURN_IF_ERR                                                                                                  \
   if (err) return;
 
-extern int Vh;
-extern int Vh_ex;
-
-template <int N> struct Sign {
-  static const int result = 1;
+template <class real> struct PathCoefficients {
+  real one;
+  real three;
+  real five;
+  real seven;
+  real naik;
+  real lepage;
 };
 
-template <> struct Sign<1> {
-  static const int result = -1;
-};
+template <typename real> struct HisqStaplesForce {
+  using complex = std::complex<real>;
+  using matrix = Matrix<3, complex>;
 
-template <class T, class U> struct Promote {
-  typedef T Type;
-};
-
-template <> struct Promote<int, float> {
-  typedef float Type;
-};
-
-template <> struct Promote<float, int> {
-  typedef float Type;
-};
-
-template <> struct Promote<int, double> {
-  typedef double Type;
-};
-
-template <> struct Promote<double, int> {
-  typedef double Type;
-};
-
-template <> struct Promote<float, double> {
-  typedef double Type;
-};
-
-template <> struct Promote<double, float> {
-  typedef double Type;
-};
-
-template <> struct Promote<int, std::complex<float>> {
-  typedef std::complex<float> Type;
-};
-
-template <> struct Promote<std::complex<float>, int> {
-  typedef std::complex<float> Type;
-};
-
-template <> struct Promote<float, std::complex<float>> {
-  typedef std::complex<float> Type;
-};
-
-template <> struct Promote<int, std::complex<double>> {
-  typedef std::complex<double> Type;
-};
-
-template <> struct Promote<std::complex<double>, int> {
-  typedef std::complex<double> Type;
-};
-
-template <> struct Promote<float, std::complex<double>> {
-  typedef std::complex<double> Type;
-};
-
-template <> struct Promote<std::complex<double>, float> {
-  typedef std::complex<double> Type;
-};
-
-template <> struct Promote<double, std::complex<double>> {
-  typedef std::complex<double> Type;
-};
-
-template <> struct Promote<std::complex<double>, double> {
-  typedef std::complex<double> Type;
-};
-
-template <int N, class T> class Matrix
-{
-private:
-  T data[N][N];
-
-public:
-  Matrix(); // default constructor
-  Matrix(const Matrix<N, T> &) = default;
-  Matrix(Matrix<N, T> &&) = default;
-  Matrix &operator=(const Matrix<N, T> &) = default;
-  Matrix &operator=(Matrix<N, T> &&) = default;
-  Matrix &operator+=(const Matrix<N, T> &mat);
-  Matrix &operator-=(const Matrix<N, T> &mat);
-  const T &operator()(int i, int j) const;
-  T &operator()(int i, int j);
-};
-
-template <int N, class T> Matrix<N, T>::Matrix()
-{
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { data[i][j] = static_cast<T>(0); }
-  }
-}
-
-template <int N, class T> T &Matrix<N, T>::operator()(int i, int j) { return data[i][j]; }
-
-template <int N, class T> const T &Matrix<N, T>::operator()(int i, int j) const { return data[i][j]; }
-
-template <int N, class T> Matrix<N, T> &Matrix<N, T>::operator+=(const Matrix<N, T> &mat)
-{
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { data[i][j] += mat.data[i][j]; }
-  }
-  return *this;
-}
-
-template <int N, class T> Matrix<N, T> &Matrix<N, T>::operator-=(const Matrix<N, T> &mat)
-{
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { data[i][j] -= mat.data[i][j]; }
-  }
-  return *this;
-}
-
-template <int N, class T> Matrix<N, T> operator+(const Matrix<N, T> &a, const Matrix<N, T> &b)
-{
-  Matrix<N, T> result(a);
-  result += b;
-  return result;
-}
-
-template <int N, class T> Matrix<N, T> operator-(const Matrix<N, T> &a, const Matrix<N, T> &b)
-{
-  Matrix<N, T> result(a);
-  result -= b;
-  return result;
-}
-
-template <int N, class T> Matrix<N, T> operator*(const Matrix<N, T> &a, const Matrix<N, T> &b)
-{
-  Matrix<N, T> result;
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) {
-      result(i, j) = static_cast<T>(0);
-      for (int k = 0; k < N; ++k) { result(i, j) += a(i, k) * b(k, j); }
-    }
-  }
-  return result;
-}
-
-template <int N, class T> Matrix<N, std::complex<T>> conj(const Matrix<N, std::complex<T>> &mat)
-{
-  Matrix<N, std::complex<T>> result;
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { result(i, j) = std::conj(mat(j, i)); }
-  }
-  return result;
-}
-
-template <int N, class T> Matrix<N, T> transpose(const Matrix<N, std::complex<T>> &mat)
-{
-  Matrix<N, T> result;
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { result(i, j) = mat(j, i); }
-  }
-  return result;
-}
-
-template <int N, class T, class U>
-Matrix<N, typename Promote<T, U>::Type> operator*(const Matrix<N, T> &mat, const U &scalar)
-{
-  typedef typename Promote<T, U>::Type return_type;
-  Matrix<N, return_type> result;
-
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { result(i, j) = scalar * mat(i, j); }
-  }
-  return result;
-}
-
-template <int N, class T, class U>
-Matrix<N, typename Promote<T, U>::Type> operator*(const U &scalar, const Matrix<N, T> &mat)
-{
-  return mat * scalar;
-}
-
-template <int N, class T> struct Identity {
-  Matrix<N, T> operator()() const
+  template <int oddBit>
+  void computeOneLinkSite(const int dim[4], int half_lattice_index, const matrix *const *const oprod, int sig,
+                          real coeff, const LoadStore<real> &ls, matrix *const *const output)
   {
-    Matrix<N, T> id;
-    for (int i = 0; i < N; ++i) { id(i, i) = static_cast<T>(1); }
-    return id;
-  } // operator()
-};
+    if (GOES_FORWARDS(sig)) {
+      matrix colorMatW;
 
-template <int N, class T> struct Zero {
-  // the default constructor zeros all matrix elements
-  Matrix<N, T> operator()() const { return Matrix<N, T>(); }
-};
+      int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
-template <int N, class T> std::ostream &operator<<(std::ostream &os, const Matrix<N, T> &m)
-{
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) { os << m(i, j) << " "; }
-    if (i < N - 1) os << std::endl;
-  }
-  return os;
-}
-
-template <class Real> class LoadStore
-{
-private:
-  const int volume;
-  const int half_volume;
-
-public:
-  LoadStore(int vol) : volume(vol), half_volume(vol / 2) { }
-
-  void loadMatrixFromField(const Real *const field, int oddBit, int half_lattice_index,
-                           Matrix<3, std::complex<Real>> *const mat) const;
-
-  void loadMatrixFromField(const Real *const field, int oddBit, int dir, int half_lattice_index,
-                           Matrix<3, std::complex<Real>> *const mat) const;
-
-  void storeMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int half_lattice_index,
-                          Real *const field) const;
-
-  void addMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int half_lattice_index, Real coeff,
-                        Real *const) const;
-
-  void addMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int dir, int half_lattice_index,
-                        Real coeff, Real *const) const;
-
-  void storeMatrixToMomentumField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int dir, int half_lattice_index,
-                                  Real coeff, Real *const) const;
-  Real getData(const Real *const field, int idx, int dir, int oddBit, int offset, int hfv) const;
-  void addData(Real *const field, int idx, int dir, int oddBit, int offset, Real, int hfv) const;
-  int half_idx_conversion_ex2normal(int half_lattice_index, const int *dim, int oddBit) const;
-  int half_idx_conversion_normal2ex(int half_lattice_index, const int *dim, int oddBit) const;
-};
-
-template <class Real>
-int LoadStore<Real>::half_idx_conversion_ex2normal(int half_lattice_index_ex, const int *dim, int oddBit) const
-{
-  int X1 = dim[0];
-  int X2 = dim[1];
-  int X3 = dim[2];
-  // int X4=dim[3];
-
-  int E1 = dim[0] + 4;
-  int E2 = dim[1] + 4;
-  int E3 = dim[2] + 4;
-  // int E4=dim[3]+4;
-  int E1h = E1 / 2;
-
-  int sid = half_lattice_index_ex;
-
-  int za = sid / E1h;
-  int x1h = sid - za * E1h;
-  int zb = za / E2;
-  int x2 = za - zb * E2;
-  int x4 = zb / E3;
-  int x3 = zb - x4 * E3;
-  int x1odd = (x2 + x3 + x4 + oddBit) & 1;
-  int x1 = 2 * x1h + x1odd;
-
-  int idx = ((x4 - 2) * X3 * X2 * X1 + (x3 - 2) * X2 * X1 + (x2 - 2) * X1 + (x1 - 2)) / 2;
-  return idx;
-}
-
-template <class Real>
-int LoadStore<Real>::half_idx_conversion_normal2ex(int half_lattice_index, const int *dim, int oddBit) const
-{
-  int X1 = dim[0];
-  int X2 = dim[1];
-  int X3 = dim[2];
-  // int X4=dim[3];
-  int X1h = X1 / 2;
-
-  int E1 = dim[0] + 4;
-  int E2 = dim[1] + 4;
-  int E3 = dim[2] + 4;
-  // int E4=dim[3]+4;
-  // int E1h=E1/2;
-
-  int sid = half_lattice_index;
-
-  int za = sid / X1h;
-  int x1h = sid - za * X1h;
-  int zb = za / X2;
-  int x2 = za - zb * X2;
-  int x4 = zb / X3;
-  int x3 = zb - x4 * X3;
-  int x1odd = (x2 + x3 + x4 + oddBit) & 1;
-  int x1 = 2 * x1h + x1odd;
-
-  int idx = ((x4 + 2) * E3 * E2 * E1 + (x3 + 2) * E2 * E1 + (x2 + 2) * E1 + (x1 + 2)) / 2;
-
-  return idx;
-}
-
-template <class Real>
-Real LoadStore<Real>::getData(const Real *const field, int idx, int dir, int oddBit, int offset, int hfv) const
-{
-  // QDP format
-  return ((Real **)field)[dir][(hfv * oddBit + idx) * 18 + offset];
-}
-template <class Real>
-void LoadStore<Real>::addData(Real *const field, int idx, int dir, int oddBit, int offset, Real v, int hfv) const
-{
-  // QDP format
-  ((Real **)field)[dir][(hfv * oddBit + idx) * 18 + offset] += v;
-}
-
-template <class Real>
-void LoadStore<Real>::loadMatrixFromField(const Real *const field, int oddBit, int half_lattice_index,
-                                          Matrix<3, std::complex<Real>> *const mat) const
-{
-#ifdef MULTI_GPU
-  int hfv = Vh_ex;
-#else
-  int hfv = Vh;
-#endif
-
-  int offset = 0;
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      (*mat)(i, j) = (*(field + (oddBit * hfv + half_lattice_index) * 18 + offset++));
-      (*mat)(i, j) += std::complex<Real>(0, *(field + (oddBit * hfv + half_lattice_index) * 18 + offset++));
+      ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatW);
+      ls.addMatrixToField(colorMatW, oddBit, sig, idx, coeff, output);
     }
   }
-}
 
-template <class Real>
-void LoadStore<Real>::loadMatrixFromField(const Real *const field, int oddBit, int dir, int half_lattice_index,
-                                          Matrix<3, std::complex<Real>> *const mat) const
-{
-#ifdef MULTI_GPU
-  int hfv = Vh_ex;
-#else
-  int hfv = Vh;
-#endif
+  void computeOneLinkField(const int dim[4], const matrix *const *const oprod, int sig, real coeff,
+                           matrix *const *const output)
+  {
+    int volume = 1;
+    for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
+    const int half_volume = volume / 2;
+    LoadStore<real> ls(volume);
 
-  // const Real* const local_field = field + ((oddBit*half_volume + half_lattice_index)*4 + dir)*18;
-  int offset = 0;
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      (*mat)(i, j) = (getData(field, half_lattice_index, dir, oddBit, offset++, hfv));
-      (*mat)(i, j) += std::complex<Real>(0, getData(field, half_lattice_index, dir, oddBit, offset++, hfv));
-    }
-  }
-}
-
-template <class Real>
-void LoadStore<Real>::storeMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int half_lattice_index,
-                                         Real *const field) const
-{
-#ifdef MULTI_GPU
-  int hfv = Vh_ex;
-#else
-  int hfv = Vh;
-#endif
-
-  int offset = 0;
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      *(field + (oddBit * hfv + half_lattice_index) * 18 + offset++) = (mat)(i, j).real();
-      *(field + (oddBit * hfv + half_lattice_index) * 18 + offset++) = (mat)(i, j).imag();
-    }
-  }
-}
-
-template <class Real>
-void LoadStore<Real>::addMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int half_lattice_index,
-                                       Real coeff, Real *const field) const
-{
-#ifdef MULTI_GPU
-  int hfv = Vh_ex;
-#else
-  int hfv = Vh;
-#endif
-  Real *const local_field = field + (oddBit * hfv + half_lattice_index) * 18;
-
-  int offset = 0;
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      local_field[offset++] += coeff * mat(i, j).real();
-      local_field[offset++] += coeff * mat(i, j).imag();
-    }
-  }
-}
-
-template <class Real>
-void LoadStore<Real>::addMatrixToField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int dir,
-                                       int half_lattice_index, Real coeff, Real *const field) const
-{
-
-#ifdef MULTI_GPU
-  int hfv = Vh_ex;
-#else
-  int hfv = Vh;
-#endif
-
-  // Real* const local_field = field + ((oddBit*half_volume + half_lattice_index)*4 + dir)*18;
-  int offset = 0;
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      // local_field[offset++] += coeff*mat(i,j).real();
-      addData(field, half_lattice_index, dir, oddBit, offset++, coeff * mat(i, j).real(), hfv);
-
-      // local_field[offset++] += coeff*mat(i,j).imag();
-      addData(field, half_lattice_index, dir, oddBit, offset++, coeff * mat(i, j).imag(), hfv);
-    }
-  }
-}
-
-template <class Real>
-void LoadStore<Real>::storeMatrixToMomentumField(const Matrix<3, std::complex<Real>> &mat, int oddBit, int dir,
-                                                 int half_lattice_index, Real coeff, Real *const field) const
-{
-  Real *const mom_field = field + ((oddBit * half_volume + half_lattice_index) * 4 + dir) * 10;
-  mom_field[0] = (mat(0, 1).real() - mat(1, 0).real()) * 0.5 * coeff;
-  mom_field[1] = (mat(0, 1).imag() + mat(1, 0).imag()) * 0.5 * coeff;
-
-  mom_field[2] = (mat(0, 2).real() - mat(2, 0).real()) * 0.5 * coeff;
-  mom_field[3] = (mat(0, 2).imag() + mat(2, 0).imag()) * 0.5 * coeff;
-
-  mom_field[4] = (mat(1, 2).real() - mat(2, 1).real()) * 0.5 * coeff;
-  mom_field[5] = (mat(1, 2).imag() + mat(2, 1).imag()) * 0.5 * coeff;
-
-  const Real temp = (mat(0, 0).imag() + mat(1, 1).imag() + mat(2, 2).imag()) * 0.3333333333333333333;
-  mom_field[6] = (mat(0, 0).imag() - temp) * coeff;
-  mom_field[7] = (mat(1, 1).imag() - temp) * coeff;
-  mom_field[8] = (mat(2, 2).imag() - temp) * coeff;
-  mom_field[9] = 0.0;
-}
-
-template <int oddBit> struct Locator {
-private:
-  int local_dim[4];
-  int volume;
-  int half_index;
-  int full_index;
-  int full_coord[4];
-  void getCoordsFromHalfIndex(int half_index, int coord[4]);
-  void getCoordsFromFullIndex(int full_index, int coord[4]);
-  void cache(int half_lattice_index); // caches the half-lattice index, full-lattice index,
-                                      // and full-lattice coordinates
-
-public:
-  Locator(const int dim[4]);
-  int getFullFromHalfIndex(int half_lattice_index);
-  int getNeighborFromFullIndex(int full_lattice_index, int dir, int *err = NULL);
-};
-
-template <int oddBit> Locator<oddBit>::Locator(const int dim[4]) : half_index(-1), full_index(-1)
-{
-  volume = 1;
-  for (int dir = 0; dir < 4; ++dir) {
-    local_dim[dir] = dim[dir];
-    volume *= local_dim[dir];
-  }
-}
-
-// Store the half_lattice index, works out and stores the full lattice index
-// and the coordinates.
-template <int oddBit> void Locator<oddBit>::getCoordsFromHalfIndex(int half_lattice_index, int coord[4])
-{
-#ifdef MULTI_GPU
-  int E1 = local_dim[0] + 4;
-  int E2 = local_dim[1] + 4;
-  int E3 = local_dim[2] + 4;
-  // int E4 = local_dim[3]+4;
-  int E1h = E1 / 2;
-
-  int z1 = half_lattice_index / E1h;
-  int x1h = half_lattice_index - z1 * E1h;
-  int z2 = z1 / E2;
-  coord[1] = z1 - z2 * E2;
-  coord[3] = z2 / E3;
-  coord[2] = z2 - coord[3] * E3;
-  int x1odd = (coord[1] + coord[2] + coord[3] + oddBit) & 1;
-  coord[0] = 2 * x1h + x1odd;
-#else
-  int half_dim_0 = local_dim[0] / 2;
-  int z1 = half_lattice_index / half_dim_0;
-  int x1h = half_lattice_index - z1 * half_dim_0;
-  int z2 = z1 / local_dim[1];
-  coord[1] = z1 - z2 * local_dim[1];
-  coord[3] = z2 / local_dim[2];
-  coord[2] = z2 - coord[3] * local_dim[2];
-  int x1odd = (coord[1] + coord[2] + coord[3] + oddBit) & 1;
-  coord[0] = 2 * x1h + x1odd;
-#endif
-}
-
-template <int oddBit> void Locator<oddBit>::getCoordsFromFullIndex(int full_lattice_index, int coord[4])
-{
-#ifdef MULTI_GPU
-  int D1 = local_dim[0] + 4;
-  int D2 = local_dim[1] + 4;
-  int D3 = local_dim[2] + 4;
-  // int D4=local_dim[3]+4;
-  // int D1h=D1/2;
-#else
-  int D1 = local_dim[0];
-  int D2 = local_dim[1];
-  int D3 = local_dim[2];
-  // int D4=local_dim[3];
-  // int D1h=D1/2;
-#endif
-
-  int z1 = full_lattice_index / D1;
-  coord[0] = full_lattice_index - z1 * D1;
-  int z2 = z1 / D2;
-  coord[1] = z1 - z2 * D2;
-  coord[3] = z2 / D3;
-  coord[2] = z2 - coord[3] * D3;
-}
-
-template <int oddBit> void Locator<oddBit>::cache(int half_lattice_index)
-{
-  half_index = half_lattice_index;
-  getCoordsFromHalfIndex(half_lattice_index, full_coord);
-  int x1odd = (full_coord[1] + full_coord[2] + full_coord[3] + oddBit) & 1;
-  full_index = 2 * half_lattice_index + x1odd;
-}
-
-template <int oddBit> int Locator<oddBit>::getFullFromHalfIndex(int half_lattice_index)
-{
-  if (half_index != half_lattice_index) cache(half_lattice_index);
-  return full_index;
-}
-
-// From full index return the neighbouring full index
-template <int oddBit> int Locator<oddBit>::getNeighborFromFullIndex(int full_lattice_index, int dir, int *err)
-{
-  if (err) *err = 0;
-
-  int coord[4];
-  int neighbor_index;
-  getCoordsFromFullIndex(full_lattice_index, coord);
-#ifdef MULTI_GPU
-  int E1 = local_dim[0] + 4;
-  int E2 = local_dim[1] + 4;
-  int E3 = local_dim[2] + 4;
-  int E4 = local_dim[3] + 4;
-  switch (dir) {
-  case 0: //+X
-    neighbor_index = full_lattice_index + 1;
-    if (err && (coord[0] == E1 - 1)) *err = 1;
-    break;
-  case 1: //+Y
-    neighbor_index = full_lattice_index + E1;
-    if (err && (coord[1] == E2 - 1)) *err = 1;
-    break;
-  case 2: //+Z
-    neighbor_index = full_lattice_index + E2 * E1;
-    if (err && (coord[2] == E3 - 1)) *err = 1;
-    break;
-  case 3: //+T
-    neighbor_index = full_lattice_index + E3 * E2 * E1;
-    if (err && (coord[3] == E4 - 1)) *err = 1;
-    break;
-  case 7: //-X
-    neighbor_index = full_lattice_index - 1;
-    if (err && (coord[0] == 0)) *err = 1;
-    break;
-  case 6: //-Y
-    neighbor_index = full_lattice_index - E1;
-    if (err && (coord[1] == 0)) *err = 1;
-    break;
-  case 5: //-Z
-    neighbor_index = full_lattice_index - E2 * E1;
-    if (err && (coord[2] == 0)) *err = 1;
-    break;
-  case 4: //-T
-    neighbor_index = full_lattice_index - E3 * E2 * E1;
-    if (err && (coord[3] == 0)) *err = 1;
-    break;
-  default:
-    errorQuda("Neighbor index could not be determined\n");
-    exit(1);
-    break;
-  } // switch(dir)
-
-#else
-  switch (dir) {
-  case 0:
-    neighbor_index = (coord[0] == local_dim[0] - 1) ? full_lattice_index + 1 - local_dim[0] : full_lattice_index + 1;
-    break;
-  case 1:
-    neighbor_index = (coord[1] == local_dim[1] - 1) ? full_lattice_index + local_dim[0] * (1 - local_dim[1]) :
-                                                      full_lattice_index + local_dim[0];
-    break;
-  case 2:
-    neighbor_index = (coord[2] == local_dim[2] - 1) ?
-      full_lattice_index + local_dim[0] * local_dim[1] * (1 - local_dim[2]) :
-      full_lattice_index + local_dim[0] * local_dim[1];
-    break;
-  case 3:
-    neighbor_index = (coord[3] == local_dim[3] - 1) ?
-      full_lattice_index + local_dim[0] * local_dim[1] * local_dim[2] * (1 - local_dim[3]) :
-      full_lattice_index + local_dim[0] * local_dim[1] * local_dim[2];
-    break;
-  case 7: neighbor_index = (coord[0] == 0) ? full_lattice_index - 1 + local_dim[0] : full_lattice_index - 1; break;
-  case 6:
-    neighbor_index
-      = (coord[1] == 0) ? full_lattice_index - local_dim[0] * (1 - local_dim[1]) : full_lattice_index - local_dim[0];
-    break;
-  case 5:
-    neighbor_index = (coord[2] == 0) ? full_lattice_index - local_dim[0] * local_dim[1] * (1 - local_dim[2]) :
-                                       full_lattice_index - local_dim[0] * local_dim[1];
-    break;
-  case 4:
-    neighbor_index = (coord[3] == 0) ?
-      full_lattice_index - local_dim[0] * local_dim[1] * local_dim[2] * (1 - local_dim[3]) :
-      full_lattice_index - local_dim[0] * local_dim[1] * local_dim[2];
-    break;
-  default:
-    errorQuda("Neighbor index could not be determined\n");
-    exit(1);
-    break;
-  } // switch(dir)
-  if (err) *err = 0;
-#endif
-  return neighbor_index;
-}
-
-// Can't typedef a template
-template <class Real> struct ColorMatrix {
-  typedef Matrix<3, std::complex<Real>> Type;
-};
-
-template <class Real, int oddBit>
-void computeOneLinkSite(
-#ifdef MULTI_GPU
-  const int dim[4],
-#else
-  const int[],
-#endif
-  int half_lattice_index, const Real *const oprod, int sig, Real coeff, const LoadStore<Real> &ls, Real *const output)
-{
-  if (GOES_FORWARDS(sig)) {
-    typename ColorMatrix<Real>::Type colorMatW;
-#ifdef MULTI_GPU
-    int idx = ls.half_idx_conversion_normal2ex(half_lattice_index, dim, oddBit);
-#else
-    int idx = half_lattice_index;
-#endif
-    ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatW);
-    ls.addMatrixToField(colorMatW, oddBit, sig, idx, coeff, output);
-  }
-}
-
-template <class Real>
-void computeOneLinkField(const int dim[4], const Real *const oprod, int sig, Real coeff, Real *const output)
-{
-  int volume = 1;
-  for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
-  const int half_volume = volume / 2;
-  LoadStore<Real> ls(volume);
-  for (int site = 0; site < half_volume; ++site) {
-    computeOneLinkSite<Real, 0>(dim, site, oprod, sig, coeff, ls, output);
-  }
-  // Loop over odd lattice sites
-  for (int site = 0; site < half_volume; ++site) {
-    computeOneLinkSite<Real, 1>(dim, site, oprod, sig, coeff, ls, output);
-  }
-}
-
-// middleLinkKernel compiles for now, but lots of debugging to be done
-template <class Real, int oddBit>
-void computeMiddleLinkSite(int half_lattice_index, // half_lattice_index to better match the GPU code.
-                           const int dim[4], const Real *const oprod, const Real *const Qprev, const Real *const link,
-                           int sig, int mu, Real coeff,
-                           const LoadStore<Real> &ls, // pass a function object to read from and write to matrix fields
-                           Real *const Pmu, Real *const P3, Real *const Qmu, Real *const newOprod)
-{
-  const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
-  const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
-
-  Locator<oddBit> locator(dim);
-  int point_b, point_c, point_d;
-  int ad_link_nbr_idx, ab_link_nbr_idx, bc_link_nbr_idx;
-  int X = locator.getFullFromHalfIndex(half_lattice_index);
-
-  int err;
-  int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
-  RETURN_IF_ERR;
-  point_d = new_mem_idx >> 1;
-  // getNeighborFromFullIndex will work on any site on the lattice, odd or even
-  new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig, &err);
-  RETURN_IF_ERR;
-  point_c = new_mem_idx >> 1;
-
-  new_mem_idx = locator.getNeighborFromFullIndex(X, sig);
-  RETURN_IF_ERR;
-  point_b = new_mem_idx >> 1;
-
-  ad_link_nbr_idx = (mu_positive) ? point_d : half_lattice_index;
-  bc_link_nbr_idx = (mu_positive) ? point_c : point_b;
-  ab_link_nbr_idx = (sig_positive) ? half_lattice_index : point_b;
-
-  typename ColorMatrix<Real>::Type ab_link, bc_link, ad_link;
-  typename ColorMatrix<Real>::Type colorMatW, colorMatX, colorMatY, colorMatZ;
-
-  if (sig_positive) {
-    ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
-  } else {
-    ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
+#pragma omp parallel for
+    for (int site = 0; site < half_volume; ++site) { computeOneLinkSite<0>(dim, site, oprod, sig, coeff, ls, output); }
+// Loop over odd lattice sites
+#pragma omp parallel for
+    for (int site = 0; site < half_volume; ++site) { computeOneLinkSite<1>(dim, site, oprod, sig, coeff, ls, output); }
   }
 
-  if (mu_positive) {
-    ls.loadMatrixFromField(link, oddBit, mu, bc_link_nbr_idx, &bc_link);
-  } else {
-    ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(mu), bc_link_nbr_idx, &bc_link);
-  }
+  template <int oddBit>
+  void computeMiddleLinkSite(int half_lattice_index, const int dim[4], const matrix *const oprod,
+                             const matrix *const Qprev, const matrix *const *const link, int sig, int mu, real coeff,
+                             const LoadStore<real> &ls, matrix *const Pmu, matrix *const P3, matrix *const Qmu,
+                             matrix *const *const newOprod)
+  {
+    const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
+    const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
 
-  if (Qprev == NULL) {
+    Locator<oddBit> locator(dim);
+    int point_b, point_c, point_d;
+    int ad_link_nbr_idx, ab_link_nbr_idx, bc_link_nbr_idx;
+    int X = locator.getFullFromHalfIndex(half_lattice_index);
+
+    int err;
+    int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
+    RETURN_IF_ERR;
+    point_d = new_mem_idx >> 1;
+    // getNeighborFromFullIndex will work on any site on the lattice, odd or even
+    new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig, &err);
+    RETURN_IF_ERR;
+    point_c = new_mem_idx >> 1;
+
+    new_mem_idx = locator.getNeighborFromFullIndex(X, sig);
+    RETURN_IF_ERR;
+    point_b = new_mem_idx >> 1;
+
+    ad_link_nbr_idx = (mu_positive) ? point_d : half_lattice_index;
+    bc_link_nbr_idx = (mu_positive) ? point_c : point_b;
+    ab_link_nbr_idx = (sig_positive) ? half_lattice_index : point_b;
+
+    matrix ab_link, bc_link, ad_link;
+    matrix colorMatW, colorMatX, colorMatY, colorMatZ;
+
     if (sig_positive) {
-      ls.loadMatrixFromField(oprod, 1 - oddBit, sig, point_d, &colorMatY);
+      ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
     } else {
-      ls.loadMatrixFromField(oprod, oddBit, OPP_DIR(sig), point_c, &colorMatY);
-      colorMatY = conj(colorMatY);
+      ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
     }
-  } else { // Qprev != NULL
-    ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
-  }
 
-  colorMatW = (!mu_positive) ? bc_link * colorMatY : conj(bc_link) * colorMatY;
-  if (Pmu) ls.storeMatrixToField(colorMatW, 1 - oddBit, point_b, Pmu);
-
-  colorMatY = (sig_positive) ? ab_link * colorMatW : conj(ab_link) * colorMatW;
-  ls.storeMatrixToField(colorMatY, oddBit, half_lattice_index, P3);
-
-  if (mu_positive) {
-    ls.loadMatrixFromField(link, 1 - oddBit, mu, ad_link_nbr_idx, &ad_link);
-  } else {
-    ls.loadMatrixFromField(link, oddBit, OPP_DIR(mu), ad_link_nbr_idx, &ad_link);
-    ad_link = conj(ad_link);
-  }
-
-  if (Qprev == NULL) {
-    if (sig_positive) colorMatY = colorMatW * ad_link;
-    if (Qmu) ls.storeMatrixToField(ad_link, oddBit, half_lattice_index, Qmu);
-  } else { // Qprev != NULL
-    if (Qmu || sig_positive) {
-      ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatY);
-      colorMatX = colorMatY * ad_link;
-    }
-    if (Qmu) ls.storeMatrixToField(colorMatX, oddBit, half_lattice_index, Qmu);
-    if (sig_positive) colorMatY = colorMatW * colorMatX;
-  }
-
-  if (sig_positive) ls.addMatrixToField(colorMatY, oddBit, sig, half_lattice_index, coeff, newOprod);
-} // computeMiddleLinkSite
-
-template <class Real>
-void computeMiddleLinkField(const int dim[4], const Real *const oprod, const Real *const Qprev, const Real *const link,
-                            int sig, int mu, Real coeff, Real *const Pmu, Real *const P3, Real *const Qmu,
-                            Real *const newOprod)
-{
-
-  int volume = 1;
-  for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
-#ifdef MULTI_GPU
-  const int loop_count = Vh_ex;
-#else
-  const int loop_count = volume / 2;
-#endif
-  // loop over the lattice volume
-  // To keep the code as close to the GPU code as possible, we'll
-  // loop over the even sites first and then the odd sites
-  LoadStore<Real> ls(volume);
-#pragma omp parallel for
-  for (int site = 0; site < loop_count; ++site) {
-    computeMiddleLinkSite<Real, 0>(site, dim, oprod, Qprev, link, sig, mu, coeff, ls, Pmu, P3, Qmu, newOprod);
-  }
-  // Loop over odd lattice sites
-#pragma omp parallel for
-  for (int site = 0; site < loop_count; ++site) {
-    computeMiddleLinkSite<Real, 1>(site, dim, oprod, Qprev, link, sig, mu, coeff, ls, Pmu, P3, Qmu, newOprod);
-  }
-}
-
-template <class Real, int oddBit>
-void computeSideLinkSite(int half_lattice_index, // half_lattice_index to better match the GPU code.
-                         const int dim[4], const Real *const P3,
-                         const Real *const Qprod, // why?
-                         const Real *const link, int sig, int mu, Real coeff, Real accumu_coeff,
-                         const LoadStore<Real> &ls, // pass a function object to read from and write to matrix fields
-                         Real *const shortP, Real *const newOprod)
-{
-
-  const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
-  const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
-
-  Locator<oddBit> locator(dim);
-  int point_d;
-  int ad_link_nbr_idx;
-  int X = locator.getFullFromHalfIndex(half_lattice_index);
-
-  int err;
-  int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
-  RETURN_IF_ERR;
-  point_d = new_mem_idx >> 1;
-  ad_link_nbr_idx = (mu_positive) ? point_d : half_lattice_index;
-
-  typename ColorMatrix<Real>::Type ad_link;
-  typename ColorMatrix<Real>::Type colorMatW, colorMatX, colorMatY;
-
-  ls.loadMatrixFromField(P3, oddBit, half_lattice_index, &colorMatY);
-
-  if (shortP) {
     if (mu_positive) {
-      ad_link_nbr_idx = point_d;
+      ls.loadMatrixFromField(link, oddBit, mu, bc_link_nbr_idx, &bc_link);
+    } else {
+      ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(mu), bc_link_nbr_idx, &bc_link);
+    }
+
+    if (Qprev == NULL) {
+      if (sig_positive) {
+        ls.loadMatrixFromField(reinterpret_cast<const matrix *const *>(oprod), 1 - oddBit, sig, point_d, &colorMatY);
+      } else {
+        ls.loadMatrixFromField(reinterpret_cast<const matrix *const *>(oprod), oddBit, OPP_DIR(sig), point_c, &colorMatY);
+        colorMatY = conj(colorMatY);
+      }
+    } else { // Qprev != NULL
+      ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
+    }
+
+    colorMatW = (!mu_positive) ? bc_link * colorMatY : conj(bc_link) * colorMatY;
+    if (Pmu) ls.storeMatrixToField(colorMatW, 1 - oddBit, point_b, Pmu);
+
+    colorMatY = (sig_positive) ? ab_link * colorMatW : conj(ab_link) * colorMatW;
+    ls.storeMatrixToField(colorMatY, oddBit, half_lattice_index, P3);
+
+    if (mu_positive) {
       ls.loadMatrixFromField(link, 1 - oddBit, mu, ad_link_nbr_idx, &ad_link);
     } else {
-      ad_link_nbr_idx = half_lattice_index;
       ls.loadMatrixFromField(link, oddBit, OPP_DIR(mu), ad_link_nbr_idx, &ad_link);
+      ad_link = conj(ad_link);
     }
-    colorMatW = (mu_positive) ? ad_link * colorMatY : conj(ad_link) * colorMatY;
-    ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP);
-  } // if(shortP)
 
-  Real mycoeff = ((sig_positive && oddBit) || (!sig_positive && !oddBit)) ? coeff : -coeff;
+    if (Qprev == NULL) {
+      if (sig_positive) colorMatY = colorMatW * ad_link;
+      if (Qmu) ls.storeMatrixToField(ad_link, oddBit, half_lattice_index, Qmu);
+    } else { // Qprev != NULL
+      if (Qmu || sig_positive) {
+        ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatY);
+        colorMatX = colorMatY * ad_link;
+      }
+      if (Qmu) ls.storeMatrixToField(colorMatX, oddBit, half_lattice_index, Qmu);
+      if (sig_positive) colorMatY = colorMatW * colorMatX;
+    }
 
-  if (Qprod) {
-    ls.loadMatrixFromField(Qprod, 1 - oddBit, point_d, &colorMatX);
+    if (sig_positive) ls.addMatrixToField(colorMatY, oddBit, sig, half_lattice_index, coeff, newOprod);
+  } // computeMiddleLinkSite
+
+  void computeMiddleLinkField(const int dim[4], const matrix *const oprod, const matrix *const Qprev,
+                              const matrix *const *const link, int sig, int mu, real coeff, matrix *const Pmu,
+                              matrix *const P3, matrix *const Qmu, matrix *const *const newOprod)
+  {
+
+    int volume = 1;
+    for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
+    const int loop_count = is_multi_gpu() ? Vh_ex : volume / 2;
+
+    // loop over the lattice volume
+    // To keep the code as close to the GPU code as possible, we'll
+    // loop over the even sites first and then the odd sites
+    LoadStore<real> ls(volume);
+#pragma omp parallel for
+    for (int site = 0; site < loop_count; ++site) {
+      computeMiddleLinkSite<0>(site, dim, oprod, Qprev, link, sig, mu, coeff, ls, Pmu, P3, Qmu, newOprod);
+    }
+    // Loop over odd lattice sites
+#pragma omp parallel for
+    for (int site = 0; site < loop_count; ++site) {
+      computeMiddleLinkSite<1>(site, dim, oprod, Qprev, link, sig, mu, coeff, ls, Pmu, P3, Qmu, newOprod);
+    }
+  }
+
+  template <int oddBit>
+  void computeSideLinkSite(int half_lattice_index, const int dim[4], const matrix *const P3, const matrix *const Qprod,
+                           const matrix *const *const link, int sig, int mu, real coeff, real accumu_coeff,
+                           const LoadStore<real> &ls, matrix *const shortP, matrix *const *const newOprod)
+  {
+
+    const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
+    const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
+
+    Locator<oddBit> locator(dim);
+    int point_d;
+    int ad_link_nbr_idx;
+    int X = locator.getFullFromHalfIndex(half_lattice_index);
+
+    int err;
+    int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
+    RETURN_IF_ERR;
+    point_d = new_mem_idx >> 1;
+    ad_link_nbr_idx = (mu_positive) ? point_d : half_lattice_index;
+
+    matrix ad_link;
+    matrix colorMatW, colorMatX, colorMatY;
+
+    ls.loadMatrixFromField(P3, oddBit, half_lattice_index, &colorMatY);
+
+    if (shortP) {
+      if (mu_positive) {
+        ad_link_nbr_idx = point_d;
+        ls.loadMatrixFromField(link, 1 - oddBit, mu, ad_link_nbr_idx, &ad_link);
+      } else {
+        ad_link_nbr_idx = half_lattice_index;
+        ls.loadMatrixFromField(link, oddBit, OPP_DIR(mu), ad_link_nbr_idx, &ad_link);
+      }
+      colorMatW = (mu_positive) ? ad_link * colorMatY : conj(ad_link) * colorMatY;
+      ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP);
+    } // if(shortP)
+
+    real mycoeff = ((sig_positive && oddBit) || (!sig_positive && !oddBit)) ? coeff : -coeff;
+
+    if (Qprod) {
+      ls.loadMatrixFromField(Qprod, 1 - oddBit, point_d, &colorMatX);
+      if (mu_positive) {
+        colorMatW = colorMatY * colorMatX;
+        if (!oddBit) { mycoeff = -mycoeff; }
+        ls.addMatrixToField(colorMatW, 1 - oddBit, mu, point_d, mycoeff, newOprod);
+      } else {
+        colorMatW = conj(colorMatX) * conj(colorMatY);
+        if (oddBit) { mycoeff = -mycoeff; }
+        ls.addMatrixToField(colorMatW, oddBit, OPP_DIR(mu), half_lattice_index, mycoeff, newOprod);
+      }
+    }
+
+    if (!Qprod) {
+      if (mu_positive) {
+        if (!oddBit) { mycoeff = -mycoeff; }
+        ls.addMatrixToField(colorMatY, 1 - oddBit, mu, point_d, mycoeff, newOprod);
+      } else {
+        if (oddBit) { mycoeff = -mycoeff; }
+        colorMatW = conj(colorMatY);
+        ls.addMatrixToField(colorMatW, oddBit, OPP_DIR(mu), half_lattice_index, mycoeff, newOprod);
+      }
+    } // if !(Qprod)
+
+  } // computeSideLinkSite
+
+  void computeSideLinkField(const int dim[4], const matrix *const P3, const matrix *const Qprod,
+                            const matrix *const *const link, int sig, int mu, real coeff, real accumu_coeff,
+                            matrix *const shortP, matrix *const *const newOprod)
+  {
+    // Need some way of setting half_volume
+    int volume = 1;
+    for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
+    const int loop_count = is_multi_gpu() ? Vh_ex : volume / 2;
+    LoadStore<real> ls(volume);
+
+#pragma omp parallel for
+    for (int site = 0; site < loop_count; ++site) {
+      computeSideLinkSite<0>(site, dim, P3, Qprod, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
+    }
+
+#pragma omp parallel for
+    for (int site = 0; site < loop_count; ++site) {
+      computeSideLinkSite<1>(site, dim, P3, Qprod, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
+    }
+  }
+
+  template <int oddBit>
+  void computeAllLinkSite(int half_lattice_index, const int dim[4], const matrix *const oprod, const matrix *const Qprev,
+                          const matrix *const *const link, int sig, int mu, real coeff, real accumu_coeff,
+                          const LoadStore<real> &ls, matrix *const shortP, matrix *const *const newOprod)
+  {
+    const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
+    const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
+
+    matrix ab_link, bc_link, ad_link;
+    matrix colorMatW, colorMatX, colorMatY, colorMatZ;
+
+    int ab_link_nbr_idx, point_b, point_c, point_d;
+
+    Locator<oddBit> locator(dim);
+    int X = locator.getFullFromHalfIndex(half_lattice_index);
+
+    int err;
+    int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
+    RETURN_IF_ERR;
+    point_d = new_mem_idx >> 1;
+
+    new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig, &err);
+    RETURN_IF_ERR;
+    point_c = new_mem_idx >> 1;
+
+    new_mem_idx = locator.getNeighborFromFullIndex(X, sig, &err);
+    RETURN_IF_ERR;
+    point_b = new_mem_idx >> 1;
+    ab_link_nbr_idx = (sig_positive) ? half_lattice_index : point_b;
+
+    real mycoeff = ((sig_positive && oddBit) || (!sig_positive && !oddBit)) ? coeff : -coeff;
+
     if (mu_positive) {
+      ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatX);
+      ls.loadMatrixFromField(link, 1 - oddBit, mu, point_d, &ad_link);
+      // compute point_c
+      ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
+      ls.loadMatrixFromField(link, oddBit, mu, point_c, &bc_link);
+      colorMatZ = conj(bc_link) * colorMatY; // okay
+
+      if (sig_positive) {
+        colorMatY = colorMatX * ad_link;
+        colorMatW = colorMatZ * colorMatY;
+        ls.addMatrixToField(colorMatW, oddBit, sig, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
+      }
+
+      if (sig_positive) {
+        ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
+      } else {
+        ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
+      }
+      colorMatY = (sig_positive) ? ab_link * colorMatZ : conj(ab_link) * colorMatZ; // okay
       colorMatW = colorMatY * colorMatX;
-      if (!oddBit) { mycoeff = -mycoeff; }
-      ls.addMatrixToField(colorMatW, 1 - oddBit, mu, point_d, mycoeff, newOprod);
-    } else {
+      ls.addMatrixToField(colorMatW, 1 - oddBit, mu, point_d, -Sign<oddBit>::result * mycoeff, newOprod);
+      colorMatW = ad_link * colorMatY;
+      ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP); // Warning! Need to check this!
+    } else {                                                                     // negative mu
+      mu = OPP_DIR(mu);
+      ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatX);
+      ls.loadMatrixFromField(link, oddBit, mu, half_lattice_index, &ad_link);
+      ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
+      ls.loadMatrixFromField(link, 1 - oddBit, mu, point_b, &bc_link);
+
+      if (sig_positive) colorMatW = colorMatX * conj(ad_link);
+      colorMatZ = bc_link * colorMatY;
+      if (sig_positive) {
+        colorMatY = colorMatZ * colorMatW;
+        ls.addMatrixToField(colorMatY, oddBit, sig, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
+      }
+
+      if (sig_positive) {
+        ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
+      } else {
+        ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
+      }
+
+      colorMatY = (sig_positive) ? ab_link * colorMatZ : conj(ab_link) * colorMatZ; // 611
       colorMatW = conj(colorMatX) * conj(colorMatY);
-      if (oddBit) { mycoeff = -mycoeff; }
-      ls.addMatrixToField(colorMatW, oddBit, OPP_DIR(mu), half_lattice_index, mycoeff, newOprod);
-    }
-  }
 
-  if (!Qprod) {
-    if (mu_positive) {
-      if (!oddBit) { mycoeff = -mycoeff; }
-      ls.addMatrixToField(colorMatY, 1 - oddBit, mu, point_d, mycoeff, newOprod);
-    } else {
-      if (oddBit) { mycoeff = -mycoeff; }
-      colorMatW = conj(colorMatY);
-      ls.addMatrixToField(colorMatW, oddBit, OPP_DIR(mu), half_lattice_index, mycoeff, newOprod);
-    }
-  } // if !(Qprod)
+      ls.addMatrixToField(colorMatW, oddBit, mu, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
+      colorMatW = conj(ad_link) * colorMatY;
+      ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP);
+    } // end mu
+  }   // allLinkKernel
 
-} // computeSideLinkSite
+  void computeAllLinkField(const int dim[4], const matrix *const oprod, const matrix *const Qprev,
+                           const matrix *const *const link, int sig, int mu, real coeff, real accumu_coeff,
+                           matrix *const shortP, matrix *const *const newOprod)
+  {
+    int volume = 1;
+    for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
+    const int loop_count = is_multi_gpu() ? Vh_ex : volume / 2;
 
-// Maybe change to computeSideLinkField
-template <class Real>
-void computeSideLinkField(const int dim[4], const Real *const P3,
-                          const Real *const Qprod, // why?
-                          const Real *const link, int sig, int mu, Real coeff, Real accumu_coeff, Real *const shortP,
-                          Real *const newOprod)
-{
-  // Need some way of setting half_volume
-  int volume = 1;
-  for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
-#ifdef MULTI_GPU
-  const int loop_count = Vh_ex;
-#else
-  const int loop_count = volume / 2;
-#endif
-  LoadStore<Real> ls(volume);
-
+    LoadStore<real> ls(volume);
 #pragma omp parallel for
-  for (int site = 0; site < loop_count; ++site) {
-    computeSideLinkSite<Real, 0>(site, dim, P3, Qprod, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
-  }
-
+    for (int site = 0; site < loop_count; ++site) {
+      computeAllLinkSite<0>(site, dim, oprod, Qprev, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
+    }
 #pragma omp parallel for
-  for (int site = 0; site < loop_count; ++site) {
-    computeSideLinkSite<Real, 1>(site, dim, P3, Qprod, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
-  }
-}
-
-template <class Real, int oddBit>
-void computeAllLinkSite(int half_lattice_index, // half_lattice_index to better match the GPU code.
-                        const int dim[4], const Real *const oprod, const Real *const Qprev, const Real *const link,
-                        int sig, int mu, Real coeff, Real accumu_coeff,
-                        const LoadStore<Real> &ls, // pass a function object to read from and write to matrix fields
-                        Real *const shortP, Real *const newOprod)
-{
-
-  const bool mu_positive = (GOES_FORWARDS(mu)) ? true : false;
-  const bool sig_positive = (GOES_FORWARDS(sig)) ? true : false;
-
-  typename ColorMatrix<Real>::Type ab_link, bc_link, ad_link;
-  typename ColorMatrix<Real>::Type colorMatW, colorMatX, colorMatY, colorMatZ;
-
-  int ab_link_nbr_idx, point_b, point_c, point_d;
-
-  Locator<oddBit> locator(dim);
-  int X = locator.getFullFromHalfIndex(half_lattice_index);
-
-  int err;
-  int new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(mu), &err);
-  RETURN_IF_ERR;
-  point_d = new_mem_idx >> 1;
-
-  new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig, &err);
-  RETURN_IF_ERR;
-  point_c = new_mem_idx >> 1;
-
-  new_mem_idx = locator.getNeighborFromFullIndex(X, sig, &err);
-  RETURN_IF_ERR;
-  point_b = new_mem_idx >> 1;
-  ab_link_nbr_idx = (sig_positive) ? half_lattice_index : point_b;
-
-  Real mycoeff = ((sig_positive && oddBit) || (!sig_positive && !oddBit)) ? coeff : -coeff;
-
-  if (mu_positive) {
-    ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatX);
-    ls.loadMatrixFromField(link, 1 - oddBit, mu, point_d, &ad_link);
-    // compute point_c
-    ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
-    ls.loadMatrixFromField(link, oddBit, mu, point_c, &bc_link);
-    colorMatZ = conj(bc_link) * colorMatY; // okay
-
-    if (sig_positive) {
-      colorMatY = colorMatX * ad_link;
-      colorMatW = colorMatZ * colorMatY;
-      ls.addMatrixToField(colorMatW, oddBit, sig, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
+    for (int site = 0; site < loop_count; ++site) {
+      computeAllLinkSite<1>(site, dim, oprod, Qprev, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
     }
-
-    if (sig_positive) {
-      ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
-    } else {
-      ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
-    }
-    colorMatY = (sig_positive) ? ab_link * colorMatZ : conj(ab_link) * colorMatZ; // okay
-    colorMatW = colorMatY * colorMatX;
-    ls.addMatrixToField(colorMatW, 1 - oddBit, mu, point_d, -Sign<oddBit>::result * mycoeff, newOprod);
-    colorMatW = ad_link * colorMatY;
-    ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP); // Warning! Need to check this!
-  } else {                                                                     // negative mu
-    mu = OPP_DIR(mu);
-    ls.loadMatrixFromField(Qprev, 1 - oddBit, point_d, &colorMatX);
-    ls.loadMatrixFromField(link, oddBit, mu, half_lattice_index, &ad_link);
-    ls.loadMatrixFromField(oprod, oddBit, point_c, &colorMatY);
-    ls.loadMatrixFromField(link, 1 - oddBit, mu, point_b, &bc_link);
-
-    if (sig_positive) colorMatW = colorMatX * conj(ad_link);
-    colorMatZ = bc_link * colorMatY;
-    if (sig_positive) {
-      colorMatY = colorMatZ * colorMatW;
-      ls.addMatrixToField(colorMatY, oddBit, sig, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
-    }
-
-    if (sig_positive) {
-      ls.loadMatrixFromField(link, oddBit, sig, ab_link_nbr_idx, &ab_link);
-    } else {
-      ls.loadMatrixFromField(link, 1 - oddBit, OPP_DIR(sig), ab_link_nbr_idx, &ab_link);
-    }
-
-    colorMatY = (sig_positive) ? ab_link * colorMatZ : conj(ab_link) * colorMatZ; // 611
-    colorMatW = conj(colorMatX) * conj(colorMatY);
-
-    ls.addMatrixToField(colorMatW, oddBit, mu, half_lattice_index, Sign<oddBit>::result * mycoeff, newOprod);
-    colorMatW = conj(ad_link) * colorMatY;
-    ls.addMatrixToField(colorMatW, 1 - oddBit, point_d, accumu_coeff, shortP);
-  } // end mu
-} // allLinkKernel
-
-template <class Real>
-void computeAllLinkField(const int dim[4], const Real *const oprod, const Real *const Qprev, const Real *const link,
-                         int sig, int mu, Real coeff, Real accumu_coeff, Real *const shortP, Real *const newOprod)
-{
-  int volume = 1;
-  for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
-#ifdef MULTI_GPU
-  const int loop_count = Vh_ex;
-#else
-  const int loop_count = volume / 2;
-#endif
-
-  LoadStore<Real> ls(volume);
-#pragma omp parallel for
-  for (int site = 0; site < loop_count; ++site) {
-
-    computeAllLinkSite<Real, 0>(site, dim, oprod, Qprev, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
   }
 
-  for (int site = 0; site < loop_count; ++site) {
-    computeAllLinkSite<Real, 1>(site, dim, oprod, Qprev, link, sig, mu, coeff, accumu_coeff, ls, shortP, newOprod);
-  }
-}
+  void operator()(PathCoefficients<double> staple_coeff, const quda::GaugeField &oprod_, const quda::GaugeField &link_,
+                  quda::GaugeField &newOprod_)
+  {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
+    const auto oprodArray = oprod_.data_array<const matrix *>();
+    const auto oprod = oprodArray.data;
+    const auto linkArray = link_.data_array<const matrix *>();
+    const auto link = linkArray.data;
+    const auto newOprodArray = newOprod_.data_array<matrix *>();
+    const auto newOprod = newOprodArray.data;
 
-#define Pmu tempmat[0]
-#define P3 tempmat[1]
-#define P5 tempmat[2]
-#define Pnumu tempmat[3]
-#define Qmu tempmat[4]
-#define Qnumu tempmat[5]
+    real OneLink, ThreeSt, FiveSt, SevenSt, Lepage, coeff;
+    OneLink = staple_coeff.one;
+    ThreeSt = staple_coeff.three;
+    FiveSt = staple_coeff.five;
+    SevenSt = staple_coeff.seven;
+    Lepage = staple_coeff.lepage;
 
-template <class Real> struct PathCoefficients {
-  Real one;
-  Real three;
-  Real five;
-  Real seven;
-  Real naik;
-  Real lepage;
-};
+    matrix *tempmat[6];
+    uint64_t len = is_multi_gpu() ? (2 * Vh_ex) : (dim[0] * dim[1] * dim[2] * dim[3]);
+    for (int i = 0; i < 6; i++) { tempmat[i] = static_cast<matrix *>(safe_malloc(len * sizeof(matrix))); }
+    const auto Pmu = tempmat[0];
+    const auto P3 = tempmat[1];
+    const auto P5 = tempmat[2];
+    const auto Pnumu = tempmat[3];
+    const auto Qmu = tempmat[4];
+    const auto Qnumu = tempmat[5];
 
-template <class Real>
-void doHisqStaplesForceCPU(const int dim[4], PathCoefficients<double> staple_coeff, Real *oprod, Real *link,
-                           Real **tempmat, Real *newOprod)
-{
-  Real OneLink, ThreeSt, FiveSt, SevenSt, Lepage, coeff;
+    for (int sig = 0; sig < 4; ++sig) { computeOneLinkField(dim, oprod, sig, OneLink, newOprod); }
 
-  OneLink = staple_coeff.one;
-  ThreeSt = staple_coeff.three;
-  FiveSt = staple_coeff.five;
-  SevenSt = staple_coeff.seven;
-  Lepage = staple_coeff.lepage;
+    // sig labels the net displacement of the staple
+    for (int sig = 0; sig < 8; ++sig) {
+      for (int mu = 0; mu < 8; ++mu) {
+        if (mu == sig || mu == OPP_DIR(sig)) continue;
 
-  for (int sig = 0; sig < 4; ++sig) { computeOneLinkField(dim, oprod, sig, OneLink, newOprod); }
+        // no, that first cast isn't a typo.
+        computeMiddleLinkField(dim, reinterpret_cast<const matrix *const>(oprod), static_cast<matrix *>(NULL), link,
+                               sig, mu, -ThreeSt, Pmu, P3, Qmu, newOprod);
 
-  // sig labels the net displacement of the staple
-  for (int sig = 0; sig < 8; ++sig) {
-    for (int mu = 0; mu < 8; ++mu) {
-      if (mu == sig || mu == OPP_DIR(sig)) continue;
+        for (int nu = 0; nu < 8; ++nu) {
+          if (nu == mu || nu == OPP_DIR(mu) || nu == sig || nu == OPP_DIR(sig)) continue;
 
-      computeMiddleLinkField<Real>(dim, oprod, NULL, link, sig, mu, -ThreeSt, Pmu, P3, Qmu, newOprod);
+          computeMiddleLinkField(dim, Pmu, Qmu, link, sig, nu, staple_coeff.five, Pnumu, P5, Qnumu, newOprod);
 
-      for (int nu = 0; nu < 8; ++nu) {
-        if (nu == mu || nu == OPP_DIR(mu) || nu == sig || nu == OPP_DIR(sig)) continue;
+          for (int rho = 0; rho < 8; ++rho) {
+            if (rho == sig || rho == OPP_DIR(sig) || rho == mu || rho == OPP_DIR(mu) || rho == nu || rho == OPP_DIR(nu)) {
+              continue;
+            }
 
-        computeMiddleLinkField<Real>(dim, Pmu, Qmu, link, sig, nu, staple_coeff.five, Pnumu, P5, Qnumu, newOprod);
+            if (FiveSt != 0)
+              coeff = SevenSt / FiveSt;
+            else
+              coeff = 0;
+            computeAllLinkField(dim, Pnumu, Qnumu, link, sig, rho, staple_coeff.seven, coeff, P5, newOprod);
 
-        for (int rho = 0; rho < 8; ++rho) {
-          if (rho == sig || rho == OPP_DIR(sig) || rho == mu || rho == OPP_DIR(mu) || rho == nu || rho == OPP_DIR(nu)) {
-            continue;
-          }
+          } // rho
 
-          if (FiveSt != 0)
-            coeff = SevenSt / FiveSt;
+          // 5-staple: side link
+          if (ThreeSt != 0)
+            coeff = FiveSt / ThreeSt;
           else
             coeff = 0;
-          computeAllLinkField<Real>(dim, Pnumu, Qnumu, link, sig, rho, staple_coeff.seven, coeff, P5, newOprod);
+          computeSideLinkField(dim, P5, Qmu, link, sig, nu, -FiveSt, coeff, P3, newOprod);
 
-        } // rho
+        } // nu
 
-        // 5-staple: side link
-        if (ThreeSt != 0)
-          coeff = FiveSt / ThreeSt;
-        else
-          coeff = 0;
-        computeSideLinkField<Real>(dim, P5, Qmu, link, sig, nu, -FiveSt, coeff, P3, newOprod);
+        // lepage
+        if (staple_coeff.lepage != 0.) {
+          computeMiddleLinkField(dim, Pmu, Qmu, link, sig, mu, Lepage, static_cast<matrix *>(NULL), P5,
+                                 static_cast<matrix *>(NULL), newOprod);
 
-      } // nu
+          if (ThreeSt != 0)
+            coeff = Lepage / ThreeSt;
+          else
+            coeff = 0;
+          computeSideLinkField(dim, P5, Qmu, link, sig, mu, -Lepage, coeff, P3, newOprod);
+        } // lepage != 0
 
-      // lepage
-      if (staple_coeff.lepage != 0.) {
-        computeMiddleLinkField<Real>(dim, Pmu, Qmu, link, sig, mu, Lepage, NULL, P5, NULL, newOprod);
+        computeSideLinkField(dim, P3, static_cast<matrix *>(NULL), link, sig, mu, ThreeSt, 0.,
+                             static_cast<matrix *>(NULL), newOprod);
+      } // mu
+    }   // sig
+    for (int i = 0; i < 6; ++i) { host_free(tempmat[i]); }
 
-        if (ThreeSt != 0)
-          coeff = Lepage / ThreeSt;
-        else
-          coeff = 0;
-        computeSideLinkField<Real>(dim, P5, Qmu, link, sig, mu, -Lepage, coeff, P3, newOprod);
-      } // lepage != 0
+    // Need also to compute the one-link contribution
+  }
+};
 
-      computeSideLinkField<Real>(dim, P3, NULL, link, sig, mu, ThreeSt, 0., NULL, newOprod);
-    } // mu
-  }   // sig
-
-  // Need also to compute the one-link contribution
-}
-
-#undef Pmu
-#undef P3
-#undef P5
-#undef Pnumu
-#undef Qmu
-#undef Qnumu
-
-void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda::GaugeField &link,
-                         quda::GaugeField *newOprod)
+void hisqStaplesForceCPU(const double *path_coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                         quda::GaugeField &newOprod)
 {
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
-  QudaPrecision precision = oprod.Precision();
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
+  checkHostRefRadius(newOprod, "newOprod");
 
-#ifdef MULTI_GPU
-  uint64_t len = Vh_ex * 2;
-#else
-  uint64_t len = 1;
-  for (int dir = 0; dir < 4; ++dir) len *= X_[dir];
-#endif
-  // allocate memory for temporary fields
-  void *tempmat[6];
-  for (int i = 0; i < 6; i++) { tempmat[i] = safe_malloc(len * 18 * precision); }
+  QudaPrecision precision = oprod.Precision();
 
   PathCoefficients<double> act_path_coeff;
   act_path_coeff.one = path_coeff[0];
@@ -1228,172 +539,151 @@ void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda
   act_path_coeff.seven = path_coeff[4];
   act_path_coeff.lepage = path_coeff[5];
 
-  void *oprod_array[] = {oprod.data(0), oprod.data(1), oprod.data(2), oprod.data(3)};
-  void *link_array[] = {link.data(0), link.data(1), link.data(2), link.data(3)};
-  void *noprod_array[] = {newOprod->data(0), newOprod->data(1), newOprod->data(2), newOprod->data(3)};
-  if (precision == QUDA_DOUBLE_PRECISION) {
-    doHisqStaplesForceCPU<double>(X_, act_path_coeff, reinterpret_cast<double *>(oprod_array),
-                                  reinterpret_cast<double *>(link_array), (double **)tempmat,
-                                  reinterpret_cast<double *>(noprod_array));
-  } else if (precision == QUDA_SINGLE_PRECISION) {
-    doHisqStaplesForceCPU<float>(X_, act_path_coeff, reinterpret_cast<float *>(oprod_array),
-                                 reinterpret_cast<float *>(link_array), (float **)tempmat,
-                                 reinterpret_cast<float *>(noprod_array));
-  } else {
-    errorQuda("Unsupported precision");
-  }
-
-  for (int i = 0; i < 6; ++i) { host_free(tempmat[i]); }
+  instantiate_host<HisqStaplesForce>(precision, act_path_coeff, oprod, link, newOprod);
 }
 
-template <class Real, int oddBit>
-void computeLongLinkSite(int half_lattice_index, const int dim[4], const Real *const oprod, const Real *const link,
-                         int sig, Real coeff, const LoadStore<Real> &ls, Real *const output)
-{
-  if (GOES_FORWARDS(sig)) {
+template <class real> struct ComputeLongLinkField {
+  using complex = std::complex<real>;
+  using matrix = Matrix<3, complex>;
 
-    Locator<oddBit> locator(dim);
+  template <int oddBit>
+  void computeLongLinkSite(int half_lattice_index, const int dim[4], const matrix *const *const oprod,
+                           const matrix *const *const link, int sig, real coeff, const LoadStore<real> &ls,
+                           matrix *const *const output)
+  {
+    if (GOES_FORWARDS(sig)) {
 
-    typename ColorMatrix<Real>::Type ab_link, bc_link, de_link, ef_link;
-    typename ColorMatrix<Real>::Type colorMatU, colorMatV, colorMatW, colorMatX, colorMatY, colorMatZ;
+      Locator<oddBit> locator(dim);
 
-    int point_a, point_b, point_c, point_d, point_e;
-#ifdef MULTI_GPU
-    int idx = ls.half_idx_conversion_normal2ex(half_lattice_index, dim, oddBit);
-#else
-    int idx = half_lattice_index;
-#endif
+      matrix ab_link, bc_link, de_link, ef_link;
+      matrix colorMatU, colorMatV, colorMatW, colorMatX, colorMatY, colorMatZ;
 
-    int X = locator.getFullFromHalfIndex(idx);
-    point_c = idx;
+      int point_a, point_b, point_c, point_d, point_e;
+      int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
-    int new_mem_idx = locator.getNeighborFromFullIndex(X, sig);
-    point_d = new_mem_idx >> 1;
+      int X = locator.getFullFromHalfIndex(idx);
+      point_c = idx;
 
-    new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig);
-    point_e = new_mem_idx >> 1;
+      int new_mem_idx = locator.getNeighborFromFullIndex(X, sig);
+      point_d = new_mem_idx >> 1;
 
-    new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(sig));
-    point_b = new_mem_idx >> 1;
+      new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, sig);
+      point_e = new_mem_idx >> 1;
 
-    new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, OPP_DIR(sig));
-    point_a = new_mem_idx >> 1;
+      new_mem_idx = locator.getNeighborFromFullIndex(X, OPP_DIR(sig));
+      point_b = new_mem_idx >> 1;
 
-    ls.loadMatrixFromField(link, oddBit, sig, point_a, &ab_link);
-    ls.loadMatrixFromField(link, 1 - oddBit, sig, point_b, &bc_link);
-    ls.loadMatrixFromField(link, 1 - oddBit, sig, point_d, &de_link);
-    ls.loadMatrixFromField(link, oddBit, sig, point_e, &ef_link);
+      new_mem_idx = locator.getNeighborFromFullIndex(new_mem_idx, OPP_DIR(sig));
+      point_a = new_mem_idx >> 1;
 
-    ls.loadMatrixFromField(oprod, oddBit, sig, point_c, &colorMatZ);
-    ls.loadMatrixFromField(oprod, 1 - oddBit, sig, point_b, &colorMatY);
-    ls.loadMatrixFromField(oprod, oddBit, sig, point_a, &colorMatX);
+      ls.loadMatrixFromField(link, oddBit, sig, point_a, &ab_link);
+      ls.loadMatrixFromField(link, 1 - oddBit, sig, point_b, &bc_link);
+      ls.loadMatrixFromField(link, 1 - oddBit, sig, point_d, &de_link);
+      ls.loadMatrixFromField(link, oddBit, sig, point_e, &ef_link);
 
-    colorMatV = de_link * ef_link * colorMatZ - de_link * colorMatY * bc_link + colorMatX * ab_link * bc_link;
+      ls.loadMatrixFromField(oprod, oddBit, sig, point_c, &colorMatZ);
+      ls.loadMatrixFromField(oprod, 1 - oddBit, sig, point_b, &colorMatY);
+      ls.loadMatrixFromField(oprod, oddBit, sig, point_a, &colorMatX);
 
-    ls.addMatrixToField(colorMatV, oddBit, sig, point_c, coeff, output);
+      colorMatV = de_link * ef_link * colorMatZ - de_link * colorMatY * bc_link + colorMatX * ab_link * bc_link;
+
+      ls.addMatrixToField(colorMatV, oddBit, sig, point_c, coeff, output);
+    }
   }
-}
 
-template <class Real>
-void computeLongLinkField(const int dim[4], const Real *const oprod, const Real *const link, int sig, Real coeff,
-                          Real *const output)
-{
-  int volume = 1;
-  for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
-  const int half_volume = volume / 2;
+  void operator()(const quda::GaugeField &oprod_, const quda::GaugeField &link_, int sig, real coeff,
+                  quda::GaugeField &output_)
+  {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
+    const auto oprodArray = oprod_.data_array<const matrix *>();
+    const auto oprod = oprodArray.data;
+    const auto linkArray = link_.data_array<const matrix *>();
+    const auto link = linkArray.data;
+    const auto outputArray = output_.data_array<matrix *>();
+    const auto output = outputArray.data;
 
-  LoadStore<Real> ls(volume);
+    int volume = 1;
+    for (int dir = 0; dir < 4; ++dir) volume *= dim[dir];
+    const int half_volume = volume / 2;
+
+    LoadStore<real> ls(volume);
 #pragma omp parallel for
-  for (int site = 0; site < half_volume; ++site) {
-    computeLongLinkSite<Real, 0>(site, dim, oprod, link, sig, coeff, ls, output);
-  }
-  // Loop over odd lattice sites
+    for (int site = 0; site < half_volume; ++site) {
+      computeLongLinkSite<0>(site, dim, oprod, link, sig, coeff, ls, output);
+    }
+    // Loop over odd lattice sites
 #pragma omp parallel for
-  for (int site = 0; site < half_volume; ++site) {
-    computeLongLinkSite<Real, 1>(site, dim, oprod, link, sig, coeff, ls, output);
+    for (int site = 0; site < half_volume; ++site) {
+      computeLongLinkSite<1>(site, dim, oprod, link, sig, coeff, ls, output);
+    }
   }
-}
+};
 
-void hisqLongLinkForceCPU(double coeff, quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *newOprod)
+void hisqLongLinkForceCPU(double coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                          quda::GaugeField &newOprod)
 {
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
+  checkHostRefRadius(newOprod, "newOprod");
+
   QudaPrecision precision = oprod.Precision();
 
-  void *oprod_array[] = {oprod.data(0), oprod.data(1), oprod.data(2), oprod.data(3)};
-  void *link_array[] = {link.data(0), link.data(1), link.data(2), link.data(3)};
-  void *noprod_array[] = {newOprod->data(0), newOprod->data(1), newOprod->data(2), newOprod->data(3)};
   for (int sig = 0; sig < 4; ++sig) {
-    if (precision == QUDA_SINGLE_PRECISION) {
-      computeLongLinkField<float>(X_, reinterpret_cast<float *>(oprod_array), reinterpret_cast<float *>(link_array),
-                                  sig, coeff, reinterpret_cast<float *>(noprod_array));
-    } else if (precision == QUDA_DOUBLE_PRECISION) {
-      computeLongLinkField<double>(X_, reinterpret_cast<double *>(oprod_array), reinterpret_cast<double *>(link_array),
-                                   sig, coeff, reinterpret_cast<double *>(noprod_array));
-    } else {
-      errorQuda("Unrecognised precision");
-    }
+    instantiate_host<ComputeLongLinkField>(precision, oprod, link, sig, coeff, newOprod);
   } // sig
 }
 
-template <class Real, int oddBit>
-void completeForceSite(int half_lattice_index,
-#ifdef MULTI_GPU
-                       const int dim[4],
-#else
-                       const int[],
-#endif
-                       const Real *const oprod, const Real *const link, int sig, const LoadStore<Real> &ls,
-                       Real *const mom)
-{
+template <class real> struct CompleteForceField {
+  using complex = std::complex<real>;
+  using matrix = Matrix<3, complex>;
 
-  typename ColorMatrix<Real>::Type colorMatX, colorMatY, linkW;
+  template <int oddBit>
+  void completeForceSite(int half_lattice_index, const int dim[4], const matrix *const *const oprod,
+                         const matrix *const *const link, int sig, const LoadStore<real> &ls, real *const mom)
+  {
+    matrix colorMatX, colorMatY, linkW;
 
-#ifdef MULTI_GPU
-  int half_lattice_index_ex = ls.half_idx_conversion_normal2ex(half_lattice_index, dim, oddBit);
-  int idx = half_lattice_index_ex;
-#else
-  int idx = half_lattice_index;
-#endif
-  ls.loadMatrixFromField(link, oddBit, sig, idx, &linkW);
-  ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatX);
+    int idx = getIndexExtended(half_lattice_index, dim, oddBit, host_ref_R);
 
-  const Real coeff = (oddBit) ? -1 : 1;
-  colorMatY = linkW * colorMatX;
+    ls.loadMatrixFromField(link, oddBit, sig, idx, &linkW);
+    ls.loadMatrixFromField(oprod, oddBit, sig, idx, &colorMatX);
 
-  ls.storeMatrixToMomentumField(colorMatY, oddBit, sig, half_lattice_index, coeff, mom);
-}
+    const real coeff = (oddBit) ? -1 : 1;
+    colorMatY = linkW * colorMatX;
 
-template <class Real>
-void completeForceField(const int dim[4], const Real *const oprod, const Real *const link, int sig, Real *const mom)
-{
-  int volume = dim[0] * dim[1] * dim[2] * dim[3];
-  const int half_volume = volume / 2;
-  LoadStore<Real> ls(volume);
+    ls.storeMatrixToMomentumField(colorMatY, oddBit, sig, half_lattice_index, coeff, mom);
+  }
+
+  void operator()(const quda::GaugeField &oprod_, const quda::GaugeField &link_, int sig, quda::GaugeField &mom_)
+  {
+    const auto dimArray = localDims(oprod_);
+    const auto dim = dimArray.data();
+    const auto oprodArray = oprod_.data_array<const matrix *>();
+    const auto oprod = oprodArray.data;
+    const auto linkArray = link_.data_array<const matrix *>();
+    const auto link = linkArray.data;
+    const auto mom = mom_.data<real *>();
+
+    int volume = dim[0] * dim[1] * dim[2] * dim[3];
+    const int half_volume = volume / 2;
+    LoadStore<real> ls(volume);
 
 #pragma omp parallel for
-  for (int site = 0; site < half_volume; ++site) { completeForceSite<Real, 0>(site, dim, oprod, link, sig, ls, mom); }
+    for (int site = 0; site < half_volume; ++site) { completeForceSite<0>(site, dim, oprod, link, sig, ls, mom); }
 #pragma omp parallel for
-  for (int site = 0; site < half_volume; ++site) { completeForceSite<Real, 1>(site, dim, oprod, link, sig, ls, mom); }
-}
+    for (int site = 0; site < half_volume; ++site) { completeForceSite<1>(site, dim, oprod, link, sig, ls, mom); }
+  }
+};
 
-void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *mom)
+void hisqCompleteForceCPU(const quda::GaugeField &oprod, const quda::GaugeField &link, quda::GaugeField &mom)
 {
-  int X_[4];
-  for (int d = 0; d < 4; d++) X_[d] = oprod.X()[d] - 2 * oprod.R()[d];
+  checkHostRefRadius(oprod, "oprod");
+  checkHostRefRadius(link, "link");
+
   QudaPrecision precision = oprod.Precision();
 
-  void *oprod_array[] = {oprod.data(0), oprod.data(1), oprod.data(2), oprod.data(3)};
-  void *link_array[] = {link.data(0), link.data(1), link.data(2), link.data(3)};
   for (int sig = 0; sig < 4; ++sig) {
-    if (precision == QUDA_SINGLE_PRECISION) {
-      completeForceField<float>(X_, reinterpret_cast<float *>(oprod_array), reinterpret_cast<float *>(link_array), sig,
-                                mom->data<float *>());
-    } else if (precision == QUDA_DOUBLE_PRECISION) {
-      completeForceField<double>(X_, reinterpret_cast<double *>(oprod_array), reinterpret_cast<double *>(link_array),
-                                 sig, mom->data<double *>());
-    } else {
-      errorQuda("Unrecognised precision");
-    }
+    instantiate_host<CompleteForceField>(precision, oprod, link, sig, mom);
   } // loop over sig
 }

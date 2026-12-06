@@ -3,14 +3,18 @@
 #include <math.h>
 #include <string.h>
 
-#include <host_utils.h>
 #include <quda_internal.h>
 #include <quda.h>
 #include <util_quda.h>
-#include <staggered_gauge_utils.h>
-#include <llfat_utils.h>
 #include <unitarization_links.h>
+
 #include "misc.h"
+#include "host_utils.h"
+#include "command_line_params.h"
+#include "gauge_utils.h"
+#include "staggered_gauge_utils.h"
+#include "rng_utils.hpp"
+#include "llfat_reference.h"
 
 extern double tadpole_factor;
 // Unitarization coefficients
@@ -20,6 +24,95 @@ static bool reunit_svd_only = false;
 static double svd_rel_error = 1e-4;
 static double svd_abs_error = 1e-4;
 static double max_allowed_error = 1e-11;
+
+/**
+ * @brief Construct asqtad long links directly rather than from thin links, with the long-link scaling, MILC phases
+ * and temporal boundary conditions
+ *
+ * @param[out] longlink QDP-ordered long links
+ * @param[in] mode Gauge input mode: unit links, Haar random SU(3) links with a uniform random U(1) phase, or Gaussian
+ * SU(3) links with a Gaussian random U(1) phase, both of width --gauge-input-width
+ * @param[in] gauge_param Gauge field parameters
+ */
+static void constructAsqtadLongLinks(void *const *longlink, GaugeInputMode mode, const QudaGaugeParam &gauge_param)
+{
+  const auto precision = gauge_param.cpu_prec;
+  switch (mode) {
+  case GaugeInputMode::UNIT:
+    constructIdentityGaugeField(longlink, precision);
+    applyGaugeFieldScaling_long(longlink, Vh, gauge_param, QUDA_ASQTAD_DSLASH, precision);
+    break;
+  case GaugeInputMode::HAAR:
+    constructRandomSU3GaugeField(longlink, precision);
+    applyGaugeFieldScaling_long(longlink, Vh, gauge_param, QUDA_ASQTAD_DSLASH, precision);
+    // incorporate non-trivial phase into long links
+    applyRandomU1Phase(longlink, precision);
+    break;
+  case GaugeInputMode::GAUSSIAN_SU3:
+    constructGaussianSU3GaugeField(longlink, precision, gauge_input_width);
+    applyGaugeFieldScaling_long(longlink, Vh, gauge_param, QUDA_ASQTAD_DSLASH, precision);
+    applyRandomU1Phase(longlink, precision, RandomDistribution::GAUSSIAN, gauge_input_width);
+    break;
+  default:
+    errorQuda("Gauge input %s is not supported for asqtad links without \"--compute-fat-long true\"",
+              getGaugeInputStr(mode));
+  }
+}
+
+void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, void **qdp_fatlink,
+                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu)
+{
+  gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
+
+  const GaugeInputMode mode = resolveGaugeInputMode(GaugeInputMode::HAAR);
+
+  // without --compute-fat-long, asqtad's fat and long links are constructed directly instead of from thin links
+  const bool construct_fat_long = dslash_type == QUDA_ASQTAD_DSLASH && !compute_fatlong;
+
+  // a loaded field has no long links, so asqtad needs them built
+  if (construct_fat_long && mode == GaugeInputMode::LOAD)
+    errorQuda(
+      "Cannot load a gauge field and test the ASQTAD/HISQ operator without setting \"--compute-fat-long true\"");
+
+  if (construct_fat_long && mode == GaugeInputMode::HAAR) {
+    // fat links aren't unitary, so random ones are random matrices
+    constructRandomMatrixGaugeField(qdp_inlink, gauge_param.cpu_prec);
+  } else if (construct_fat_long && mode == GaugeInputMode::GAUSSIAN_SU3) {
+    // fat links aren't unitary, so Gaussian ones get Gaussian non-unitary noise of the same width
+    constructGaussianSU3GaugeField(qdp_inlink, gauge_param.cpu_prec, gauge_input_width);
+    addNoiseToGaugeField(qdp_inlink, gauge_input_width, gauge_param.cpu_prec, RandomDistribution::GAUSSIAN);
+    applyGaugeFieldScaling_long(qdp_inlink, Vh, gauge_param, QUDA_STAGGERED_DSLASH, gauge_param.cpu_prec);
+  } else {
+    // the Laplace operator takes the temporal boundary conditions but no staggered phases
+    const QudaStaggeredPhase phase
+      = dslash_type == QUDA_LAPLACE_DSLASH ? QUDA_STAGGERED_PHASE_NO : QUDA_STAGGERED_PHASE_MILC;
+    constructHostGaugeInputField(qdp_inlink, gauge_param, argc, argv, GaugeInputMode::HAAR, phase);
+  }
+  if (construct_fat_long) constructAsqtadLongLinks(qdp_longlink, mode, gauge_param);
+
+  // QUDA_STAGGERED_DSLASH follows the same codepath whether or not you
+  // "compute" the fat/long links or not.
+  if (dslash_type == QUDA_STAGGERED_DSLASH || dslash_type == QUDA_LAPLACE_DSLASH) {
+    for (int dir = 0; dir < 4; dir++) {
+      memcpy(qdp_fatlink[dir], qdp_inlink[dir], V * gauge_site_size * host_gauge_data_type_size);
+      memset(qdp_longlink[dir], 0, V * gauge_site_size * host_gauge_data_type_size);
+    }
+  } else {
+    // QUDA_ASQTAD_DSLASH
+    if (compute_fatlong) {
+      if (compute_on_gpu)
+        computeFatLongGPU(qdp_fatlink, qdp_longlink, qdp_inlink, gauge_param, host_gauge_data_type_size, n_naiks,
+                          eps_naik);
+      else
+        computeFatLongCPU(qdp_fatlink, qdp_longlink, qdp_inlink, gauge_param, host_gauge_data_type_size, n_naiks,
+                          eps_naik);
+    } else {
+      for (int dir = 0; dir < 4; dir++) {
+        memcpy(qdp_fatlink[dir], qdp_inlink[dir], V * gauge_site_size * host_gauge_data_type_size);
+      }
+    }
+  }
+}
 
 // Wrap everything for the GPU construction of fat/long links here
 void computeHISQLinksGPU(void **qdp_fatlink, void **qdp_longlink, void **qdp_fatlink_eps, void **qdp_longlink_eps,
@@ -36,23 +129,23 @@ void computeHISQLinksGPU(void **qdp_fatlink, void **qdp_longlink, void **qdp_fat
   gauge_param.reconstruct_sloppy = QUDA_RECONSTRUCT_NO; // probably irrelevant
 
   // inlink in different format
-  void *milc_inlink = pinned_malloc(4 * V * gauge_site_size * gSize);
+  void *milc_inlink = host_pinned_malloc(4 * V * gauge_site_size * gSize);
   reorderQDPtoMILC(milc_inlink, qdp_inlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
 
   // Paths for step 1:
-  void *milc_vlink = pinned_malloc(4 * V * gauge_site_size * gSize); // V links
-  void *milc_wlink = pinned_malloc(4 * V * gauge_site_size * gSize); // W links
+  void *milc_vlink = host_pinned_malloc(4 * V * gauge_site_size * gSize); // V links
+  void *milc_wlink = host_pinned_malloc(4 * V * gauge_site_size * gSize); // W links
 
   // Paths for step 2:
-  void *milc_fatlink = pinned_malloc(4 * V * gauge_site_size * gSize);  // final fat ("X") links
-  void *milc_longlink = pinned_malloc(4 * V * gauge_site_size * gSize); // final long links
+  void *milc_fatlink = host_pinned_malloc(4 * V * gauge_site_size * gSize);  // final fat ("X") links
+  void *milc_longlink = host_pinned_malloc(4 * V * gauge_site_size * gSize); // final long links
 
   // Place to accumulate Naiks, step 3:
   void *milc_fatlink_eps = nullptr;
   void *milc_longlink_eps = nullptr;
   if (n_naiks > 1) {
-    milc_fatlink_eps = pinned_malloc(4 * V * gauge_site_size * gSize);  // epsilon fat links
-    milc_longlink_eps = pinned_malloc(4 * V * gauge_site_size * gSize); // epsilon long naiks
+    milc_fatlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gSize);  // epsilon fat links
+    milc_longlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gSize); // epsilon long naiks
   }
 
   // Create V links (fat7 links) and W links (unitarized V links), 1st path table set
@@ -157,8 +250,8 @@ template <class T> void setActionPaths(T &act_paths)
   // Set unitarization coefficients //
   ////////////////////////////////////
 
-  setUnitarizeLinksConstants(unitarize_eps, max_allowed_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
-                             svd_abs_error);
+  quda::setUnitarizeLinksConstants(unitarize_eps, max_allowed_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
+                                   svd_abs_error);
 }
 
 void computeFatLongGPU(void **qdp_fatlink, void **qdp_longlink, void **qdp_inlink, QudaGaugeParam &gauge_param,
@@ -228,7 +321,8 @@ void computeFatLongCPU(void **qdp_fatlink, void **qdp_longlink, void **qdp_inlin
 
   // defined in "llfat_reference.cpp"
   computeHISQLinksCPU(qdp_fatlink, qdp_longlink, (n_naiks == 2) ? qdp_fatlink_naik_temp : nullptr,
-                      (n_naiks == 2) ? qdp_longlink_naik_temp : nullptr, qdp_inlink, &gauge_param, act_paths, eps_naik);
+                      (n_naiks == 2) ? qdp_longlink_naik_temp : nullptr, nullptr, nullptr, qdp_inlink, &gauge_param,
+                      act_paths, eps_naik);
 
   if (n_naiks == 2) {
     // Override the naik fields into the fat/long link fields
@@ -265,7 +359,7 @@ void computeStaggeredPlaquetteQDPOrder(void **qdp_link, double plaq[3], const Qu
 
   gauge_param.type = QUDA_WILSON_LINKS;
   gauge_param.gauge_order = QUDA_QDP_GAUGE_ORDER;
-  gauge_param.t_boundary = QUDA_ANTI_PERIODIC_T;
+  gauge_param.t_boundary = gauge_param_in.t_boundary;
 
   gauge_param.cpu_prec = gauge_param_in.cpu_prec;
 
@@ -277,19 +371,6 @@ void computeStaggeredPlaquetteQDPOrder(void **qdp_link, double plaq[3], const Qu
 
   gauge_param.anisotropy = 1;
   gauge_param.gauge_fix = QUDA_GAUGE_FIXED_NO;
-
-  gauge_param.ga_pad = 0;
-  // For multi-GPU, ga_pad must be large enough to store a time-slice
-#ifdef MULTI_GPU
-  int x_face_size = gauge_param.X[1] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int y_face_size = gauge_param.X[0] * gauge_param.X[2] * gauge_param.X[3] / 2;
-  int z_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[3] / 2;
-  int t_face_size = gauge_param.X[0] * gauge_param.X[1] * gauge_param.X[2] / 2;
-  int pad_size = x_face_size > y_face_size ? x_face_size : y_face_size;
-  pad_size = pad_size > z_face_size ? pad_size : z_face_size;
-  pad_size = pad_size > t_face_size ? pad_size : t_face_size;
-  gauge_param.ga_pad = pad_size;
-#endif
 
   loadGaugeQuda(qdp_link, &gauge_param);
   plaqQuda(plaq);

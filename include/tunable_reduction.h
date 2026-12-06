@@ -5,6 +5,7 @@
 #include <register_traits.h>
 #include <reduction_kernel.h>
 #include <reduction_kernel_host.h>
+#include <rfa_traits.h>
 
 namespace quda
 {
@@ -57,6 +58,22 @@ namespace quda
      */
     virtual unsigned int maxBlockSize(const TuneParam &) const { return device::max_block_size(); }
 
+    template <typename T, typename U> void copy(T &out, const U &in)
+    {
+      using out_t = typename T::value_type;
+      using in_t = typename U::value_type;
+
+      // copy back result element by element and convert if necessary to host reduce type
+      // unit size here may differ from system_atomic_t size, e.g., if doing double-double
+      const int n_element_in = in.size() * sizeof(in_t) / sizeof(get_scalar_t<in_t>);
+      const int n_element_out = out.size() * sizeof(out_t) / sizeof(get_scalar_t<out_t>);
+      if (n_element_in != n_element_out)
+        errorQuda("output elements %d does not match input %d", n_element_out, n_element_in);
+      for (auto i = 0; i < n_element_in; i++)
+        reinterpret_cast<get_scalar_t<out_t> *>(&out[0])[i]
+          = static_cast<get_scalar_t<out_t>>(reinterpret_cast<const get_scalar_t<in_t> *>(&in[0])[i]);
+    }
+
     /**
        @brief Launch reduction kernel on the device performing the
        reduction defined in the functor.  After the local computation
@@ -76,13 +93,25 @@ namespace quda
                   tp.block.y, device::warp_size());
       if (arg.threads.y != block_size_y)
         errorQuda("Unexected y threads: received %d, expected %d", arg.threads.y, block_size_y);
+      // Upload this TU's RFA bin table if needed. Unlike a bare ReduceArg<T>
+      // construction (whose ctor is a template shared by every TU that
+      // instantiates the same T, and so is vulnerable to the compiler/linker
+      // folding all those "identical" ctors into a single copy taken from
+      // just one TU -- silently leaving every other TU's private
+      // bin_device_buffer uninitialized), this instantiation of
+      // launch_device is keyed on the call-site-specific Functor/Arg types,
+      // which are unique per translation unit. No other TU ever instantiates
+      // this exact specialization, so it can't be folded away, and this call
+      // reliably reaches this TU's own init_rfa_device_bins_impl().
+      reducer::init_rfa_device_bins<typename Arg::reduce_t>();
       arg.launch_error = TunableKernel::launch_device<Functor, grid_stride>(KERNEL(Reduction2D), tp, stream, arg);
 
       if (!commAsyncReduction()) {
-        std::vector<T> result_(1);
-        arg.complete(result_, stream);
+        auto result_ = arg.complete(stream);
         if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result_);
-        result = result_[0];
+        std::vector<T> result_out(1);
+        copy(result_out, result_);
+        result = result_out[0];
       }
     }
 
@@ -100,9 +129,11 @@ namespace quda
     {
       if (arg.threads.y != block_size_y)
         errorQuda("Unexected y threads: received %d, expected %d", arg.threads.y, block_size_y);
+
+      auto result_host = Reduction2D_host<Functor, Arg>(arg);
+      if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result_host);
       std::vector<T> result_(1);
-      result_[0] = Reduction2D_host<Functor, Arg>(arg);
-      if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result_);
+      copy(result_, result_host);
       result = result_[0];
     }
 
@@ -144,7 +175,7 @@ namespace quda
       n_items(field.Volume()),
       block_size_y(block_size_y)
     {
-      if (commAsyncReduction()) strcat(aux, "async,");
+      if (commAsyncReduction()) strcat(aux, ",async");
     }
 
     /**
@@ -155,7 +186,7 @@ namespace quda
     TunableReduction2D(size_t n_items, QudaFieldLocation location) :
       TunableKernel(n_items, location), n_items(n_items), block_size_y(1)
     {
-      if (commAsyncReduction()) strcat(aux, "async,");
+      if (commAsyncReduction()) strcat(aux, ",async");
     }
 
     /**
@@ -227,11 +258,21 @@ namespace quda
                   tp.block.y, device::warp_size());
       if (n_batch_block_max > Arg::max_n_batch_block)
         errorQuda("n_batch_block_max = %u greater than maximum supported %u", n_batch_block_max, Arg::max_n_batch_block);
+      if (tp.block.z > n_batch_block_max)
+        errorQuda("block.z = %u exceeds n_batch_block_max = %u", tp.block.z, n_batch_block_max);
+      if (tp.block.z > Arg::max_n_batch_block)
+        errorQuda("block.z = %u exceeds max_n_batch_block = %u", tp.block.z, Arg::max_n_batch_block);
+      // See the comment in TunableReduction2D::launch_device: this
+      // instantiation is keyed on the call-site-specific Arg type, so it is
+      // never folded across TUs and reliably initializes this TU's own RFA
+      // bin table.
+      reducer::init_rfa_device_bins<typename Arg::reduce_t>();
       arg.launch_error = TunableKernel::launch_device<Functor, grid_stride>(KERNEL(MultiReduction), tp, stream, arg);
 
       if (!commAsyncReduction()) {
-        arg.complete(result, stream);
-        if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result);
+        auto result_ = arg.complete(stream);
+        if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result_);
+        copy(result, result_);
       }
     }
 
@@ -251,8 +292,8 @@ namespace quda
         errorQuda("n_batch_block_max = %u greater than maximum supported %u", n_batch_block_max, Arg::max_n_batch_block);
 
       auto value = MultiReduction_host<Functor, Arg>(arg);
-      for (int j = 0; j < (int)arg.threads.z; j++) result[j] = value[j];
-      if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(result);
+      if (!activeTuning() && commGlobalReduction()) Functor<Arg>::comm_reduce(value);
+      copy(result, value);
     }
 
     /**
@@ -338,7 +379,7 @@ namespace quda
           param.shared_bytes = shared_bytes;
           return true;
         } else { // we have run off the end so let's reset
-          param.block.z = 1;
+          param.block.z = std::max(1u, (n_batch + device::max_grid_size(2) - 1) / device::max_grid_size(2));
           param.grid.z = (n_batch + param.block.z - 1) / param.block.z;
           return false;
         }
@@ -352,7 +393,8 @@ namespace quda
     void initTuneParam(TuneParam &param) const
     {
       TunableReduction2D::initTuneParam(param);
-      param.block = {param.block.x, param.block.y, 1};
+      param.block = {param.block.x, param.block.y,
+                     std::max(1u, (n_batch + device::max_grid_size(2) - 1) / device::max_grid_size(2))};
       param.grid = {param.grid.x, param.grid.y, (n_batch + param.block.z - 1) / param.block.z};
       setSharedBytes(param);
     }
@@ -364,7 +406,8 @@ namespace quda
     void defaultTuneParam(TuneParam &param) const
     {
       TunableReduction2D::defaultTuneParam(param);
-      param.block = {param.block.x, param.block.y, 1};
+      param.block = {param.block.x, param.block.y,
+                     std::max(1u, (n_batch + device::max_grid_size(2) - 1) / device::max_grid_size(2))};
       param.grid = {param.grid.x, param.grid.y, (n_batch + param.block.z - 1) / param.block.z};
       setSharedBytes(param);
     }

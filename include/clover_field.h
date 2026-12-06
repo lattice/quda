@@ -4,6 +4,7 @@
 #include <lattice_field.h>
 #include <comm_key.h>
 #include <array.h>
+#include <register_traits.h>
 
 namespace quda {
 
@@ -14,6 +15,19 @@ namespace quda {
   constexpr bool is_enabled_clover()
   {
 #ifdef GPU_CLOVER_DIRAC
+    return true;
+#else
+    return false;
+#endif
+  }
+
+  /**
+     @brief Helper function that returns whether we have enabled
+     clover fermions.
+   */
+  constexpr bool is_enabled_twisted_clover()
+  {
+#ifdef GPU_TWISTED_CLOVER_DIRAC
     return true;
 #else
     return false;
@@ -39,17 +53,21 @@ namespace quda {
     /**
        @brief Precision mapper that is used for the Cholesky
        factorization when inverting the clover matrices.  If
-       CLOVER_PROMOTE_CHOLESKY is set, then we always use double
-       precision, else we use the same precision as the type.  For
-       fixed-point types we always use single precision regardless.
+       CLOVER_PROMOTE_CHOLESKY is set, double and float both use
+       promote_mapper<double>: IEEE double when fp32mp2 is off, and
+       the build's floatfloat (at least floatfloat_mid) when it is
+       on.  Otherwise each type uses promote_mapper<T>, so float stays
+       float and double is IEEE double with fp32mp2 off, or floatfloat
+       with a floor of floatfloat_mid with it on.  Fixed-point types
+       always use single precision.
     */
 #ifdef CLOVER_PROMOTE_CHOLESKY
     template <typename T> struct cholesky_mapper {
-      using type = double;
+      using type = typename promote_mapper<double>::type;
     };
 #else
     template <typename T> struct cholesky_mapper {
-      using type = T;
+      using type = typename promote_mapper<T>::type;
     };
 #endif
     template <> struct cholesky_mapper<short> {
@@ -74,25 +92,38 @@ namespace quda {
 #endif
     }
 
-    template <typename T> constexpr auto getNative() { return QUDA_FLOAT2_CLOVER_ORDER; }
-    template <> constexpr auto getNative<float>() { return QUDA_FLOAT4_CLOVER_ORDER; }
-    template <> constexpr auto getNative<short>() { return static_cast<QudaCloverFieldOrder>(QUDA_ORDER_FP); }
-    template <> constexpr auto getNative<int8_t>() { return static_cast<QudaCloverFieldOrder>(QUDA_ORDER_FP); }
+    template <typename T> constexpr int get_vector_order();
+    template <> constexpr int get_vector_order<double>() { return QUDA_ORDER_DOUBLE; }
+#ifdef QUDA_FPMP_FLOATFLOAT
+    template <> constexpr int get_vector_order<floatfloat>() { return QUDA_ORDER_DOUBLE; }
+#endif
+    template <> constexpr int get_vector_order<float>() { return QUDA_ORDER_SINGLE; }
+    template <> constexpr int get_vector_order<short>() { return QUDA_ORDER_HALF <= 8 ? QUDA_ORDER_HALF : 8; }
+    template <> constexpr int get_vector_order<int8_t>() { return QUDA_ORDER_QUARTER <= 8 ? QUDA_ORDER_QUARTER : 8; }
 
-    constexpr QudaCloverFieldOrder getNative(QudaPrecision precision)
+    template <typename T> constexpr int get_vector_order(int length)
     {
-      switch (precision) {
-      case QUDA_DOUBLE_PRECISION: return getNative<double>();
-      case QUDA_SINGLE_PRECISION: return getNative<float>();
-      case QUDA_HALF_PRECISION: return getNative<short>();
-      case QUDA_QUARTER_PRECISION: return getNative<int8_t>();
-      default: return QUDA_INVALID_CLOVER_ORDER;
+      constexpr int N = get_vector_order<T>();
+      if constexpr (N == 0) {                    // legacy path, greatest vector size that is a divisor of length
+        int Nvec = length & (~(length - 1));     // greatest vector size that is a divisor of length
+        while (Nvec * sizeof(T) > 16) Nvec /= 2; // ensure we don't choose a size greater than 16 bytes
+        return Nvec;
+      } else {
+        int Nvec = N;
+        while (Nvec > length) Nvec /= 2;
+        return Nvec;
       }
     }
 
-    constexpr bool isNative(QudaCloverFieldOrder order, QudaPrecision precision)
+    constexpr int get_vector_order(size_t word_size, int length)
     {
-      return order == getNative(precision);
+      switch (word_size) {
+      case 1: return get_vector_order<int8_t>(length);
+      case 2: return get_vector_order<short>(length);
+      case 4: return get_vector_order<float>(length);
+      case 8: return get_vector_order<double>(length);
+      }
+      return 0;
     }
 
   } // namespace clover
@@ -109,12 +140,12 @@ namespace quda {
     bool reconstruct
       = clover::reconstruct(); /** Whether to create a compressed clover field that requires reconstruction */
     bool inverse = true;       /** Whether to create the inverse clover field */
+    CloverField *field = nullptr; /** Pointer to another field instance from which we can clone */
     void *clover = nullptr;    /** Pointer to the clover field */
     void *cloverInv = nullptr; /** Pointer to the clover inverse field */
     double csw = 0.0;          /** C_sw clover coefficient */
     double coeff = 0.0;        /** Overall clover coefficient */
     QudaTwistFlavorType twist_flavor = QUDA_TWIST_INVALID; /** Twisted-mass flavor type */
-    bool twisted = false;                                  /** Whether to create twisted mass clover */
     double mu2 = 0.0;                                      /** Chiral twisted mass term */
     double epsilon2 = 0.0;                                 /** Flavor twisted mass term */
     double rho = 0.0;                                      /** Hasenbusch rho term */
@@ -130,12 +161,9 @@ namespace quda {
     */
     void setPrecision(QudaPrecision precision, bool force_native = false)
     {
-      // is the current status in native field order?
-      bool native = force_native ? true : clover::isNative(order, this->precision);
       this->precision = precision;
       this->ghost_precision = precision;
-
-      if (native) order = clover::getNative(precision);
+      if (force_native) order = QUDA_NATIVE_CLOVER_ORDER;
     }
 
     CloverFieldParam() = default;
@@ -146,6 +174,8 @@ namespace quda {
       inverse(param.inverse),
       clover(param.clover),
       cloverInv(param.cloverInv),
+      csw(param.csw),
+      coeff(param.coeff),
       twist_flavor(param.twist_flavor),
       mu2(param.mu2),
       epsilon2(param.epsilon2),
@@ -182,7 +212,7 @@ namespace quda {
   class CloverField : public LatticeField {
 
   protected:
-    const bool reconstruct = clover::reconstruct(); /** Whether this field is compressed and requires reconstruction */
+    bool reconstruct = clover::reconstruct(); /** Whether this field is compressed and requires reconstruction */
 
     size_t bytes = 0; // bytes allocated per clover full field
     size_t length = 0;
@@ -196,7 +226,7 @@ namespace quda {
 
     bool inverse = false;
     double diagonal = 0.0;
-    array<double, 2> max = {};
+    array<real_t, 2> max = {};
 
     double csw = 0.0;
     double coeff = 0.0;
@@ -206,9 +236,17 @@ namespace quda {
     double rho = 0.0;
 
     QudaCloverFieldOrder order = QUDA_INVALID_CLOVER_ORDER;
-    QudaFieldCreate create = QUDA_INVALID_FIELD_CREATE;
 
-    mutable array<double, 2> trlog = {};
+    mutable array<real_t, 2> trlog = {};
+
+    bool init = false;
+
+    /**
+       @brief Fills the param with this field's meta data (used for
+       creating a cloned field)
+       @param[in] param The parameter we are filling
+    */
+    void fill(CloverFieldParam &) const;
 
     /**
        @brief Set the vol_string and aux_string for use in tuning
@@ -226,13 +264,67 @@ namespace quda {
     void restore(bool which) const;
 
   public:
+    /**
+       @brief Default constructor
+    */
+    CloverField() = default;
+
+    /**
+       @brief Copy constructor for creating a CloverField from another CloverField
+       @param[in] field Instance of CloverField from which we are cloning
+    */
+    CloverField(const CloverField &field) noexcept;
+
+    /**
+       @brief Move constructor for creating a CloverField from another CloverField
+       @param[in] field Instance of CloverField from which we are moving
+    */
+    CloverField(CloverField &&field) noexcept;
+
+    /**
+       @brief Constructor for creating a CloverField from a CloverFieldParam
+       @param param Contains the metadata for creating the field
+    */
     CloverField(const CloverFieldParam &param);
+
+    /**
+       @brief Copy assignment operator
+       @param[in] field Instance from which we are copying
+       @return Reference to this field
+     */
+    CloverField &operator=(const CloverField &field);
+
+    /**
+       @brief Move assignment operator
+       @param[in] field Instance from which we are moving
+       @return Reference to this field
+     */
+    CloverField &operator=(CloverField &&field);
+
+    /**
+       @brief Returns if the object is empty (not initialized)
+       @return true if the object has not been allocated, otherwise false
+    */
+    bool empty() const { return !init; }
+
+    /**
+       @brief Field creation using the meta data provided in the param
+       struct
+       @param[in] param Contains the metadata for creating the field
+     */
+    void create(const CloverFieldParam &param);
+
+    /**
+       @brief Move the contents of a field to this
+       @param[in,out] other Field we are moving from
+    */
+    void move(CloverField &&src);
 
     static CloverField *Create(const CloverFieldParam &param);
 
     template <typename T = void *> auto data(bool inverse = false) const
     {
-      return inverse ? reinterpret_cast<T>(cloverInv.data()) : reinterpret_cast<T>(clover.data());
+      return inverse ? static_cast<T>(cloverInv.data()) : static_cast<T>(clover.data());
     }
 
     /**
@@ -269,7 +361,7 @@ namespace quda {
        @return True if the field is stored in an internal field order
        for the given precision.
     */
-    bool isNative() const { return clover::isNative(order, precision); }
+    bool isNative() const { return order == QUDA_NATIVE_CLOVER_ORDER; }
 
     /**
        @return Array storing trlog on each parity
@@ -361,25 +453,25 @@ namespace quda {
        @brief Compute the L1 norm of the field
        @return L1 norm
      */
-    double norm1(bool inverse = false) const;
+    real_t norm1(bool inverse = false) const;
 
     /**
        @brief Compute the L2 norm squared of the field
        @return L2 norm squared
      */
-    double norm2(bool inverse = false) const;
+    real_t norm2(bool inverse = false) const;
 
     /**
        @brief Compute the absolute maximum of the field (Linfinity norm)
        @return Absolute maximum value
      */
-    double abs_max(bool inverse = false) const;
+    real_t abs_max(bool inverse = false) const;
 
     /**
        @brief Compute the absolute minimum of the field
        @return Absolute minimum value
      */
-    double abs_min(bool inverse = false) const;
+    real_t abs_min(bool inverse = false) const;
 
     /**
        @brief Backs up the CloverField
@@ -426,6 +518,7 @@ namespace quda {
     */
     void copy_from_buffer(void *buffer);
 
+    friend struct CloverFieldParam;
   };
 
   /**
@@ -434,7 +527,7 @@ namespace quda {
      @param a The clover field that we want the norm of
      @return The L1 norm of the gauge field
   */
-  double norm1(const CloverField &u, bool inverse=false);
+  real_t norm1(const CloverField &u, bool inverse = false);
 
   /**
      This is a debugging function, where we cast a clover field into a
@@ -442,7 +535,7 @@ namespace quda {
      @param a The clover field that we want the norm of
      @return The L2 norm squared of the gauge field
   */
-  double norm2(const CloverField &a, bool inverse=false);
+  real_t norm2(const CloverField &a, bool inverse = false);
 
   /**
      @brief Driver for computing the clover field from the field
@@ -451,7 +544,7 @@ namespace quda {
      @param[in] fmunu Field strength tensor
      @param[in] coefft Clover coefficient
   */
-  void computeClover(CloverField &clover, const GaugeField &fmunu, double coeff);
+  void computeClover(CloverField &clover, const GaugeField &fmunu, real_t coeff);
 
   /**
      @brief This generic function is used for copying the clover field where
@@ -468,13 +561,16 @@ namespace quda {
                          void *Out = 0, const void *In = 0);
 
   /**
-     @brief This function compute the Cholesky decomposition of each clover
-     matrix and stores the clover inverse field.
-
-     @param clover The clover field (contains both the field itself and its inverse)
-     @param computeTraceLog Whether to compute the trace logarithm of the clover term
+     @brief This function computes the Cholesky decomposition of each
+     clover matrix and stores the clover inverse field.  The lattice
+     sum of the trace log is computed here, and if the trace log
+     reports as Nan as error is thrown.
+     @param[in,out] clover The clover field (contains both the field
+     itself and its inverse)
+     @param[in] compute_tr_log Whether to only compute the trace log
+     (and not compute the inverse)
   */
-  void cloverInvert(CloverField &clover, bool computeTraceLog);
+  void cloverInvert(CloverField &clover, bool compute_tr_log);
 
   /**
      @brief Driver for the clover force computation.  Eventually the
@@ -492,15 +588,18 @@ namespace quda {
      parity) for the clover sigma outer product
      @param sigma_coeff[in] Coefficient for the tr log clover force
      @param detratio[in] Whether to compute determinant ratio
+     @param trlog[in] Whether a tr log term is present
+     @param rhmc[in] Whether we are using RHMC
      @param parity[in] Which parity do we need compute the tr log clover force
   */
   void computeCloverForce(GaugeField &mom, const GaugeField &gaugeEx, const GaugeField &gauge,
                           const CloverField &clover, cvector_ref<ColorSpinorField> &x, cvector_ref<ColorSpinorField> &x0,
-                          const std::vector<double> &coeff, const std::vector<array<double, 2>> &epsilon,
-                          double sigma_coeff, bool detratio, QudaInvertParam &param);
+                          const std::vector<real_t> &coeff, const std::vector<array<real_t, 2>> &epsilon,
+                          double sigma_coeff, bool detratio, bool trlog, bool rhmc, QudaInvertParam &param);
 
   /**
-     @brief Compute the force contribution from the solver solution fields
+     @brief Compute outer product from the solver solution fields for
+     the force contribution from the solver solution fields
 
      Force(x, mu) = U(x, mu) * sum_i=1^nvec ( P_mu^+ x(x+mu) p(x)^\dag  +  P_mu^- p(x+mu) x(x)^\dag )
 
@@ -516,8 +615,8 @@ namespace quda {
      @param p Intermediate vectors (both parities)
      @param coeff Multiplicative coefficient (e.g., dt * residue)
    */
-  void computeCloverForce(GaugeField &force, const GaugeField &U, cvector_ref<const ColorSpinorField> &x,
-                          cvector_ref<const ColorSpinorField> &p, const std::vector<double> &coeff);
+  void computeCloverOprod(GaugeField &force, const GaugeField &U, cvector_ref<const ColorSpinorField> &x,
+                          cvector_ref<const ColorSpinorField> &p, const std::vector<real_t> &coeff);
   /**
      @brief Compute the outer product from the solver solution fields
      arising from the diagonal term of the fermion bilinear in
@@ -529,7 +628,7 @@ namespace quda {
      @coeff coeff[in] Multiplicative coefficient (e.g., dt * residiue), one for each parity
   */
   void computeCloverSigmaOprod(GaugeField &oprod, cvector_ref<const ColorSpinorField> &x,
-                               cvector_ref<const ColorSpinorField> &p, const std::vector<array<double, 2>> &coeff);
+                               cvector_ref<const ColorSpinorField> &p, const std::vector<array<real_t, 2>> &coeff);
   /**
      @brief Compute the matrix tensor field necessary for the force calculation from
      the clover trace action.  This computes a tensor field [mu,nu].
@@ -539,7 +638,7 @@ namespace quda {
      @param coeff  Scalar coefficient multiplying the result (e.g., stepsize)
      @param parity The field parity we are working on
    */
-  void computeCloverSigmaTrace(GaugeField &output, const CloverField &clover, double coeff, int parity);
+  void computeCloverSigmaTrace(GaugeField &output, const CloverField &clover, real_t coeff, int parity);
 
   /**
      @brief Compute the derivative of the clover matrix in the direction
@@ -551,7 +650,7 @@ namespace quda {
      @param oprod The input outer-product field (tensor matrix field)
      @param coeff Multiplicative coefficient (e.g., clover coefficient)
    */
-  void cloverDerivative(GaugeField &force, const GaugeField &gauge, const GaugeField &oprod, double coeff);
+  void cloverDerivative(GaugeField &force, const GaugeField &gauge, const GaugeField &oprod, real_t coeff);
 
   /**
     @brief This function is used for copying from a source clover field to a destination clover field

@@ -59,37 +59,44 @@ namespace quda {
   /**
    * @brief Tunable object for the gauge fixing kernel
    */
-  template<typename store_t, QudaReconstructType recon, int gauge_dir>
+  template<typename Float, QudaReconstructType recon, int gauge_dir>
   class GaugeFix : TunableKernel2D {
     GaugeField &u;
-    double relax_boost;
+    real_t relax_boost;
     int *borderpoints[2];
     int parity;
     unsigned long threads;
     bool halo;
 
+    virtual int blockStep() const { return 32; }
+    virtual int blockMin() const { return 32; }
+
     bool advanceAux(TuneParam &param) const
     {
-      param.aux.x = (param.aux.x + 1) % 6;
-      if (!device::shared_memory_atomic_supported()) { // 1, 4 use shared memory atomics
-	if(param.aux.x == 1 || param.aux.x == 4) param.aux.x++;
+      param.aux.x = (param.aux.x + 1) % 4;
+
+      // mu must be contained in the block, types 0, 1 have mu = 8 and 2, 3 have mu = 4
+      if (param.aux.x == 0 || param.aux.x == 1) {
+        TunableKernel2D::resizeVector(8);
+        TunableKernel2D::resizeStep(8);
+      } else {
+        TunableKernel2D::resizeVector(4);
+        TunableKernel2D::resizeStep(4);
       }
-      // mu must be contained in the block, types 0, 1, 2 have mu = 8 and 3, 4, 5 have mu = 4
-      TunableKernel2D::resizeVector(param.aux.x < 3 ? 8 : 4);
-      TunableKernel2D::resizeStep(param.aux.x < 3 ? 8 : 4);
       TunableKernel2D::initTuneParam(param);
       return param.aux.x == 0 ? false : true;
     }
 
     unsigned int sharedBytesPerBlock(const TuneParam &param) const
     {
-      using real = typename mapper<store_t>::type;
+      // the kernel caches register-type (not storage-type) values in shared memory
+      using real = typename mapper<Float>::type;
       switch (param.aux.x) {
       case 0: return 8 * param.block.x * 4 * sizeof(real);
       case 1: return 8 * param.block.x * 4 * sizeof(real) / 8;
-      case 2: return 8 * param.block.x * 4 * sizeof(real) / 8;
-      case 3: return 4 * param.block.x * 4 * sizeof(real);
-      default: return 4 * param.block.x * sizeof(real);
+      case 2: return 4 * param.block.x * 4 * sizeof(real);
+      case 3: return 4 * param.block.x * sizeof(real);
+      default: return 0;
       }
     }
 
@@ -97,11 +104,11 @@ namespace quda {
     unsigned int minThreads() const { return threads; }
 
   public:
-    GaugeFix(GaugeField &u, double relax_boost, int *borderpoints[2], bool halo, int threads) :
+    GaugeFix(GaugeField &u, real_t relax_boost, int *borderpoints[2], bool halo, int threads) :
       TunableKernel2D(u, 8),
       u(u),
       relax_boost(relax_boost),
-      borderpoints{borderpoints[0], borderpoints[1]},
+      borderpoints {borderpoints[0], borderpoints[1]},
       parity(0),
       halo(halo)
     {
@@ -122,7 +129,7 @@ namespace quda {
 
     void setParity(const int par) { parity = par; }
 
-    template <bool halo_, int type_> using Arg = GaugeFixArg<store_t, recon, gauge_dir, halo_, type_>;
+    template <bool halo_, int type_> using Arg = GaugeFixArg<Float, recon, gauge_dir, halo_, type_>;
 
     void apply(const qudaStream_t &stream){
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
@@ -132,8 +139,6 @@ namespace quda {
         case 1: launch<computeFix>(tp, stream, Arg<false, 1>(u, relax_boost, parity, borderpoints, threads)); break;
         case 2: launch<computeFix>(tp, stream, Arg<false, 2>(u, relax_boost, parity, borderpoints, threads)); break;
         case 3: launch<computeFix>(tp, stream, Arg<false, 3>(u, relax_boost, parity, borderpoints, threads)); break;
-        case 4: launch<computeFix>(tp, stream, Arg<false, 4>(u, relax_boost, parity, borderpoints, threads)); break;
-        case 5: launch<computeFix>(tp, stream, Arg<false, 5>(u, relax_boost, parity, borderpoints, threads)); break;
         default: errorQuda("Unexpected type = %u", tp.aux.x);
         }
       } else {
@@ -142,8 +147,6 @@ namespace quda {
         case 1: launch<computeFix>(tp, stream, Arg<true, 1>(u, relax_boost, parity, borderpoints, threads)); break;
         case 2: launch<computeFix>(tp, stream, Arg<true, 2>(u, relax_boost, parity, borderpoints, threads)); break;
         case 3: launch<computeFix>(tp, stream, Arg<true, 3>(u, relax_boost, parity, borderpoints, threads)); break;
-        case 4: launch<computeFix>(tp, stream, Arg<true, 4>(u, relax_boost, parity, borderpoints, threads)); break;
-        case 5: launch<computeFix>(tp, stream, Arg<true, 5>(u, relax_boost, parity, borderpoints, threads)); break;
         default: errorQuda("Unexpected type = %u", tp.aux.x);
         }
       }
@@ -152,8 +155,13 @@ namespace quda {
     void initTuneParam(TuneParam &param) const
     {
       param.aux.x = 0;
-      TunableKernel2D::resizeVector(param.aux.x < 3 ? 8 : 4);
-      TunableKernel2D::resizeStep(param.aux.x < 3 ? 8 : 4);
+      if (param.aux.x == 0 || param.aux.x == 1) {
+        TunableKernel2D::resizeVector(8);
+        TunableKernel2D::resizeStep(8);
+      } else {
+        TunableKernel2D::resizeVector(4);
+        TunableKernel2D::resizeStep(4);
+      }
       TunableKernel2D::initTuneParam(param);
     }
 
@@ -167,7 +175,7 @@ namespace quda {
     void preTune() { u.backup(); }
     void postTune() { u.restore(); }
     long long flops() const { return 3LL * (22 + 28 * gauge_dir + 224 * 3) * threads; }
-    long long bytes() const { return 8LL * 2 * threads * u.Reconstruct() * sizeof(store_t);  }
+    long long bytes() const { return 8LL * 2 * threads * u.Reconstruct() * sizeof(Float);  }
   };
 
   /**
@@ -190,25 +198,29 @@ namespace quda {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
       launch<FixQualityOVR>(arg.result, tp, stream, arg);
 
-      arg.result[0] /= static_cast<double>(3 * Arg::gauge_dir * 2 * arg.threads.x * comm_size());
-      arg.result[1] /= static_cast<double>(3 * 2 * arg.threads.x * comm_size());
+      arg.result[0] /= static_cast<real_t>(3 * Arg::gauge_dir * 2 * arg.threads.x * comm_size());
+      arg.result[1] /= static_cast<real_t>(3 * 2 * arg.threads.x * comm_size());
     }
 
     long long flops() const { return (36LL * Arg::gauge_dir + 65LL) * meta.Volume(); }
-    long long bytes() const { return 2LL * Arg::gauge_dir * meta.Volume() * meta.Reconstruct() * meta.Precision(); }
+    long long bytes() const
+    {
+      return 2LL * Arg::gauge_dir * meta.Volume() * static_cast<long long>(static_cast<int>(meta.Reconstruct()))
+             * static_cast<int>(meta.Precision());
+    }
   };
 
-  template <typename store_t, QudaReconstructType recon, bool pack, bool top>
+  template <typename Float, QudaReconstructType recon, bool pack, bool top>
   class GaugeFixPacker : public TunableKernel1D {
     GaugeField &u;
-    complex<store_t> *array;
+    complex<Float> *array;
     int parity;
     int dim;
-    long long bytes() const { return u.LocalSurfaceCB(dim) * sizeof(store_t) * recon * 2; }
+    long long bytes() const { return u.LocalSurfaceCB(dim) * sizeof(Float) * recon * 2; }
     unsigned int minThreads() const { return u.LocalSurfaceCB(dim); }
 
   public:
-    GaugeFixPacker(GaugeField &u, complex<store_t> *array, int parity, int dim, const qudaStream_t &stream) :
+    GaugeFixPacker(GaugeField &u, complex<Float> *array, int parity, int dim, const qudaStream_t &stream) :
       TunableKernel1D(u),
       u(u),
       array(array),
@@ -222,14 +234,13 @@ namespace quda {
     void apply(const qudaStream_t &stream)
     {
       auto tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      launch<Packer>(tp, stream, GaugeFixPackArg<store_t, recon, pack, top>(u, array, parity, dim));
+      launch<Packer>(tp, stream, GaugeFixPackArg<Float, recon, pack, top>(u, array, parity, dim));
     }
   };
 
-  template <typename store_t, QudaReconstructType recon, int gauge_dir>
-  void gaugeFixingOVR(GaugeField &data,const int Nsteps, const int verbose_interval,
-                      const double relax_boost, const double tolerance,
-                      const int reunit_interval, const int stopWtheta)
+  template <typename Float, QudaReconstructType recon, int gauge_dir>
+  void gaugeFixingOVR(GaugeField &data, const int Nsteps, const int verbose_interval, const real_t relax_boost,
+                      const real_t tolerance, const int reunit_interval, const int stopWtheta)
   {
     TimeProfile profileInternalGaugeFixOVR("InternalGaugeFixQudaOVR", false);
 
@@ -238,8 +249,8 @@ namespace quda {
     double byte = 0;
 
     if (getVerbosity() >= QUDA_SUMMARIZE) {
-      printfQuda("\tOverrelaxation boost parameter: %e\n", relax_boost);
-      printfQuda("\tTolerance: %le\n", tolerance);
+      printfQuda("\tOverrelaxation boost parameter: %e\n", double(relax_boost));
+      printfQuda("\tTolerance: %le\n", double(tolerance));
       printfQuda("\tStop criterion method: %s\n", stopWtheta ? "Theta" : "Delta");
       printfQuda("\tMaximum number of iterations: %d\n", Nsteps);
       printfQuda("\tReunitarize at every %d steps\n", reunit_interval);
@@ -256,10 +267,10 @@ namespace quda {
                                reunit_allow_svd, reunit_svd_only,
                                svd_rel_error, svd_abs_error);
 
-    int *num_failures_h = static_cast<int*>(mapped_malloc(sizeof(int)));
+    int *num_failures_h = static_cast<int*>(host_pinned_malloc(sizeof(int)));
     int *num_failures_d = static_cast<int*>(get_mapped_device_pointer(num_failures_h));
 
-    GaugeFixQualityOVRArg<store_t, recon, gauge_dir> argQ(data);
+    GaugeFixQualityOVRArg<Float, recon, gauge_dir> argQ(data);
     GaugeFixQuality<decltype(argQ)> GaugeFixQuality(argQ, data);
 
     void *send[4];
@@ -283,12 +294,12 @@ namespace quda {
       for (int d = 0; d < 4; d++) {
         if (!commDimPartitioned(d)) continue;
         offset[d] = data.LocalSurfaceCB(d) * recon;
-        bytes[d] =  sizeof(store_t) * offset[d];
+        bytes[d] =  sizeof(Float) * offset[d];
         send_d[d] = device_malloc(bytes[d]);
         recv_d[d] = device_malloc(bytes[d]);
         sendg_d[d] = device_malloc(bytes[d]);
         recvg_d[d] = device_malloc(bytes[d]);
-        hostbuffer_h[d] = (void*)pinned_malloc(4 * bytes[d]);
+        hostbuffer_h[d] = (void*)host_pinned_malloc(4 * bytes[d]);
       }
       for (int d = 0; d < 4; d++) {
         if (!commDimPartitioned(d)) continue;
@@ -316,16 +327,17 @@ namespace quda {
     GaugeFixQuality.apply(device::get_default_stream());
     flop += (double)GaugeFixQuality.flops();
     byte += (double)GaugeFixQuality.bytes();
-    double action0 = argQ.getAction();
-    if (getVerbosity() >= QUDA_VERBOSE) printfQuda("Step: %d\tAction: %.16e\ttheta: %.16e\n", 0, argQ.getAction(), argQ.getTheta());
+    real_t action0 = argQ.getAction();
+    logQuda(QUDA_VERBOSE, "Step: %d\tAction: %.16e\ttheta: %.16e\n", 0, double(argQ.getAction()),
+            double(argQ.getTheta()));
 
     *num_failures_h = 0;
     unitarizeLinks(data, data, num_failures_d);
 
     if (*num_failures_h > 0) errorQuda("Error in the unitarization (%d errors)\n", *num_failures_h);
 
-    GaugeFix<store_t, recon, gauge_dir> gfixIntPoints(data, relax_boost, borderpoints, false, -1);
-    GaugeFix<store_t, recon, gauge_dir> gfixBorderPoints(data, relax_boost, borderpoints, true, threads);
+    GaugeFix<Float, recon, gauge_dir> gfixIntPoints(data, relax_boost, borderpoints, false, -1);
+    GaugeFix<Float, recon, gauge_dir> gfixBorderPoints(data, relax_boost, borderpoints, true, threads);
 
     int iter = 0;
     for (iter = 0; iter < Nsteps; iter++) {
@@ -347,11 +359,11 @@ namespace quda {
         for (int d = 0; d < 4; d++) {
           if (!commDimPartitioned(d)) continue;
           //extract top face
-          GaugeFixPacker<store_t, recon, true, true>
-            (data, reinterpret_cast<complex<store_t>*>(send_d[d]), p, d, device::get_stream(d));
+          GaugeFixPacker<Float, recon, true, true>
+            (data, reinterpret_cast<complex<Float>*>(send_d[d]), p, d, device::get_stream(d));
           //extract bottom ghost
-          GaugeFixPacker<store_t, recon, true, false>
-            (data, reinterpret_cast<complex<store_t>*>(sendg_d[d]), 1 - p, d, device::get_stream(4 + d));
+          GaugeFixPacker<Float, recon, true, false>
+            (data, reinterpret_cast<complex<Float>*>(sendg_d[d]), 1 - p, d, device::get_stream(4 + d));
         }
         for (int d = 0; d < 4; d++) {
           if (!commDimPartitioned(d)) continue;
@@ -385,13 +397,13 @@ namespace quda {
 
         for (int d = 0; d < 4; d++) {
           if (!commDimPartitioned(d)) continue;
-          GaugeFixPacker<store_t, recon, false, false>
-            (data, reinterpret_cast<complex<store_t>*>(recv_d[d]), p, d, device::get_stream(d));
+          GaugeFixPacker<Float, recon, false, false>
+            (data, reinterpret_cast<complex<Float>*>(recv_d[d]), p, d, device::get_stream(d));
         }
         for (int d = 0; d < 4; d++ ) {
           if (!commDimPartitioned(d)) continue;
-          GaugeFixPacker<store_t, recon, false, true>
-            (data, reinterpret_cast<complex<store_t>*>(recvg_d[d]), 1 - p, d, device::get_stream(4 + d));
+          GaugeFixPacker<Float, recon, false, true>
+            (data, reinterpret_cast<complex<Float>*>(recvg_d[d]), 1 - p, d, device::get_stream(4 + d));
         }
         for (int d = 0; d < 4; d++ ) {
           if (!commDimPartitioned(d)) continue;
@@ -414,10 +426,11 @@ namespace quda {
       flop += (double)GaugeFixQuality.flops();
       byte += (double)GaugeFixQuality.bytes();
 
-      double action = argQ.getAction();
-      double diff = abs(action0 - action);
+      real_t action = argQ.getAction();
+      real_t diff = quda::fabs(action0 - action);
       if ((iter % verbose_interval) == (verbose_interval - 1) && getVerbosity() >= QUDA_SUMMARIZE)
-        printfQuda("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, argQ.getAction(), argQ.getTheta(), diff);
+        printfQuda("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, double(argQ.getAction()),
+                   double(argQ.getTheta()), double(diff));
       if (stopWtheta) {
         if (argQ.getTheta() < tolerance) break;
       } else {
@@ -438,9 +451,10 @@ namespace quda {
       GaugeFixQuality.apply(device::get_default_stream());
       flop += (double)GaugeFixQuality.flops();
       byte += (double)GaugeFixQuality.bytes();
-      double action = argQ.getAction();
-      double diff = abs(action0 - action);
-      if (getVerbosity() >= QUDA_VERBOSE) printfQuda("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, argQ.getAction(), argQ.getTheta(), diff);
+      real_t action = argQ.getAction();
+      real_t diff = quda::fabs(action0 - action);
+      logQuda(QUDA_VERBOSE, "Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, double(argQ.getAction()),
+              double(argQ.getTheta()), double(diff));
     }
 
     for (int i = 0; i < 2 && nlinksfaces; i++) managed_free(borderpoints[i]);
@@ -463,7 +477,6 @@ namespace quda {
       }
     }
 
-    qudaDeviceSynchronize();
     profileInternalGaugeFixOVR.TPSTOP(QUDA_PROFILE_COMPUTE);
     if (getVerbosity() >= QUDA_SUMMARIZE){
       double secs = profileInternalGaugeFixOVR.Last(QUDA_PROFILE_COMPUTE);
@@ -473,16 +486,16 @@ namespace quda {
     }
   }
 
-  template <typename store_t, int nColor, QudaReconstructType recon> struct GaugeFixingOVR {
-  GaugeFixingOVR(GaugeField& data, const int gauge_dir, const int Nsteps, const int verbose_interval,
-                 const double relax_boost, const double tolerance, const int reunit_interval, const int stopWtheta)
+  template <typename Float, int nColor, QudaReconstructType recon> struct GaugeFixingOVR {
+    GaugeFixingOVR(GaugeField &data, const int gauge_dir, const int Nsteps, const int verbose_interval,
+                   const real_t relax_boost, const real_t tolerance, const int reunit_interval, const int stopWtheta)
     {
       if (gauge_dir == 4) {
 	if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Starting Landau gauge fixing...\n");
-        gaugeFixingOVR<store_t, recon, 4>(data, Nsteps, verbose_interval, relax_boost, tolerance, reunit_interval, stopWtheta);
+        gaugeFixingOVR<Float, recon, 4>(data, Nsteps, verbose_interval, relax_boost, tolerance, reunit_interval, stopWtheta);
       } else if (gauge_dir == 3) {
 	if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Starting Coulomb gauge fixing...\n");
-        gaugeFixingOVR<store_t, recon, 3>(data, Nsteps, verbose_interval, relax_boost, tolerance, reunit_interval, stopWtheta);
+        gaugeFixingOVR<Float, recon, 3>(data, Nsteps, verbose_interval, relax_boost, tolerance, reunit_interval, stopWtheta);
       } else {
         errorQuda("Unexpected gauge_dir = %d", gauge_dir);
       }
@@ -500,8 +513,8 @@ namespace quda {
    * @param[in] reunit_interval, reunitarize gauge field when iteration count is a multiple of this
    * @param[in] stopWtheta, 0 for MILC criterion and 1 to use the theta value
    */
-  void gaugeFixingOVR(GaugeField& data, const int gauge_dir, const int Nsteps, const int verbose_interval, const double relax_boost,
-                      const double tolerance, const int reunit_interval, const int stopWtheta)
+  void gaugeFixingOVR(GaugeField &data, const int gauge_dir, const int Nsteps, const int verbose_interval,
+                      const real_t relax_boost, const real_t tolerance, const int reunit_interval, const int stopWtheta)
   {
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
     instantiate<GaugeFixingOVR>(data, gauge_dir, Nsteps, verbose_interval, relax_boost, tolerance, reunit_interval, stopWtheta);

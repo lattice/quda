@@ -15,13 +15,12 @@
 
 namespace quda {
 
-  template <typename store_t>
+  template <typename Float>
   class GaugeFixFFTRotate : TunableKernel1D {
-    using real = typename mapper<store_t>::type;
-    template <int dir> using Arg = GaugeFixFFTRotateArg<store_t, dir>;
+    template <int dir> using Arg = GaugeFixFFTRotateArg<Float, dir>;
     GaugeField &data;
-    complex<real> *tmp0;
-    complex<real> *tmp1;
+    complex<Float> *tmp0;
+    complex<Float> *tmp1;
     int dir;
     unsigned int minThreads() const { return data.Volume(); }
 
@@ -31,7 +30,7 @@ namespace quda {
       data(data),
       dir(0) {}
 
-    void setDirection(int dir_, complex<real> *data_in, complex<real> *data_out)
+    void setDirection(int dir_, complex<Float> *data_in, complex<Float> *data_out)
     {
       dir = dir_;
       tmp0 = data_in;
@@ -49,7 +48,7 @@ namespace quda {
     }
 
     long long flops() const { return 0; }
-    long long bytes() const { return 4 * sizeof(real) * data.Volume(); }
+    long long bytes() const { return 4 * sizeof(Float) * data.Volume(); }
   };
 
   template <typename Arg>
@@ -68,8 +67,8 @@ namespace quda {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
       launch<FixQualityFFT>(arg.result, tp, stream, arg);
 
-      arg.result[0] /= static_cast<double>(3 * Arg::gauge_dir * meta.Volume());
-      arg.result[1] /= static_cast<double>(3 * meta.Volume());
+      arg.result[0] /= static_cast<real_t>(3 * Arg::gauge_dir * meta.Volume());
+      arg.result[1] /= static_cast<real_t>(3 * meta.Volume());
     }
 
     long long flops() const { return (36 * Arg::gauge_dir + 65) * meta.Volume(); }
@@ -169,11 +168,11 @@ namespace quda {
     long long bytes() const
     {
       switch (type) {
-      case KERNEL_SET_INVPSQ: return sizeof(typename Arg::real) * field.Volume();
-      case KERNEL_NORMALIZE: return 3 * sizeof(typename Arg::real) * field.Volume();
+      case KERNEL_SET_INVPSQ: return sizeof(typename Arg::Float) * field.Volume();
+      case KERNEL_NORMALIZE: return 3 * sizeof(typename Arg::Float) * field.Volume();
       case KERNEL_GX: return 4 * arg.elems * field.Precision() * field.Volume();
 #ifdef GAUGEFIXING_DONT_USE_GX
-      case KERNEL_UEO: return field.Bytes() + (5 * 12 * sizeof(typename Arg::real)) * field.Volume();
+      case KERNEL_UEO: return field.Bytes() + (5 * 12 * sizeof(typename Arg::Float)) * field.Volume();
 #else
       case KERNEL_UEO: return 26 * arg.elems * field.Precision() * field.Volume();
 #endif
@@ -182,18 +181,18 @@ namespace quda {
     }
   };
 
-  template <typename store_t, QudaReconstructType recon, int gauge_dir>
-  void gaugeFixingFFT(GaugeField& data, int Nsteps, int verbose_interval,
-                      double alpha0, int autotune, double tolerance, int stopWtheta)
+  template <typename Float, QudaReconstructType recon, int gauge_dir>
+  void gaugeFixingFFT(GaugeField &data, int Nsteps, int verbose_interval, real_t alpha0, int autotune, real_t tolerance,
+                      int stopWtheta)
   {
     TimeProfile profileInternalGaugeFixFFT("InternalGaugeFixQudaFFT", false);
 
     profileInternalGaugeFixFFT.TPSTART(QUDA_PROFILE_COMPUTE);
 
     if (getVerbosity() >= QUDA_SUMMARIZE) {
-      printfQuda("\tAuto tune active: %s\n", autotune ? "true" : "false");      
-      printfQuda("\tAlpha parameter of the Steepest Descent Method: %e\n", alpha0);
-      printfQuda("\tTolerance: %lf\n", tolerance);
+      printfQuda("\tAuto tune active: %s\n", autotune ? "true" : "false");
+      printfQuda("\tAlpha parameter of the Steepest Descent Method: %e\n", double(alpha0));
+      printfQuda("\tTolerance: %lf\n", double(tolerance));
       printfQuda("\tStop criterion method: %s\n", stopWtheta ? "Theta" : "Delta");
       printfQuda("\tMaximum number of iterations: %d\n", Nsteps);
       printfQuda("\tPrint convergence results at every %d steps\n", verbose_interval);
@@ -204,23 +203,24 @@ namespace quda {
     FFTPlanHandle plan_xy;
     FFTPlanHandle plan_zt;
 
-    GaugeFixArg<store_t, recon> arg(data, alpha0);
+    GaugeFixArg<Float, recon> arg(data, alpha0);
     SetPlanFFT2DMany(plan_zt, size, 0, data.Precision()); // for space and time ZT
     SetPlanFFT2DMany(plan_xy, size, 1, data.Precision()); // with space only XY
 
-    GaugeFixFFTRotate<store_t> GFRotate(data);
+    GaugeFixFFTRotate<Float> GFRotate(data);
 
     GaugeFixerFFT<decltype(arg)> gfix(arg, data);
     gfix.set_type(KERNEL_SET_INVPSQ);
     gfix.apply(device::get_default_stream());
 
-    GaugeFixQualityFFTArg<store_t, recon, gauge_dir> argQ(data, arg.delta);
+    GaugeFixQualityFFTArg<Float, recon, gauge_dir> argQ(data, arg.delta);
     GaugeFixQuality<decltype(argQ)> gfixquality(argQ, data);
     gfixquality.apply(device::get_default_stream());
-    double action0 = argQ.getAction();
-    logQuda(QUDA_SUMMARIZE, "Step: %d\tAction: %.16e\ttheta: %.16e\n", 0, argQ.getAction(), argQ.getTheta());
+    auto action0 = argQ.getAction();
+    logQuda(QUDA_SUMMARIZE, "Step: %d\tAction: %.16e\ttheta: %.16e\n", 0, double(argQ.getAction()),
+            double(argQ.getTheta()));
 
-    double diff = 0.0;
+    real_t diff = 0.0;
     int iter = 0;
     for (iter = 0; iter < Nsteps; iter++) {
       for (int k = 0; k < 6; k++) {
@@ -229,7 +229,7 @@ namespace quda {
         // each element is stored with stride lattice volume
         // it uses gx as temporary array!!!!!!
         //------------------------------------------------------------------------
-        auto _array = arg.delta + k * delta_pad;
+        complex<Float> *_array = arg.delta + k * delta_pad;
         //////  2D FFT + 2D FFT
         //------------------------------------------------------------------------
         // Perform FFT on xy plane
@@ -283,10 +283,11 @@ namespace quda {
       // Measure gauge quality and recalculate new Delta(x)
       //------------------------------------------------------------------------
       gfixquality.apply(device::get_default_stream());
-      double action = argQ.getAction();
-      diff = abs(action0 - action);
+      real_t action = argQ.getAction();
+      diff = quda::fabs(action0 - action);
       if ((iter % verbose_interval) == (verbose_interval - 1) && getVerbosity() >= QUDA_SUMMARIZE)
-        printf("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, argQ.getAction(), argQ.getTheta(), diff);
+        printf("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, double(argQ.getAction()),
+               double(argQ.getTheta()), double(diff));
       if ( autotune && ((action - action0) < -1e-14) ) {
         if ( arg.alpha > 0.01 ) {
           arg.alpha = 0.95 * arg.alpha;
@@ -302,8 +303,9 @@ namespace quda {
       action0 = action;
     }
     if ((iter % verbose_interval) != (verbose_interval - 1) && getVerbosity() >= QUDA_SUMMARIZE)
-      printf("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, argQ.getAction(), argQ.getTheta(), diff);
-    
+      printf("Step: %d\tAction: %.16e\ttheta: %.16e\tDelta: %.16e\n", iter + 1, double(argQ.getAction()),
+             double(argQ.getTheta()), double(diff));
+
     // Reunitarize at end
     const double unitarize_eps = 1e-14;
     const double max_error = 1e-10;
@@ -314,7 +316,7 @@ namespace quda {
     setUnitarizeLinksConstants(unitarize_eps, max_error,
                                reunit_allow_svd, reunit_svd_only,
                                svd_rel_error, svd_abs_error);
-    int *num_failures_h = static_cast<int*>(mapped_malloc(sizeof(int)));
+    int *num_failures_h = static_cast<int*>(host_pinned_malloc(sizeof(int)));
     int *num_failures_d = static_cast<int*>(get_mapped_device_pointer(num_failures_h));
 
     *num_failures_h = 0;
@@ -325,9 +327,7 @@ namespace quda {
     arg.free();
     FFTDestroyPlan(plan_zt);
     FFTDestroyPlan(plan_xy);
-    qudaDeviceSynchronize();
     profileInternalGaugeFixFFT.TPSTOP(QUDA_PROFILE_COMPUTE);
-
 
     double secs = profileInternalGaugeFixFFT.Last(QUDA_PROFILE_COMPUTE);
     double fftflop = 5.0 * (log2((double)( data.X()[0] * data.X()[1]) ) + log2( (double)(data.X()[2] * data.X()[3] )));
@@ -362,16 +362,16 @@ namespace quda {
     host_free(num_failures_h);
   }
 
-  template<typename store_t, int nColors, QudaReconstructType recon> struct GaugeFixingFFT {
-    GaugeFixingFFT(GaugeField& data, int gauge_dir, int Nsteps, int verbose_interval,
-                   double alpha, int autotune, double tolerance, int stopWtheta)
+  template<typename Float, int nColors, QudaReconstructType recon> struct GaugeFixingFFT {
+    GaugeFixingFFT(GaugeField &data, int gauge_dir, int Nsteps, int verbose_interval, real_t alpha, int autotune,
+                   real_t tolerance, int stopWtheta)
     {
       if (gauge_dir != 3) {
         logQuda(QUDA_SUMMARIZE, "Starting Landau gauge fixing with FFTs...\n");
-        gaugeFixingFFT<store_t, recon, 4>(data, Nsteps, verbose_interval, alpha, autotune, tolerance, stopWtheta);
+        gaugeFixingFFT<Float, recon, 4>(data, Nsteps, verbose_interval, alpha, autotune, tolerance, stopWtheta);
       } else {
         logQuda(QUDA_SUMMARIZE, "Starting Coulomb gauge fixing with FFTs...\n");
-        gaugeFixingFFT<store_t, recon, 3>(data, Nsteps, verbose_interval, alpha, autotune, tolerance, stopWtheta);
+        gaugeFixingFFT<Float, recon, 3>(data, Nsteps, verbose_interval, alpha, autotune, tolerance, stopWtheta);
       }
     }
   };
@@ -387,8 +387,8 @@ namespace quda {
    * @param[in] tolerance, torelance value to stop the method, if this value is zero then the method stops when iteration reachs the maximum number of steps defined by Nsteps
    * @param[in] stopWtheta, 0 for MILC criterion and 1 to use the theta value
    */
-  void gaugeFixingFFT(GaugeField& data, const int gauge_dir, const int Nsteps, const int verbose_interval, const double alpha,
-                      const int autotune, const double tolerance, const int stopWtheta)
+  void gaugeFixingFFT(GaugeField &data, const int gauge_dir, const int Nsteps, const int verbose_interval,
+                      const real_t alpha, const int autotune, const real_t tolerance, const int stopWtheta)
   {
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
     if (comm_partitioned()) errorQuda("Gauge Fixing with FFTs in multi-GPU support NOT implemented yet!");

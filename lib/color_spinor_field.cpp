@@ -97,7 +97,9 @@ namespace quda
     nColor = param.nColor;
     nSpin = param.nSpin;
     nVec = param.nVec;
+    nVec_actual = param.nVec_actual;
     twistFlavor = param.twistFlavor;
+    dd = param.dd;
 
     if (param.pc_type != QUDA_5D_PC && param.pc_type != QUDA_4D_PC) errorQuda("Unexpected pc_type %d", param.pc_type);
     pc_type = param.pc_type;
@@ -105,7 +107,9 @@ namespace quda
 
     precision = param.Precision();
 
-    if (twistFlavor == QUDA_TWIST_NONDEG_DOUBLET && x[4] != 2) // two flavors
+    if (twistFlavor == QUDA_TWIST_NONDEG_DOUBLET && x[4] != 2
+        && !(param.create == QUDA_GHOST_FIELD_CREATE
+             || (param.create == QUDA_REFERENCE_FIELD_CREATE && param.siteSubset == QUDA_PARITY_SITE_SUBSET))) // two flavors
       errorQuda(
         "Must be two flavors for non-degenerate twisted mass spinor (while provided with %d number of components)",
         x[4]);
@@ -224,9 +228,11 @@ namespace quda
     alloc = std::exchange(src.alloc, false);
     reference = std::exchange(src.reference, false);
     ghost_precision_allocated = std::exchange(src.ghost_precision_allocated, QUDA_INVALID_PRECISION);
+    nFace_allocated = std::exchange(src.nFace_allocated, 0);
     nColor = std::exchange(src.nColor, 0);
     nSpin = std::exchange(src.nSpin, 0);
     nVec = std::exchange(src.nVec, 0);
+    nVec_actual = std::exchange(src.nVec_actual, 0);
     twistFlavor = std::exchange(src.twistFlavor, QUDA_TWIST_INVALID);
     pc_type = std::exchange(src.pc_type, QUDA_PC_INVALID);
     suggested_parity = std::exchange(src.suggested_parity, QUDA_INVALID_PARITY);
@@ -237,6 +243,7 @@ namespace quda
     ghostFace = std::exchange(src.ghostFace, {});
     ghostFaceCB = std::exchange(src.ghostFaceCB, {});
     ghost_buf = std::exchange(src.ghost_buf, {});
+    dd = std::exchange(src.dd, {});
     dslash_constant = std::exchange(src.dslash_constant, nullptr);
     bytes = std::exchange(src.bytes, 0);
     bytes_raw = std::exchange(src.bytes_raw, 0);
@@ -246,7 +253,7 @@ namespace quda
     even = std::exchange(src.even, nullptr);
     odd = std::exchange(src.odd, nullptr);
     composite_descr = std::exchange(src.composite_descr, CompositeColorSpinorFieldDescriptor());
-    components = std::move(src.components);
+    components = std::exchange(src.components, {});
   }
 
   void ColorSpinorField::destroy()
@@ -288,18 +295,28 @@ namespace quda
     LatticeField::setTuningString();
     if (init) {
       std::stringstream aux_ss;
-      aux_ss << "vol=" << volume << ",parity=" << siteSubset << ",precision=" << precision << ",order=" << fieldOrder
-             << ",Ns=" << nSpin << ",Nc=" << nColor;
+      aux_ss << "vol=" << volume << ",parity=" << siteSubset << ",precision=" << precision << ",Ns=" << nSpin
+             << ",Nc=" << nColor << ",order=" << fieldOrder;
+      if (isNative()) aux_ss << ",N=" << colorspinor::get_vector_order(precision, 128);
+      if (precision < QUDA_SINGLE_PRECISION) aux_ss << ",alt_i2f=" << QUDA_ALTERNATIVE_I_TO_F;
+      if (nVec > 1) aux_ss << ",nVec=" << nVec;
       if (twistFlavor != QUDA_TWIST_NO && twistFlavor != QUDA_TWIST_INVALID) aux_ss << ",TwistFlavor=" << twistFlavor;
       aux_string = aux_ss.str();
       if (aux_string.size() >= TuneKey::aux_n / 2) errorQuda("Aux string too large %lu", aux_string.size());
     }
   }
 
+  const DslashConstant &ColorSpinorField::getDslashConstant() const
+  {
+    if (!dslash_constant) errorQuda("Dslash constant not initialized");
+    return *dslash_constant;
+  }
+
   void ColorSpinorField::createGhostZone(int nFace, bool spin_project) const
   {
     if (ghost_precision == QUDA_INVALID_PRECISION) errorQuda("Invalid requested ghost precision");
-    if (ghost_precision_allocated == ghost_precision) return;
+    if (ghost_precision_allocated == ghost_precision && nFace_allocated == nFace &&
+        spin_project_allocated == spin_project) return;
 
     bool is_fixed = (ghost_precision == QUDA_HALF_PRECISION || ghost_precision == QUDA_QUARTER_PRECISION);
     int nSpinGhost = (nSpin == 4 && spin_project) ? 2 : nSpin;
@@ -342,8 +359,6 @@ namespace quda
       for (int dim = nDim; dim < QUDA_MAX_DIM; dim++) X[dim] = 1;
       if (siteSubset == QUDA_PARITY_SITE_SUBSET) X[0] = 2 * X[0];
 
-      for (int i = 0; i < nDim; i++) dc.Xh[i] = X[i] / 2;
-
       dc.Ls = X[4];
       dc.volume_4d_cb = volumeCB / (nDim == 5 ? x[4] : 1);
       dc.volume_4d = 2 * dc.volume_4d_cb;
@@ -362,45 +377,32 @@ namespace quda
       }
 
       dc.Vh = (X[3] * X[2] * X[1] * X[0]) / 2;
-      dc.ghostFace[0] = X[1] * X[2] * X[3];
-      dc.ghostFace[1] = X[0] * X[2] * X[3];
-      dc.ghostFace[2] = X[0] * X[1] * X[3];
-      dc.ghostFace[3] = X[0] * X[1] * X[2];
-      for (int d = 0; d < 4; d++) dc.ghostFaceCB[d] = dc.ghostFace[d] / 2;
+      dc.ghostFaceCB[0] = X[1] * X[2] * X[3] / 2;
+      dc.ghostFaceCB[1] = X[0] * X[2] * X[3] / 2;
+      dc.ghostFaceCB[2] = X[0] * X[1] * X[3] / 2;
+      dc.ghostFaceCB[3] = X[0] * X[1] * X[2] / 2;
 
       dc.X2X1 = X[1] * X[0];
       dc.X3X2X1 = X[2] * X[1] * X[0];
       dc.X4X3X2X1 = X[3] * X[2] * X[1] * X[0];
-      dc.X2X1mX1 = (X[1] - 1) * X[0];
-      dc.X3X2X1mX2X1 = (X[2] - 1) * X[1] * X[0];
-      dc.X4X3X2X1mX3X2X1 = (X[3] - 1) * X[2] * X[1] * X[0];
-      dc.X5X4X3X2X1mX4X3X2X1 = (X[4] - 1) * X[3] * X[2] * X[1] * X[0];
-      dc.X4X3X2X1hmX3X2X1h = dc.X4X3X2X1mX3X2X1 / 2;
-
-      // used by indexFromFaceIndexStaggered
-      dc.dims[0][0] = X[1];
-      dc.dims[0][1] = X[2];
-      dc.dims[0][2] = X[3];
-
-      dc.dims[1][0] = X[0];
-      dc.dims[1][1] = X[2];
-      dc.dims[1][2] = X[3];
-
-      dc.dims[2][0] = X[0];
-      dc.dims[2][1] = X[1];
-      dc.dims[2][2] = X[3];
-
-      dc.dims[3][0] = X[0];
-      dc.dims[3][1] = X[1];
-      dc.dims[3][2] = X[2];
+      dc.X5X4X3X2X1 = X[4] * X[3] * X[2] * X[1] * X[0];
     }
+
+    spin_project_allocated = spin_project;
     ghost_precision_allocated = ghost_precision;
+    nFace_allocated = nFace;
   } // createGhostZone
 
   void ColorSpinorField::zero() { qudaMemsetAsync(v, 0, bytes, device::get_default_stream()); }
 
   void ColorSpinorField::copy(const ColorSpinorField &src)
   {
+    // if these are the same field then return
+    if (data() == src.data()) {
+      if (are_compatible(*this, src)) return;
+      else errorQuda("Aliasing pointers with incompatible fields");
+    }
+
     test_compatible_weak(*this, src);
 
     if (src.Location() == QUDA_CUDA_FIELD_LOCATION && location == QUDA_CPU_FIELD_LOCATION) {
@@ -416,12 +418,11 @@ namespace quda
     } else if (Location() == QUDA_CUDA_FIELD_LOCATION && src.Location() == QUDA_CPU_FIELD_LOCATION) { // H2D
 
       if (reorder_location() == QUDA_CPU_FIELD_LOCATION) { // reorder on host
-        void *buffer = pool_pinned_malloc(bytes);
+        void *buffer = pool_host_pinned_malloc(bytes);
         memset(buffer, 0, bytes); // FIXME (temporary?) bug fix for padding
         copyGenericColorSpinor(*this, src, QUDA_CPU_FIELD_LOCATION, buffer, 0);
         qudaMemcpy(v.data(), buffer, bytes, qudaMemcpyDefault);
-        pool_pinned_free(buffer);
-
+        pool_host_pinned_free(buffer);
       } else { // reorder on device
 
         if (src.FieldOrder() == QUDA_PADDED_SPACE_SPIN_COLOR_FIELD_ORDER) {
@@ -435,7 +436,7 @@ namespace quda
             Src = buffer;
             qudaMemcpy(Src, src.data(), src.Bytes(), qudaMemcpyDefault);
           } else {
-            buffer = pool_pinned_malloc(src.Bytes());
+            buffer = pool_host_pinned_malloc(src.Bytes());
             memcpy(buffer, src.data(), src.Bytes());
             Src = get_mapped_device_pointer(buffer);
           }
@@ -444,7 +445,7 @@ namespace quda
           copyGenericColorSpinor(*this, src, QUDA_CUDA_FIELD_LOCATION, 0, Src);
 
           if (zeroCopy)
-            pool_pinned_free(buffer);
+            pool_host_pinned_free(buffer);
           else
             pool_device_free(buffer);
         }
@@ -453,11 +454,10 @@ namespace quda
     } else if (Location() == QUDA_CPU_FIELD_LOCATION && src.Location() == QUDA_CUDA_FIELD_LOCATION) { // D2H
 
       if (reorder_location() == QUDA_CPU_FIELD_LOCATION) { // reorder on the host
-        void *buffer = pool_pinned_malloc(bytes);
-        qudaMemcpy(buffer, v.data(), bytes, qudaMemcpyDefault);
+        void *buffer = pool_host_pinned_malloc(src.Bytes());
+        qudaMemcpy(buffer, src.data(), src.Bytes(), qudaMemcpyDefault);
         copyGenericColorSpinor(*this, src, QUDA_CPU_FIELD_LOCATION, 0, buffer);
-        pool_pinned_free(buffer);
-
+        pool_host_pinned_free(buffer);
       } else { // reorder on the device
 
         if (FieldOrder() == QUDA_PADDED_SPACE_SPIN_COLOR_FIELD_ORDER) {
@@ -470,7 +470,7 @@ namespace quda
             buffer = pool_device_malloc(bytes);
             dst = buffer;
           } else {
-            buffer = pool_pinned_malloc(bytes);
+            buffer = pool_host_pinned_malloc(bytes);
             dst = get_mapped_device_pointer(buffer);
           }
 
@@ -484,7 +484,7 @@ namespace quda
           }
 
           if (zeroCopy)
-            pool_pinned_free(buffer);
+            pool_host_pinned_free(buffer);
           else
             pool_device_free(buffer);
         }
@@ -509,6 +509,7 @@ namespace quda
     param.nColor = nColor;
     param.nSpin = nSpin;
     param.nVec = nVec;
+    param.nVec_actual = nVec_actual;
     param.twistFlavor = twistFlavor;
     param.fieldOrder = fieldOrder;
     param.setPrecision(precision, ghost_precision); // intentionally called here and not in LatticeField
@@ -521,6 +522,7 @@ namespace quda
     param.pc_type = pc_type;
     param.suggested_parity = suggested_parity;
     param.create = QUDA_NULL_FIELD_CREATE;
+    param.dd = dd;
   }
 
   void ColorSpinorField::exchange(void **ghost, void **sendbuf, int nFace) const
@@ -569,8 +571,8 @@ namespace quda
       }
     } else { // FIXME add GPU_COMMS support
       if (total_bytes) {
-        total_send = pool_pinned_malloc(total_bytes);
-        total_recv = pool_pinned_malloc(total_bytes);
+        total_send = pool_host_pinned_malloc(total_bytes);
+        total_recv = pool_host_pinned_malloc(total_bytes);
       }
       size_t offset = 0;
       for (int i = 0; i < nDimComms; i++) {
@@ -650,8 +652,8 @@ namespace quda
       }
 
       if (total_bytes) {
-        pool_pinned_free(total_send);
-        pool_pinned_free(total_recv);
+        pool_host_pinned_free(total_send);
+        pool_host_pinned_free(total_recv);
       }
     }
 
@@ -672,7 +674,7 @@ namespace quda
 
   bool ColorSpinorField::are_compatible(const ColorSpinorField &a, const ColorSpinorField &b)
   {
-    return (a.Precision() == b.Precision() && a.FieldOrder() == b.FieldOrder() && are_compatible_weak(a, b));
+    return (a.Precision() == b.Precision() && a.FieldOrder() == b.FieldOrder() && a.GammaBasis() == b.GammaBasis() && are_compatible_weak(a, b));
   }
 
   void ColorSpinorField::test_compatible_weak(const ColorSpinorField &a, const ColorSpinorField &b)
@@ -691,12 +693,14 @@ namespace quda
     test_compatible_weak(a, b);
     if (a.Precision() != b.Precision()) errorQuda("precisions do not match: %d %d", a.Precision(), b.Precision());
     if (a.FieldOrder() != b.FieldOrder()) errorQuda("orders do not match: %d %d", a.FieldOrder(), b.FieldOrder());
+    if (a.GammaBasis() != b.GammaBasis()) errorQuda("basis does not match: %d %d", a.GammaBasis(), b.GammaBasis());
   }
 
   const ColorSpinorField &ColorSpinorField::Even() const
   {
     if (siteSubset != QUDA_FULL_SITE_SUBSET) errorQuda("Cannot return even subset of %d subset", siteSubset);
     if (fieldOrder == QUDA_QDPJIT_FIELD_ORDER) errorQuda("Cannot return even subset of QDPJIT field");
+    even->dd = dd;
     return *even;
   }
 
@@ -704,6 +708,7 @@ namespace quda
   {
     if (siteSubset != QUDA_FULL_SITE_SUBSET) errorQuda("Cannot return odd subset of %d subset", siteSubset);
     if (fieldOrder == QUDA_QDPJIT_FIELD_ORDER) errorQuda("Cannot return even subset of QDPJIT field");
+    odd->dd = dd;
     return *odd;
   }
 
@@ -711,6 +716,7 @@ namespace quda
   {
     if (siteSubset != QUDA_FULL_SITE_SUBSET) errorQuda("Cannot return even subset of %d subset", siteSubset);
     if (fieldOrder == QUDA_QDPJIT_FIELD_ORDER) errorQuda("Cannot return even subset of QDPJIT field");
+    even->dd = dd;
     return *even;
   }
 
@@ -718,6 +724,7 @@ namespace quda
   {
     if (siteSubset != QUDA_FULL_SITE_SUBSET) errorQuda("Cannot return odd subset of %d subset", siteSubset);
     if (fieldOrder == QUDA_QDPJIT_FIELD_ORDER) errorQuda("Cannot return even subset of QDPJIT field");
+    odd->dd = dd;
     return *odd;
   }
 
@@ -808,22 +815,31 @@ namespace quda
     if (siteSubset == QUDA_FULL_SITE_SUBSET) y[0] = savey0;
   }
 
-  FieldTmp<ColorSpinorField> ColorSpinorField::create_comms_batch(cvector_ref<const ColorSpinorField> &v)
+  FieldTmp<ColorSpinorField> ColorSpinorField::create_comms_batch(cvector_ref<const ColorSpinorField> &v, int nFace,
+                                                                  bool spin_project)
   {
-    // first create a dummy ndim+1 field
-    if (v[0].Ndim() == 5) errorQuda("Cannot batch together 5-d fields");
+    // first create a dummy batched field
     ColorSpinorParam param(v[0]);
-    param.nDim++;
-    param.x[param.nDim - 1] = v.size();
+    switch (v.Ndim()) {
+    case 4:
+      param.nDim++;
+      param.x[param.nDim - 1] = v.size();
+      break;
+    case 5: param.x[param.nDim - 1] *= v.size(); break;
+    default: errorQuda("Cannot batch together %d-d fields", v.Ndim());
+    }
     param.create = QUDA_GHOST_FIELD_CREATE;
 
     // we use a custom cache key for ghost-only fields
     FieldKey<ColorSpinorField> key;
-    key.volume = v[0].VolString();
-    key.aux = v[0].AuxString();
-    char aux[32];
-    strcpy(aux, ",ghost_batch=");
-    u32toa(aux + 13, v.size());
+    key.volume = v.VolString();
+    key.aux = v.AuxString();
+    char aux[48];
+    strcpy(aux, ",nFace=");
+    u32toa(aux + 7, nFace);
+    strcpy(aux + 8, ",ghost_batch=");
+    u32toa(aux + 21, v.size());
+    if (spin_project && v.Nspin() > 1) strcat(aux, ",spin_project");
     key.aux += aux;
 
     return FieldTmp<ColorSpinorField>(key, param);
@@ -840,18 +856,7 @@ namespace quda
     return ColorSpinorField(param);
   }
 
-  ColorSpinorField *ColorSpinorField::CreateAlias(const ColorSpinorParam &param_)
-  {
-    if (param_.Precision() > precision)
-      errorQuda("Cannot create an alias to source with lower precision than the alias");
-    ColorSpinorParam param(param_);
-    param.create = QUDA_REFERENCE_FIELD_CREATE;
-    param.v = data();
-
-    return new ColorSpinorField(param);
-  }
-
-  ColorSpinorField *ColorSpinorField::CreateCoarse(const int *geoBlockSize, int spinBlockSize, int Nvec,
+  ColorSpinorField ColorSpinorField::create_coarse(const int *geoBlockSize, int spinBlockSize, int Nvec,
                                                    QudaPrecision new_precision, QudaFieldLocation new_location,
                                                    QudaMemoryType new_mem_type)
   {
@@ -880,19 +885,18 @@ namespace quda
     // if new location is not set, use this->location
     new_location = (new_location == QUDA_INVALID_FIELD_LOCATION) ? Location() : new_location;
 
-    coarseParam.fieldOrder = (new_location == QUDA_CUDA_FIELD_LOCATION) ?
-      colorspinor::getNative(new_precision, coarseParam.nSpin) :
-      QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
+    coarseParam.fieldOrder
+      = (new_location == QUDA_CUDA_FIELD_LOCATION) ? QUDA_NATIVE_FIELD_ORDER : QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
 
     coarseParam.setPrecision(new_precision);
 
     // set where we allocate the field
     coarseParam.mem_type = new_mem_type;
 
-    return new ColorSpinorField(coarseParam);
+    return ColorSpinorField(coarseParam);
   }
 
-  ColorSpinorField *ColorSpinorField::CreateFine(const int *geoBlockSize, int spinBlockSize, int Nvec,
+  ColorSpinorField ColorSpinorField::create_fine(const int *geoBlockSize, int spinBlockSize, int Nvec,
                                                  QudaPrecision new_precision, QudaFieldLocation new_location,
                                                  QudaMemoryType new_mem_type)
   {
@@ -920,7 +924,7 @@ namespace quda
     // set where we allocate the field
     fineParam.mem_type = new_mem_type;
 
-    return new ColorSpinorField(fineParam);
+    return ColorSpinorField(fineParam);
   }
 
   // legacy CPU static ghost destructor
@@ -960,10 +964,12 @@ namespace quda
       if (!initGhostFaceBuffer || resize) {
         freeGhostBuffer();
         for (int i = 0; i < nDimComms; i++) {
-          fwdGhostFaceBuffer[i] = safe_malloc(ghostFaceBytes[i]);
-          backGhostFaceBuffer[i] = safe_malloc(ghostFaceBytes[i]);
-          fwdGhostFaceSendBuffer[i] = safe_malloc(ghostFaceBytes[i]);
-          backGhostFaceSendBuffer[i] = safe_malloc(ghostFaceBytes[i]);
+          // Use host-pinned memory for host communication buffers so the `cuda_copy` transport in
+          // UCX doesn't own the pinning; see https://github.com/lattice/quda/pull/1639 for more context
+          fwdGhostFaceBuffer[i] = host_pinned_malloc(ghostFaceBytes[i]);
+          backGhostFaceBuffer[i] = host_pinned_malloc(ghostFaceBytes[i]);
+          fwdGhostFaceSendBuffer[i] = host_pinned_malloc(ghostFaceBytes[i]);
+          backGhostFaceSendBuffer[i] = host_pinned_malloc(ghostFaceBytes[i]);
         }
         initGhostFaceBuffer = 1;
       }
@@ -1006,9 +1012,10 @@ namespace quda
   }
 
   // pack the ghost zone into a contiguous buffer for communications
-  void ColorSpinorField::packGhost(const int nFace, const QudaParity parity, const int dagger, const qudaStream_t &stream,
-                                   MemoryLocation location[2 * QUDA_MAX_DIM], MemoryLocation location_label,
-                                   bool spin_project, double a, double b, double c, int shmem) const
+  void ColorSpinorField::packGhost(const int nFace, const QudaParity parity, const int dagger,
+                                   const qudaStream_t &stream, MemoryLocation location[2 * QUDA_MAX_DIM],
+                                   MemoryLocation location_label, bool spin_project, double a, double b, double c,
+                                   int shmem, cvector_ref<const ColorSpinorField> &in) const
   {
     if (Location() == QUDA_CPU_FIELD_LOCATION) errorQuda("Host field not supported");
     void *packBuffer[4 * QUDA_MAX_DIM] = {};
@@ -1044,17 +1051,19 @@ namespace quda
       }
     }
 
-    PackGhost(packBuffer, *this, location_label, nFace, dagger, parity, spin_project, a, b, c, shmem, stream);
+    cvector_ref<const ColorSpinorField> tmp(*this);
+    PackGhost(packBuffer, *this, in.size() > 0 ? in : tmp, location_label, nFace, dagger, parity, spin_project, a, b, c,
+              shmem, stream);
   }
 
   void ColorSpinorField::pack(int nFace, int parity, int dagger, const qudaStream_t &stream,
-                              MemoryLocation location[2 * QUDA_MAX_DIM], MemoryLocation location_label,
-                              bool spin_project, double a, double b, double c, int shmem) const
+                              MemoryLocation location[2 * QUDA_MAX_DIM], MemoryLocation location_label, bool spin_project,
+                              double a, double b, double c, int shmem, cvector_ref<const ColorSpinorField> &in) const
   {
     if (Location() == QUDA_CPU_FIELD_LOCATION) errorQuda("Host field not supported");
     createComms(nFace, spin_project); // must call this first
 
-    packGhost(nFace, (QudaParity)parity, dagger, stream, location, location_label, spin_project, a, b, c, shmem);
+    packGhost(nFace, (QudaParity)parity, dagger, stream, location, location_label, spin_project, a, b, c, shmem, in);
   }
 
   void ColorSpinorField::sendGhost(void *ghost_spinor, const int dim, const QudaDirection dir,
@@ -1144,8 +1153,10 @@ namespace quda
 
         // record the event
       qudaEventRecord(ipcCopyEvent[bufferIndex][dim][dir], stream);
+#ifndef MNNVL_COMMS
       // send to the processor in the -1 direction
       comm_start(mh_send_p2p[bufferIndex][dim][dir]);
+#endif
     }
   }
 
@@ -1157,6 +1168,8 @@ namespace quda
 
   static bool complete_recv[QUDA_MAX_DIM][2] = {};
   static bool complete_send[QUDA_MAX_DIM][2] = {};
+  static bool p2p_stream_complete[QUDA_MAX_DIM][2] = {};
+  static bool p2p_signal_sent[QUDA_MAX_DIM][2] = {};
 
   int ColorSpinorField::commsQuery(int d, const qudaStream_t &, bool gdr_send, bool gdr_recv) const
   {
@@ -1172,7 +1185,22 @@ namespace quda
 
     // first query send to backwards
     if (comm_peer2peer_enabled(dir, dim)) {
+#ifndef MNNVL_COMMS
       if (!complete_send[dim][dir]) complete_send[dim][dir] = comm_query(mh_send_p2p[bufferIndex][dim][dir]);
+#else
+      if (!complete_send[dim][dir]) {
+        if (p2p_stream_complete[dim][dir] || qudaEventQuery(ipcCopyEvent[bufferIndex][dim][dir])) {
+          if (!p2p_stream_complete[dim][dir]) p2p_stream_complete[dim][dir] = true;
+          if (!p2p_signal_sent[dim][dir]) {
+            comm_start(mh_send_p2p[bufferIndex][dim][dir]);
+            p2p_signal_sent[dim][dir] = true;
+          }
+          complete_send[dim][dir] = comm_query(mh_send_p2p[bufferIndex][dim][dir]);
+        } else {
+          complete_send[dim][dir] = false;
+        }
+      }
+#endif
     } else if (gdr_send) {
       if (!complete_send[dim][dir]) complete_send[dim][dir] = comm_query(mh_send_rdma[bufferIndex][dim][dir]);
     } else {
@@ -1193,6 +1221,8 @@ namespace quda
     if (complete_recv[dim][1 - dir] && complete_send[dim][dir]) {
       complete_send[dim][dir] = false;
       complete_recv[dim][1 - dir] = false;
+      p2p_signal_sent[dim][dir] = false;
+      p2p_stream_complete[dim][dir] = false;
       return 1;
     } else {
       return 0;
@@ -1213,8 +1243,14 @@ namespace quda
 
     // first wait on send to "dir"
     if (comm_peer2peer_enabled(dir, dim)) {
+#ifndef MNNVL_COMMS
       comm_wait(mh_send_p2p[bufferIndex][dim][dir]);
       qudaEventSynchronize(ipcCopyEvent[bufferIndex][dim][dir]);
+#else
+      qudaEventSynchronize(ipcCopyEvent[bufferIndex][dim][dir]);
+      comm_start(mh_send_p2p[bufferIndex][dim][dir]);
+      comm_wait(mh_send_p2p[bufferIndex][dim][dir]);
+#endif
     } else if (gdr_send) {
       comm_wait(mh_send_rdma[bufferIndex][dim][dir]);
     } else {
@@ -1224,7 +1260,9 @@ namespace quda
     // second wait on receive from "1 - dir"
     if (comm_peer2peer_enabled(1 - dir, dim)) {
       comm_wait(mh_recv_p2p[bufferIndex][dim][1 - dir]);
+#ifndef MNNVL_COMMS
       qudaEventSynchronize(ipcRemoteCopyEvent[bufferIndex][dim][1 - dir]);
+#endif
     } else if (gdr_recv) {
       comm_wait(mh_recv_rdma[bufferIndex][dim][1 - dir]);
     } else {
@@ -1249,7 +1287,7 @@ namespace quda
   void ColorSpinorField::exchangeGhost(QudaParity parity, int nFace, int dagger,
                                        const MemoryLocation *pack_destination_, const MemoryLocation *halo_location_,
                                        bool gdr_send, bool gdr_recv, QudaPrecision ghost_precision_, int shmem,
-                                       cvector_ref<const ColorSpinorField> v) const
+                                       cvector_ref<const ColorSpinorField> &v) const
   {
     if (Location() == QUDA_CPU_FIELD_LOCATION) {
       // allocate ghost buffer if not yet allocated
@@ -1403,8 +1441,11 @@ namespace quda
                   = commsQuery(2 * dim + dir, device::get_default_stream(), gdr_send, gdr_recv);
                 if (comms_complete[2 * dim + dir]) {
                   comms_done++;
-                  if (comm_peer2peer_enabled(1 - dir, dim))
+                  if (comm_peer2peer_enabled(1 - dir, dim)) {
+#ifndef MNNVL_COMMS
                     qudaStreamWaitEvent(device::get_default_stream(), ipcRemoteCopyEvent[bufferIndex][dim][1 - dir], 0);
+#endif
+                  }
                 }
               }
             }
@@ -1440,8 +1481,11 @@ namespace quda
         for (int dim = 0; dim < nDimComms; dim++) {
           if (!comm_dim_partitioned(dim)) continue;
           for (int dir = 0; dir < 2; dir++) {
-            if (comm_peer2peer_enabled(dir, dim))
+            if (comm_peer2peer_enabled(dir, dim)) {
+#ifndef MNNVL_COMMS
               qudaStreamWaitEvent(device::get_default_stream(), ipcCopyEvent[bufferIndex][dim][dir], 0);
+#endif
+            }
           }
         }
       } else {
@@ -1475,17 +1519,23 @@ namespace quda
 
   void ColorSpinorField::backup() const
   {
-    if (backup_h.size()) errorQuda("ColorSpinorField already backed up");
-    backup_h.resize(1);
-    backup_h[0] = quda_ptr(QUDA_MEMORY_HOST, bytes);
-    qudaMemcpy(backup_h[0], v, bytes, qudaMemcpyDefault);
+    if (backup_depth == 0) {
+      backup_h.resize(1);
+      backup_h[0] = quda_ptr(BackupMemType(), bytes, BackupMemPool());
+      qudaMemcpy(backup_h[0], v, bytes, qudaMemcpyDefault);
+    }
+    backup_depth++;
   }
 
   void ColorSpinorField::restore() const
   {
-    if (!backup_h.size()) errorQuda("Cannot restore since not backed up");
-    qudaMemcpy(v, backup_h[0], bytes, qudaMemcpyDefault);
-    backup_h.resize(0);
+    backup_depth--;
+    if (backup_depth < 0) errorQuda("Cannot restore since not backed up");
+
+    if (backup_depth == 0) {
+      qudaMemcpy(v, backup_h[0], bytes, qudaMemcpyDefault);
+      backup_h.resize(0);
+    }
   }
 
   void ColorSpinorField::copy_to_buffer(void *buffer) const
@@ -1536,6 +1586,8 @@ namespace quda
     genericPrintVector(*this, parity, x_cb, rank);
   }
 
+  void ColorSpinorField::projectDD() { genericProjectDD(*this); }
+
   int ColorSpinorField::Compare(const ColorSpinorField &a, const ColorSpinorField &b, const int tol)
   {
     if (checkLocation(a, b) == QUDA_CUDA_FIELD_LOCATION) errorQuda("device field not implemented");
@@ -1545,24 +1597,28 @@ namespace quda
 
   std::ostream &operator<<(std::ostream &out, const ColorSpinorField &a)
   {
-    out << "location = " << a.Location() << std::endl;
-    out << "v = " << a.v.data() << std::endl;
+    out << static_cast<const LatticeField &>(a);
+    out << "init = " << a.init << std::endl;
     out << "alloc = " << a.alloc << std::endl;
     out << "reference = " << a.reference << std::endl;
-    out << "init = " << a.init << std::endl;
+    out << "ghost_only = " << a.ghost_only << std::endl;
+    out << "ghost_precision_allocated = " << a.ghost_precision_allocated << std::endl;
+    out << "nFace_allocated = " << a.nFace_allocated << std::endl;
+    out << "spin_project_allocated = " << a.spin_project_allocated << std::endl;
     out << "nColor = " << a.nColor << std::endl;
     out << "nSpin = " << a.nSpin << std::endl;
+    out << "nVec = " << a.nVec << std::endl;
+    out << "nVec_actual = " << a.nVec_actual << std::endl;
     out << "twistFlavor = " << a.twistFlavor << std::endl;
-    out << "nDim = " << a.nDim << std::endl;
-    for (int d = 0; d < a.nDim; d++) out << "x[" << d << "] = " << a.x[d] << std::endl;
-    out << "volume = " << a.volume << std::endl;
     out << "pc_type = " << a.pc_type << std::endl;
     out << "suggested_parity = " << a.suggested_parity << std::endl;
-    out << "precision = " << a.precision << std::endl;
-    out << "ghost_precision = " << a.ghost_precision << std::endl;
     out << "length = " << a.length << std::endl;
+    out << "v = " << a.v.data() << std::endl;
+    out << "norm_offset = " << a.norm_offset << std::endl;
+    out << "ghostFace = " << a.ghostFace << std::endl;
+    out << "ghostFaceCB = " << a.ghostFaceCB << std::endl;
     out << "bytes = " << a.bytes << std::endl;
-    out << "siteSubset = " << a.siteSubset << std::endl;
+    out << "bytes_raw = " << a.bytes_raw << std::endl;
     out << "siteOrder = " << a.siteOrder << std::endl;
     out << "fieldOrder = " << a.fieldOrder << std::endl;
     out << "gammaBasis = " << a.gammaBasis << std::endl;
@@ -1574,7 +1630,9 @@ namespace quda
     }
     out << "Is component = " << a.composite_descr.is_component << std::endl;
     if (a.composite_descr.is_composite) out << "Component ID = " << a.composite_descr.id << std::endl;
-    out << "pc_type = " << a.pc_type << std::endl;
+    out << "dd.type = " << a.dd.type << std::endl;
+    out << "dd.flags = " << a.dd.flags << std::endl;
+    out << "dd.block_dim = " << a.dd.block_dim << std::endl;
     return out;
   }
 

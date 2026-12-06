@@ -69,8 +69,8 @@ namespace quda {
   template <typename Float>
   __host__ __device__ static inline void reunit_link( Matrix<complex<Float>,3> &U )
   {
-    complex<Float> t2((Float)0.0, (Float)0.0);
-    Float t1 = 0.0;
+    complex<Float> t2(Float(0), Float(0));
+    Float t1 = Float(0);
     //first normalize first row
     //sum of squares of row
 #pragma unroll

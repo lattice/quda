@@ -6,20 +6,20 @@
 namespace quda
 {
 
-  template <typename store_t, int nColor_, QudaReconstructType recon_, bool density_ = false> struct QChargeArg :
-    public ReduceArg<array<double, 3>>
-  {
-    using real = typename mapper<store_t>::type;
+  template <typename Float_, int nColor_, QudaReconstructType recon_, bool density_ = false>
+  struct QChargeArg : public ReduceArg<array<device_reduce_t, 3>> {
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     static constexpr QudaReconstructType recon = recon_;
     static constexpr bool density = density_;
-    typedef typename gauge_mapper<store_t, recon>::type F;
+    typedef typename gauge_mapper<Float,recon>::type F;
 
     F f;
-    store_t *qDensity;
+    Float *qDensity;
 
-    QChargeArg(const GaugeField &Fmunu, store_t *qDensity = nullptr) :
+    QChargeArg(const GaugeField &Fmunu, Float *qDensity = nullptr) :
       ReduceArg<reduce_t>(dim3(Fmunu.VolumeCB(), 2, 1)),
       f(Fmunu),
       qDensity(qDensity) { }
@@ -42,8 +42,9 @@ namespace quda
       constexpr real q_norm = static_cast<real>(-1.0 / (4*M_PI*M_PI));
       constexpr real n_inv = static_cast<real>(1.0 / Arg::nColor);
 
-      reduce_t E_local{0, 0, 0};
-      double &Q = E_local[2];
+      array<reduction_t, 3> E_local {};
+      auto &Q = E_local[2];
+      real E_compute[2] = {real(0.0), real(0.0)};
 
       // Load the field-strength tensor from global memory
       //F0 = F[Y,X], F1 = F[Z,X], F2 = F[Z,Y],
@@ -60,23 +61,30 @@ namespace quda
         auto tmp = F[i] - n_inv * getTrace(F[i]) * iden;
 
         // Sum trace of square, normalise in .cu
-        if (i<3) E_local[0] -= getTrace(tmp * tmp).real(); //spatial
-        else     E_local[1] -= getTrace(tmp * tmp).real(); //temporal
+        if (i < 3)
+          E_compute[0] -= getTrace(tmp * tmp).real(); // spatial
+        else
+          E_compute[1] -= getTrace(tmp * tmp).real(); // temporal
       }
+      E_local[0] = static_cast<reduction_t>(E_compute[0]);
+      E_local[1] = static_cast<reduction_t>(E_compute[1]);
 
       // now compute topological charge
-      double Q_idx = 0.0;
-      double Qi[3] = {0.0,0.0,0.0};
+      real Q_idx = real(0.0);
+      real Qi[3] = {real(0.0), real(0.0), real(0.0)};
       // unroll computation
 #pragma unroll
       for (int i=0; i<3; i++) {
-        Qi[i] = getTrace(F[i] * F[5 - i]).real();
+        auto tmp_s = F[i] - n_inv * getTrace(F[i]) * iden;
+        auto tmp_t = F[5 - i] - n_inv * getTrace(F[5 - i]) * iden;
+        Qi[i] = getTrace(tmp_s * tmp_t).real();
       }
 
       // apply correct levi-civita symbol
       for (int i=0; i<3; i++) i % 2 == 0 ? Q_idx += Qi[i]: Q_idx -= Qi[i];
-      Q = Q_idx * q_norm;
-      if (Arg::density) arg.qDensity[x_cb + parity * arg.threads.x] = Q;
+      const real q_site = static_cast<real>(Q_idx) * q_norm;
+      if (Arg::density) arg.qDensity[x_cb + parity * arg.threads.x] = static_cast<typename Arg::Float>(q_site);
+      Q = static_cast<reduction_t>(q_site);
 
       return operator()(E, E_local);
     }

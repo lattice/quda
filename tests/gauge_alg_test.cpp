@@ -5,6 +5,7 @@
 #include <quda.h>
 #include <quda_internal.h>
 #include <gauge_field.h>
+#include <instantiate.h>
 
 #include <misc.h>
 #include <timer.h>
@@ -16,7 +17,9 @@
 #include <unitarization_links.h>
 
 #include <qio_field.h>
-#include <test.h>
+
+#include "test.h"
+#include "gauge_utils.h"
 
 using namespace quda;
 
@@ -29,18 +32,21 @@ using namespace quda;
 //***********************************************************//
 bool execute = true;
 
-bool gauge_load;
+bool host_gauge_input;
 bool gauge_store;
 
 std::array<std::vector<char>, 4> host_gauge;
 
-class GaugeAlgTest : public ::testing::Test
-{
-protected:
+using test_t = ::testing::tuple<QudaPrecision>;
+
+struct GaugeAlgTest : public ::testing::TestWithParam<test_t> {
+  QudaPrecision precision;
   QudaGaugeParam param;
   Timer<false> a0, a1;
   GaugeField *U;
-  double3 plaq;
+  array<real_t, 3> plaq;
+
+  GaugeAlgTest() : precision(::testing::get<0>(GetParam())) { }
 
   void SetReunitarizationConsts()
   {
@@ -53,21 +59,21 @@ protected:
     setUnitarizeLinksConstants(unitarize_eps, max_error, reunit_allow_svd, reunit_svd_only, svd_rel_error, svd_abs_error);
   }
 
-  bool comparePlaquette(double3 a, double3 b)
+  bool comparePlaquette(array<real_t, 3> &a, array<real_t, 3> &b)
   {
-    auto a0 = std::abs(a.x - b.x);
-    auto a1 = std::abs(a.y - b.y);
-    auto a2 = std::abs(a.z - b.z);
-    double prec_val = 1.0e-5;
-    if (prec == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
+    auto a0 = std::abs(a[0] - b[0]);
+    auto a1 = std::abs(a[1] - b[1]);
+    auto a2 = std::abs(a[2] - b[2]);
+    real_t prec_val = 1.0e-5;
+    if (precision == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
     return ((a0 < prec_val) && (a1 < prec_val) && (a2 < prec_val));
   }
 
-  bool CheckDeterminant(double2 detu)
+  bool CheckDeterminant(complex_t &detu)
   {
-    double prec_val = 5e-8;
-    if (prec == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
-    return (std::abs(1.0 - detu.x) < prec_val && std::abs(detu.y) < prec_val);
+    real_t prec_val = 5e-8;
+    if (precision == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
+    return (std::abs(real_t(1.0) - detu.real()) < prec_val && std::abs(detu.imag()) < prec_val);
   }
 
   virtual void SetUp()
@@ -75,34 +81,40 @@ protected:
 #ifndef QUDA_BUILD_NATIVE_FFT // skip FFT tests if FFT not available
     const ::testing::TestInfo *const test_info = ::testing::UnitTest::GetInstance()->current_test_info();
     const char *name = test_info->name();
-    if (strcmp(name, "Landau_FFT") == 0 || strcmp(name, "Coulomb_FFT") == 0) {
+    if (strncmp(name, "Landau_FFT", 10) == 0 || strncmp(name, "Coulomb_FFT", 11) == 0) {
       execute = false;
       GTEST_SKIP();
     }
 #endif
+    if (!is_enabled(precision)) {
+      execute = false;
+      GTEST_SKIP();
+    }
+
     if (execute) {
       setVerbosity(verbosity);
       param = newQudaGaugeParam();
 
       // Setup gauge container.
       setWilsonGaugeParam(param);
+      param.cuda_prec = precision;
       param.t_boundary = QUDA_PERIODIC_T;
 
       // Reunitarization setup
-      int *num_failures_h = (int *)mapped_malloc(sizeof(int));
+      int *num_failures_h = (int *)host_pinned_malloc(sizeof(int));
       int *num_failures_d = (int *)get_mapped_device_pointer(num_failures_h);
       SetReunitarizationConsts();
 
       a0.start();
 
-      // If no field is loaded, create a physical quenched field on the device
-      if (!gauge_load) {
+      // If no field is given on the command line, create a physical quenched field on the device
+      if (!host_gauge_input) {
         GaugeFieldParam gParam(param);
         gParam.location = QUDA_CUDA_FIELD_LOCATION;
         gParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
         gParam.create = QUDA_NULL_FIELD_CREATE;
         gParam.reconstruct = link_recon;
-        gParam.setPrecision(prec, true);
+        gParam.setPrecision(precision, true);
         for (int d = 0; d < 4; d++) {
           if (comm_dim_partitioned(d)) gParam.r[d] = 2;
           gParam.x[d] += 2 * gParam.r[d];
@@ -115,14 +127,10 @@ protected:
         int nsteps = heatbath_num_steps;
         int nhbsteps = heatbath_num_heatbath_per_step;
         int novrsteps = heatbath_num_overrelax_per_step;
-        bool coldstart = heatbath_coldstart;
         double beta_value = heatbath_beta_value;
         a1.start();
 
-        if (coldstart)
-          InitGaugeField(*U);
-        else
-          InitGaugeField(*U, randstates);
+        InitGaugeField(*U, randstates);
 
         for (int step = 1; step <= nsteps; ++step) {
           printfQuda("Step %d\n", step);
@@ -134,7 +142,7 @@ protected:
           qudaDeviceSynchronize();
           if (*num_failures_h > 0) errorQuda("Error in the unitarization (%d errors)", *num_failures_h);
           plaq = plaquette(*U);
-          printfQuda("Plaq: %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
+          printfQuda("Plaq: %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
         }
 
         a1.stop();
@@ -178,7 +186,7 @@ protected:
         if (*num_failures_h > 0) errorQuda("Error in the unitarization (%d errors)", *num_failures_h);
 
         plaq = plaquette(*U);
-        printfQuda("Plaq: %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
+        printfQuda("Plaq: %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
       }
 
       // If a specific test type is requested, perfrom it now and then
@@ -201,8 +209,8 @@ protected:
     if (execute) {
       auto detu = getLinkDeterminant(*U);
       auto tru = getLinkTrace(*U);
-      printfQuda("Det: %.16e:%.16e\n", detu.x, detu.y);
-      printfQuda("Tr: %.16e:%.16e\n", tru.x / 3.0, tru.y / 3.0);
+      printfQuda("Det: %.16e:%.16e\n", double(detu.real()), double(detu.imag()));
+      printfQuda("Tr: %.16e:%.16e\n", double(tru.real()) / 3.0, double(tru.imag()) / 3.0);
 
       delete U;
       // Release all temporary memory used for data exchange between GPUs in multi-GPU mode
@@ -221,8 +229,8 @@ protected:
       gaugeFixingOVR(*U, gf_gauge_dir, gf_maxiter, gf_verbosity_interval, gf_ovr_relaxation_boost, gf_tolerance,
                      gf_reunit_interval, gf_theta_condition);
       auto plaq_gf = plaquette(*U);
-      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
       ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
       // Save if output string is specified
       if (gauge_store) save_gauge();
@@ -237,8 +245,8 @@ protected:
                        gf_theta_condition);
 
         auto plaq_gf = plaquette(*U);
-        printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-        printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+        printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+        printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
         ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
         // Save if output string is specified
         if (gauge_store) save_gauge();
@@ -280,41 +288,41 @@ protected:
   }
 };
 
-TEST_F(GaugeAlgTest, Generation)
+TEST_P(GaugeAlgTest, Generation)
 {
-  if (execute && !gauge_load) {
+  if (execute && !host_gauge_input) {
     auto detu = getLinkDeterminant(*U);
     ASSERT_TRUE(CheckDeterminant(detu));
   }
 }
 
-TEST_F(GaugeAlgTest, Landau_Overrelaxation)
+TEST_P(GaugeAlgTest, Landau_Overrelaxation)
 {
   if (execute) {
     printfQuda("Landau gauge fixing with overrelaxation\n");
     gaugeFixingOVR(*U, 4, gf_maxiter, gf_verbosity_interval, gf_ovr_relaxation_boost, gf_tolerance, gf_reunit_interval,
                    gf_theta_condition);
     auto plaq_gf = plaquette(*U);
-    printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-    printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+    printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+    printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
     ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
   }
 }
 
-TEST_F(GaugeAlgTest, Coulomb_Overrelaxation)
+TEST_P(GaugeAlgTest, Coulomb_Overrelaxation)
 {
   if (execute) {
     printfQuda("Coulomb gauge fixing with overrelaxation\n");
     gaugeFixingOVR(*U, 3, gf_maxiter, gf_verbosity_interval, gf_ovr_relaxation_boost, gf_tolerance, gf_reunit_interval,
                    gf_theta_condition);
     auto plaq_gf = plaquette(*U);
-    printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-    printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+    printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+    printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
     ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
   }
 }
 
-TEST_F(GaugeAlgTest, Landau_FFT)
+TEST_P(GaugeAlgTest, Landau_FFT)
 {
   if (execute) {
     if (!comm_partitioned()) {
@@ -322,14 +330,14 @@ TEST_F(GaugeAlgTest, Landau_FFT)
       gaugeFixingFFT(*U, 4, gf_maxiter, gf_verbosity_interval, gf_fft_alpha, gf_fft_autotune, gf_tolerance,
                      gf_theta_condition);
       auto plaq_gf = plaquette(*U);
-      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
       ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
     }
   }
 }
 
-TEST_F(GaugeAlgTest, Coulomb_FFT)
+TEST_P(GaugeAlgTest, Coulomb_FFT)
 {
   if (execute) {
     if (!comm_partitioned()) {
@@ -337,8 +345,8 @@ TEST_F(GaugeAlgTest, Coulomb_FFT)
       gaugeFixingFFT(*U, 4, gf_maxiter, gf_verbosity_interval, gf_fft_alpha, gf_fft_autotune, gf_tolerance,
                      gf_theta_condition);
       auto plaq_gf = plaquette(*U);
-      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", plaq.x, plaq.y, plaq.z);
-      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", plaq_gf.x, plaq_gf.y, plaq_gf.z);
+      printfQuda("Plaq:    %.16e, %.16e, %.16e\n", double(plaq[0]), double(plaq[1]), double(plaq[2]));
+      printfQuda("Plaq GF: %.16e, %.16e, %.16e\n", double(plaq_gf[0]), double(plaq_gf[1]), double(plaq_gf[2]));
       ASSERT_TRUE(comparePlaquette(plaq, plaq_gf));
     }
   }
@@ -377,6 +385,12 @@ struct gauge_alg_test : quda_test {
   gauge_alg_test(int argc, char **argv) : quda_test("Gauge Alg Test", argc, argv) { }
 };
 
+INSTANTIATE_TEST_SUITE_P(GaugeAlgTest, GaugeAlgTest,
+                         testing::Combine(testing::Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION)),
+                         [](testing::TestParamInfo<test_t> param) {
+                           return std::string(get_prec_str(testing::get<0>(param.param)));
+                         });
+
 int main(int argc, char **argv)
 {
   gauge_alg_test test(argc, argv);
@@ -385,16 +399,17 @@ int main(int argc, char **argv)
   QudaGaugeParam gauge_param = newQudaGaugeParam();
   setWilsonGaugeParam(gauge_param);
 
-  gauge_load = (latfile.size() > 0);
+  // a bare --load-gauge also takes the host path, so that constructHostGaugeInputField reports it
+  host_gauge_input = !gauge_input.empty() || !latfile.empty();
   gauge_store = (gauge_outfile.size() > 0);
 
-  // If we are passing a gauge field to the test, we must allocate host memory.
-  // If no gauge is passed, we generate a quenched field on the device.
-  if (gauge_load) {
-    printfQuda("Loading gauge field from host\n");
+  // If a gauge field is given on the command line, we must allocate host memory.
+  // Otherwise we generate a quenched field on the device.
+  if (host_gauge_input) {
+    printfQuda("Constructing the gauge field on the host\n");
     for (int dir = 0; dir < 4; dir++) { host_gauge[dir].resize(V * gauge_site_size * host_gauge_data_type_size); }
     void *h_gauge[] = {host_gauge[0].data(), host_gauge[1].data(), host_gauge[2].data(), host_gauge[3].data()};
-    constructHostGaugeField(h_gauge, gauge_param, argc, argv);
+    constructHostGaugeInputField(h_gauge, gauge_param, argc, argv);
   }
 
   return test.execute(); // run tests

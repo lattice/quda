@@ -6,7 +6,6 @@
 
 namespace quda {
 
-  static const int max_iter_newton = 20;
   static const int max_iter = 20;
 
   static double unitarize_eps = 1e-14;
@@ -26,78 +25,6 @@ namespace quda {
     reunit_svd_only = reunit_svd_only_;
     svd_rel_error = svd_rel_error_;
     svd_abs_error = svd_abs_error_;
-  }
-
-  template <typename T, int n, class Real>
-  void copyArrayToLink(Matrix<T,n> &link, Real* array)
-  {
-    for (int i = 0; i < n; ++i) {
-      for (int j = 0; j < n; ++j) {
-        link(i, j).real(array[(i * n + j) * 2 + 0]);
-        link(i, j).imag(array[(i * n + j) * 2 + 1]);
-      }
-    }
-  }
-
-  template <typename T, int n, class Real>
-  void copyLinkToArray(Real* array, const Matrix<T, n> &link)
-  {
-    for (int i = 0; i < n; ++i) {
-      for (int j = 0; j < n; ++j) {
-        array[(i * n + j) * 2 + 0] = link(i, j).real();
-        array[(i * n + j) * 2 + 1] = link(i, j).imag();
-      }
-    }
-  }
-
-  void unitarizeLinksCPU(GaugeField &outfield, const GaugeField& infield)
-  {
-    if (checkLocation(outfield, infield) != QUDA_CPU_FIELD_LOCATION) errorQuda("Location must be CPU");
-    checkPrecision(outfield, infield);
-
-    Matrix<complex<double>,3> inlink, outlink;
-
-    for (unsigned int i = 0; i < infield.Volume(); ++i) {
-      for (int dir=0; dir<4; ++dir){
-	if (infield.Precision() == QUDA_SINGLE_PRECISION) {
-          copyArrayToLink(inlink, infield.data<float *>() + (i * 4 + dir) * 18); // order of arguments?
-          unitarizeLinkNewton(outlink, inlink, max_iter_newton);
-          copyLinkToArray(outfield.data<float *>() + (i * 4 + dir) * 18, outlink);
-        } else if (infield.Precision() == QUDA_DOUBLE_PRECISION) {
-          copyArrayToLink(inlink, infield.data<double *>() + (i * 4 + dir) * 18); // order of arguments?
-          unitarizeLinkNewton(outlink, inlink, max_iter_newton);
-          copyLinkToArray(outfield.data<double *>() + (i * 4 + dir) * 18, outlink);
-        } // precision?
-      } // dir
-    }   // loop over volume
-  }
-
-  // CPU function which checks that the gauge field is unitary
-  bool isUnitary(const GaugeField& field, double max_error)
-  {
-    if (field.Location() != QUDA_CPU_FIELD_LOCATION) errorQuda("Location must be CPU");
-    Matrix<complex<double>,3> link, identity;
-
-    for (unsigned int i = 0; i < field.Volume(); ++i) {
-      for (int dir=0; dir<4; ++dir) {
-	if (field.Precision() == QUDA_SINGLE_PRECISION) {
-          copyArrayToLink(link, field.data<float *>() + (i * 4 + dir) * 18); // order of arguments?
-        } else if (field.Precision() == QUDA_DOUBLE_PRECISION) {
-          copyArrayToLink(link, field.data<double *>() + (i * 4 + dir) * 18); // order of arguments?
-        } else {
-          errorQuda("Unsupported precision\n");
-        }
-        if (link.isUnitary(max_error) == false) {
-	  printf("Unitarity failure\n");
-	  printf("site index = %u,\t direction = %d\n", i, dir);
-	  printLink(link);
-	  identity = conj(link)*link;
-	  printLink(identity);
-	  return false;
-	}
-      } // dir
-    }   // i
-    return true;
   }
 
   template <typename Float, int nColor, QudaReconstructType recon>
@@ -150,18 +77,13 @@ namespace quda {
   void unitarizeLinks(GaugeField &links, int* fails) { unitarizeLinks(links, links, fails); }
 
   template <typename Float, int nColor, QudaReconstructType recon> class ProjectSU3 : TunableKernel3D {
-    using real = typename mapper<Float>::type;
     GaugeField &u;
-    real tol;
+    real_t tol;
     int *fails;
     unsigned int minThreads() const { return u.VolumeCB(); }
 
   public:
-    ProjectSU3(GaugeField &u, double tol, int *fails) :
-      TunableKernel3D(u, 2, 4),
-      u(u),
-      tol(tol),
-      fails(fails)
+    ProjectSU3(GaugeField &u, real_t tol, int *fails) : TunableKernel3D(u, 2, 4), u(u), tol(tol), fails(fails)
     {
       apply(device::get_default_stream());
       qudaDeviceSynchronize();
@@ -182,7 +104,7 @@ namespace quda {
     long long bytes() const { return 2 * u.Bytes(); }
   };
 
-  void projectSU3(GaugeField &u, double tol, int *fails)
+  void projectSU3(GaugeField &u, real_t tol, int *fails)
   {
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
     // check the the field doesn't have staggered phases applied

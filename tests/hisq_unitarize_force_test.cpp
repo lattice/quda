@@ -7,8 +7,10 @@
 #include <command_line_params.h>
 #include "gauge_field.h"
 #include "misc.h"
+#include "test.h"
 #include "hisq_force_reference.h"
 #include "ks_improved_force.h"
+#include "unitarize_reference.h"
 #include <sys/time.h>
 #include <gtest/gtest.h>
 
@@ -24,25 +26,6 @@ quda::GaugeField *cpuResult = NULL;
 quda::GaugeField *cpuReference = NULL;
 
 static QudaGaugeParam gaugeParam;
-
-// Create a field of links that are not su3_matrices
-void createNoisyLinkCPU(quda::GaugeField &field, QudaPrecision prec, int seed)
-{
-  createSiteLinkCPU(field, prec, 0);
-
-  srand(seed);
-  for (int dir = 0; dir < 4; ++dir) {
-    for (int i = 0; i < V * 18; ++i) {
-      if (prec == QUDA_DOUBLE_PRECISION) {
-        double *ptr = field.data<double *>(dir) + i;
-        *ptr += (rand() - RAND_MAX / 2.0) / (20.0 * RAND_MAX);
-      } else if (prec == QUDA_SINGLE_PRECISION) {
-        float *ptr = field.data<float *>(dir) + i;
-        *ptr += (rand() - RAND_MAX / 2.0) / (20.0 * RAND_MAX);
-      }
-    }
-  }
-}
 
 // allocate memory
 // set the layout, etc.
@@ -72,13 +55,8 @@ static void hisq_force_init()
   cpuReference = new quda::GaugeField(gParam);
 
   // create "gauge fields"
-  int seed = 0;
-#ifdef MULTI_GPU
-  seed += quda::comm_rank();
-#endif
-
-  createNoisyLinkCPU(*cpuFatLink, gaugeParam.cpu_prec, seed);
-  createNoisyLinkCPU(*cpuOprod, gaugeParam.cpu_prec, seed + 1);
+  createSiteLinkCPU(*cpuFatLink, gaugeParam.cpu_prec, SiteLinkType::SITELINK_NOISY);
+  createSiteLinkCPU(*cpuOprod, gaugeParam.cpu_prec, SiteLinkType::SITELINK_NOISY);
 
   gParam.location = QUDA_CUDA_FIELD_LOCATION;
   gParam.setPrecision(gaugeParam.cuda_prec, true);
@@ -130,23 +108,22 @@ TEST(hisq_force_unitarize, verify)
 
   device_free(num_failures_dev);
 
+  int res[4] = {1, 1, 1, 1};
   if (verify_results) {
-    printfQuda("Calling unitarizeForceCPU\n");
-    quda::fermion_force::unitarizeForceCPU(*cpuResult, *cpuOprod, *cpuFatLink);
-  }
+    printfQuda("Calling unitarize_force_reference\n");
+    unitarize_force_reference(*cpuResult, *cpuOprod, *cpuFatLink, hisq_force_filter);
 
-  cpuReference->copy(*cudaResult);
+    cpuReference->copy(*cudaResult);
 
-  printfQuda("Comparing CPU and GPU results\n");
-  int res[4];
+    printfQuda("Comparing CPU and GPU results\n");
+    double accuracy = prec == QUDA_DOUBLE_PRECISION ? 1e-10 : 1e-5;
+    for (int dir = 0; dir < 4; ++dir) {
+      res[dir] = compare_floats(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
+                                cpuReference->Volume() * gauge_site_size, accuracy, gaugeParam.cpu_prec);
 
-  double accuracy = prec == QUDA_DOUBLE_PRECISION ? 1e-10 : 1e-5;
-  for (int dir = 0; dir < 4; ++dir) {
-    res[dir] = compare_floats(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
-                              cpuReference->Volume() * gauge_site_size, accuracy, gaugeParam.cpu_prec);
-
-    quda::comm_allreduce_int(res[dir]);
-    res[dir] /= quda::comm_size();
+      quda::comm_allreduce_int(res[dir]);
+      res[dir] /= quda::comm_size();
+    }
   }
 
   hisq_force_end();
@@ -176,6 +153,8 @@ int main(int argc, char **argv)
   }
 
   initComms(argc, argv, gridsize_from_cmdline);
+  // this test builds its own gauge links
+  if (!gauge_input.empty() || !latfile.empty()) errorQuda("This test doesn't take --gauge-input or --load-gauge");
   initQuda(device_ordinal);
 
   display_test_info();

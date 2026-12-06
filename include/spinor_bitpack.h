@@ -1,7 +1,9 @@
 #pragma once
 
 #include <limits>
-#include <math_helper.cuh>
+#include <cstring>
+#include <type_traits>
+#include <math_helper.h>
 
 namespace quda {
 
@@ -92,7 +94,7 @@ namespace quda {
 
       // compute rounded up exponent for rescaling
       float_structure fs;
-      fs.f = fdividef(max[0], scale);
+      fs.f = fdivide(max[0], scale);
       fs.s.exponent++;
       fs.s.mantissa = 0;
       exponent = fs.s.exponent;
@@ -232,7 +234,7 @@ namespace quda {
 
       // compute rounded up exponent for rescaling
       float_structure fs;
-      fs.f = fdividef(max[0], scale);
+      fs.f = fdivide(max[0], scale);
       fs.s.exponent++;
       fs.s.mantissa = 0;
 

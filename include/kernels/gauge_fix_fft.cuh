@@ -23,14 +23,13 @@ namespace quda {
 #endif
 #endif
 
-  template <typename store_t, int dir_>
+  template <typename Float, int dir_>
   struct GaugeFixFFTRotateArg : kernel_param<> {
-    using real = typename mapper<store_t>::type;
     static constexpr int dir = dir_;
     int_fastdiv X[4];     // grid dimensions
-    complex<real> *tmp0;
-    complex<real> *tmp1;
-    GaugeFixFFTRotateArg(const GaugeField &data, complex<real> *tmp0, complex<real> *tmp1) :
+    complex<Float> *tmp0;
+    complex<Float> *tmp1;
+    GaugeFixFFTRotateArg(const GaugeField &data, complex<Float> *tmp0, complex<Float> *tmp1) :
       kernel_param(dim3(data.Volume(), 1, 1)),
       tmp0(tmp0),
       tmp1(tmp1)
@@ -73,30 +72,28 @@ namespace quda {
 
   template <typename store_t, QudaReconstructType recon>
   struct GaugeFixArg : kernel_param<> {
-    using real = typename mapper<store_t>::type;
+    using Store = store_t;
+    using Float = typename mapper<store_t>::type;
     using Gauge = typename gauge_mapper<store_t, recon>::type;
     static constexpr int elems = recon / 2;
     Gauge data;
     int_fastdiv X[4];     // grid dimensions
-    real *invpsq;
-    complex<real> *delta;
-    complex<real> *gx;
-    real alpha;
+    Float *invpsq;
+    complex<Store> *delta;
+    complex<Store> *gx;
+    Float alpha;
     int volume;
 
-    GaugeFixArg(GaugeField &data, double alpha) :
-      kernel_param(dim3(data.VolumeCB(), 2, 1)),
-      data(data),
-      alpha(static_cast<real>(alpha)),
-      volume(data.Volume())
+    GaugeFixArg(GaugeField &data, real_t alpha) :
+      kernel_param(dim3(data.VolumeCB(), 2, 1)), data(data), alpha(static_cast<Float>(alpha)), volume(data.Volume())
     {
       for (int dir = 0; dir < 4; ++dir ) X[dir] = data.X()[dir];
-      invpsq = (real*)device_malloc(sizeof(real) * volume);
-      delta = (complex<real>*)device_malloc(sizeof(complex<real>) * volume * 6);
+      invpsq = (Float*)device_malloc(sizeof(Float) * volume);
+      delta = (complex<Store> *)device_malloc(sizeof(complex<Store>) * volume * 6);
 #ifdef GAUGEFIXING_DONT_USE_GX
-      gx = (complex<real>*)device_malloc(sizeof(complex<real>) * volume);
+      gx = (complex<Store> *)device_malloc(sizeof(complex<Store>) * volume);
 #else
-      gx = (complex<real>*)device_malloc(sizeof(complex<real>) * volume * elems);
+      gx = (complex<Store> *)device_malloc(sizeof(complex<Store>) * volume * elems);
 #endif
     }
 
@@ -116,21 +113,21 @@ namespace quda {
 
     __device__ __host__ inline void operator()(int x_cb, int parity)
     {
-      using real = typename Arg::real;
+      using Float = typename Arg::Float;
       int id = parity * arg.threads.x + x_cb;
       int x1 = id / (arg.X[2] * arg.X[3] * arg.X[0]);
       int x0 = (id / (arg.X[2] * arg.X[3])) % arg.X[0];
       int x3 = (id / arg.X[2]) % arg.X[3];
       int x2 = id % arg.X[2];
       //id  =  x2 + (x3 +  (x0 + x1 * arg.X[0]) * arg.X[3]) * arg.X[2];
-      auto sx = quda::sinpi( (real)x0 / (real)arg.X[0]);
-      auto sy = quda::sinpi( (real)x1 / (real)arg.X[1]);
-      auto sz = quda::sinpi( (real)x2 / (real)arg.X[2]);
-      auto st = quda::sinpi( (real)x3 / (real)arg.X[3]);
-      auto sinsq = sx * sx + sy * sy + sz * sz + st * st;
-      auto prcfact = 0.0;
+      Float sx = quda::sinpi(Float(x0) / Float(static_cast<int>(arg.X[0])));
+      Float sy = quda::sinpi(Float(x1) / Float(static_cast<int>(arg.X[1])));
+      Float sz = quda::sinpi(Float(x2) / Float(static_cast<int>(arg.X[2])));
+      Float st = quda::sinpi(Float(x3) / Float(static_cast<int>(arg.X[3])));
+      Float sinsq = sx * sx + sy * sy + sz * sz + st * st;
+      Float prcfact = Float(0);
       //The FFT normalization is done here
-      if (sinsq > 0.00001) prcfact = 4.0 / (sinsq * (real)(arg.volume));
+      if (sinsq > Float(0.00001)) prcfact = Float(4) / (sinsq * Float(arg.volume));
       arg.invpsq[id] = prcfact;
     }
   };
@@ -143,7 +140,9 @@ namespace quda {
     __device__ __host__ inline void operator()(int x_cb, int parity)
     {
       int id = parity * arg.threads.x + x_cb;
-      arg.gx[id] = arg.gx[id] * arg.invpsq[id];
+      complex<typename Arg::Float> value = arg.gx[id];
+      value *= arg.invpsq[id];
+      arg.gx[id] = value;
     }
   };
 
@@ -151,7 +150,8 @@ namespace quda {
    * @brief container to pass parameters for the gauge fixing quality kernel
    */
   template <typename store_t, QudaReconstructType recon_, int gauge_dir_>
-  struct GaugeFixQualityFFTArg : public ReduceArg<array<double, 2>> {
+  struct GaugeFixQualityFFTArg : public ReduceArg<array<device_reduce_t, 2>> {
+    using Store = store_t;
     using real = typename mapper<store_t>::type;
     static constexpr QudaReconstructType recon = recon_;
     using Gauge = typename gauge_mapper<store_t, recon>::type;
@@ -159,22 +159,22 @@ namespace quda {
 
     int_fastdiv X[4];     // grid dimensions
     Gauge data;
-    complex<real> *delta;
-    reduce_t result;
+    complex<Store> *delta;
+    array<real_t, 2> result;
     int volume;
 
-    GaugeFixQualityFFTArg(const GaugeField &data, complex<real> *delta) :
+    GaugeFixQualityFFTArg(const GaugeField &data, complex<Store> *delta) :
       ReduceArg<reduce_t>(dim3(data.VolumeCB(), 2, 1), 1, true), // reset = true
       data(data),
       delta(delta),
-      result{0, 0},
+      result {0, 0},
       volume(data.Volume())
     {
       for (int dir = 0; dir < 4; dir++) X[dir] = data.X()[dir];
     }
 
-    double getAction() { return result[0]; }
-    double getTheta() { return result[1]; }
+    real_t getAction() { return result[0]; }
+    real_t getTheta() { return result[1]; }
   };
 
   template <typename Arg> struct FixQualityFFT : plus<typename Arg::reduce_t> {
@@ -190,20 +190,21 @@ namespace quda {
      */
     __device__ __host__ inline reduce_t operator()(reduce_t &value, int x_cb, int parity)
     {
-      reduce_t data{0, 0};
+      array<reduction_t, 2> data {};
       using matrix = Matrix<complex<typename Arg::real>, 3>;
       int x[4];
       getCoords(x, x_cb, arg.X, parity);
-      matrix delta;
-      setZero(&delta);
+      matrix delta = {};
 
+#pragma unroll
       for (int mu = 0; mu < Arg::gauge_dir; mu++) {
         matrix U = arg.data(mu, x_cb, parity);
         delta -= U;
       }
       //18*gauge_dir
-      data[0] = -delta(0, 0).real() - delta(1, 1).real() - delta(2, 2).real();
+      data[0] = static_cast<reduction_t>(-delta(0, 0).real() - delta(1, 1).real() - delta(2, 2).real());
       //2
+#pragma unroll
       for (int mu = 0; mu < Arg::gauge_dir; mu++) {
         matrix U = arg.data(mu, linkIndexM1(x, arg.X, mu), 1 - parity);
         delta += U;
@@ -224,24 +225,24 @@ namespace quda {
       arg.delta[idx + 5 * arg.volume] = delta(2,2);
 
       //12
-      data[1] = getRealTraceUVdagger(delta, delta);
+      data[1] = static_cast<reduction_t>(getRealTraceUVdagger(delta, delta));
 
       //35
       //T=36*gauge_dir+65
-      return operator()(data, value);
+      return operator()(value, data);
     }
   };
 
-  template <typename real>
-  __host__ __device__ inline void reunit_link(Matrix<complex<real>,3> &U)
+  template <typename Float>
+  __host__ __device__ inline void reunit_link(Matrix<complex<Float>,3> &U)
   {
-    complex<real> t2((real)0.0, (real)0.0);
-    real t1 = 0.0;
+    complex<Float> t2(Float(0), Float(0));
+    Float t1 = Float(0);
     //first normalize first row
     //sum of squares of row
 #pragma unroll
     for ( int c = 0; c < 3; c++ ) t1 += norm(U(0,c));
-    t1 = quda::rsqrt(t1);
+    t1 = (Float)1.0 / sqrt(t1);
     //14
     //used to normalize row
 #pragma unroll
@@ -258,7 +259,7 @@ namespace quda {
     t1 = 0.0;
 #pragma unroll
     for ( int c = 0; c < 3; c++ ) t1 += norm(U(1,c));
-    t1 = quda::rsqrt(t1);
+    t1 = (Float)1.0 / sqrt(t1);
     //14
     //used to normalize row
 #pragma unroll
@@ -279,8 +280,8 @@ namespace quda {
 
     __device__ __host__ void operator()(int x_cb, int parity)
     {
-      using real = typename Arg::real;
-      using complex = complex<real>;
+      using Float = typename Arg::Float;
+      using complex = complex<Float>;
       using matrix = Matrix<complex, 3>;
 
       int x[4];
@@ -301,9 +302,9 @@ namespace quda {
 
       matrix g;
       setIdentity(&g);
-      g += de * (arg.alpha * static_cast<real>(0.5));
+      g += de * (arg.alpha * static_cast<Float>(0.5));
       //36
-      reunit_link<real>(g);
+      reunit_link<Float>(g);
       //130
 
       for ( int mu = 0; mu < 4; mu++ ) {
@@ -326,9 +327,9 @@ namespace quda {
         de(2,1) = complex(-de(1,2).real(), de(1,2).imag());
 
         setIdentity(&g0);
-        g0 += de * (arg.alpha * static_cast<real>(0.5));
+        g0 += de * (arg.alpha * static_cast<Float>(0.5));
         //36
-        reunit_link<real>(g0);
+        reunit_link<Float>(g0);
         //130
 
         U = U * conj(g0);
@@ -345,7 +346,7 @@ namespace quda {
 
     __device__ __host__ inline void operator()(int x_cb, int parity)
     {
-      using complex = complex<typename Arg::real>;
+      using complex = complex<typename Arg::Float>;
       using matrix = Matrix<complex, 3>;
 
       int x[4];
@@ -367,10 +368,10 @@ namespace quda {
 
       matrix g;
       setIdentity(&g);
-      g += de * (arg.alpha * static_cast<typename Arg::real>(0.5));
+      g += de * (arg.alpha * static_cast<typename Arg::Float>(0.5));
 
       //36
-      reunit_link<typename Arg::real>(g);
+      reunit_link<typename Arg::Float>(g);
 
       //130
       //gx is represented in even/odd order
@@ -388,7 +389,7 @@ namespace quda {
 
     __device__ __host__ inline void operator()(int x_cb, int parity)
     {
-      using complex = complex<typename Arg::real>;
+      using complex = complex<typename Arg::Float>;
       using matrix = Matrix<complex, 3>;
 
       int x[4];

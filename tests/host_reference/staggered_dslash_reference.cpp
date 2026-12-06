@@ -3,130 +3,131 @@
 #include <math.h>
 #include <string.h>
 
-#include <host_utils.h>
-#include <quda_internal.h>
-#include <quda.h>
-#include <util_quda.h>
-#include <staggered_dslash_reference.h>
-#include <command_line_params.h>
-#include "misc.h"
-#include <blas_quda.h>
 #include <gauge_field.h>
+#include <color_spinor_field.h>
+#include <blas_quda.h>
 
-#include <dslash_reference.h>
+#include "instantiate_host.hpp"
+#include "host_utils.h"
+#include "index_utils.hpp"
+#include "util_quda.h"
+#include "staggered_dslash_reference.h"
+#include "dslash_reference.h"
+//#include "command_line_params.h"
+//#include "misc.h"
 
-template <typename Float> void display_link_internal(Float *link)
-{
-  int i, j;
+/**
+ * @brief Perform a staggered Dslash operation on a spinor field
+ * @tparam real The data type of the fields (e.g., float or double)
+ * @param[out] res The result spinor field
+ * @param[in] fatlink The fat gauge links
+ * @param[in] longlink The long gauge links (only used for ASQTAD Dslash)
+ * @param[in] ghostFatlink The ghost fat gauge links (only used in multi-GPU mode)
+ * @param[in] ghostLonglink The ghost long gauge links (only used in multi-GPU mode and for ASQTAD Dslash)
+ * @param[in] spinorField The input spinor field
+ * @param[in] fwd_nbr_spinor The forward neighbor spinor fields (only used in multi-GPU mode)
+ * @param[in] back_nbr_spinor The backward neighbor spinor fields (only used in multi-GPU mode)
+ * @param[in] oddBit The odd/even bit for the site index
+ * @param[in] daggerBit Perform the ordinary dslash (0) or Hermitian conjugate (1)
+ * @param[in] dslash_type The type of Dslash operation
+ * @param[in] laplace3D Whether we applying the 3-d laplace operator
+ * (in the case of dslash_type being QUDA_LAPLACE_DSLASH)
+ */
+template <typename real> struct StaggeredDslashReference {
+  void operator()(ColorSpinorField &res_, const GaugeField &fatlink_, const GaugeField &longlink_,
+                  const ColorSpinorField &spinorField_, int oddBit, int daggerBit, QudaDslashType dslash_type,
+                  int laplace3D)
+  {
+    if (laplace3D < 4 && dslash_type != QUDA_LAPLACE_DSLASH)
+      errorQuda("laplace3D = %d only supported for Laplace dslash (%d requested)", laplace3D, dslash_type);
 
-  for (i = 0; i < 3; i++) {
-    for (j = 0; j < 3; j++) { printf("(%10f,%10f) \t", link[i * 3 * 2 + j * 2], link[i * 3 * 2 + j * 2 + 1]); }
-    printf("\n");
-  }
-  printf("\n");
-  return;
-}
-
-// staggeredDslashReferenece()
-//
-// if oddBit is zero: calculate even parity spinor elements (using odd parity spinor)
-// if oddBit is one:  calculate odd parity spinor elements
-// if daggerBit is zero: perform ordinary dslash operator
-// if daggerBit is one:  perform hermitian conjugate of dslash
-template <typename real_t>
-#ifdef MULTI_GPU
-void staggeredDslashReference(real_t *res, real_t **fatlink, real_t **longlink, real_t **ghostFatlink,
-                              real_t **ghostLonglink, real_t *spinorField, real_t **fwd_nbr_spinor,
-                              real_t **back_nbr_spinor, int oddBit, int daggerBit, QudaDslashType dslash_type)
-#else
-void staggeredDslashReference(real_t *res, real_t **fatlink, real_t **longlink, real_t **, real_t **, real_t *spinorField,
-                              real_t **, real_t **, int oddBit, int daggerBit, QudaDslashType dslash_type)
-#endif
-{
-#pragma omp parallel for
-  for (auto i = 0lu; i < Vh * stag_spinor_site_size; i++) res[i] = 0.0;
-
-  real_t *fatlinkEven[4], *fatlinkOdd[4];
-  real_t *longlinkEven[4], *longlinkOdd[4];
-
-#ifdef MULTI_GPU
-  real_t *ghostFatlinkEven[4], *ghostFatlinkOdd[4];
-  real_t *ghostLonglinkEven[4], *ghostLonglinkOdd[4];
-#endif
-
-  for (int dir = 0; dir < 4; dir++) {
-    fatlinkEven[dir] = fatlink[dir];
-    fatlinkOdd[dir] = fatlink[dir] + Vh * gauge_site_size;
-    longlinkEven[dir] = longlink[dir];
-    longlinkOdd[dir] = longlink[dir] + Vh * gauge_site_size;
-
-#ifdef MULTI_GPU
-    ghostFatlinkEven[dir] = ghostFatlink[dir];
-    ghostFatlinkOdd[dir] = ghostFatlink[dir] + (faceVolume[dir] / 2) * gauge_site_size;
-    ghostLonglinkEven[dir] = ghostLonglink ? ghostLonglink[dir] : nullptr;
-    ghostLonglinkOdd[dir] = ghostLonglink ? ghostLonglink[dir] + 3 * (faceVolume[dir] / 2) * gauge_site_size : nullptr;
-#endif
-  }
+    const auto res = res_.data<real *>();
+    const auto fatlinkArray = fatlink_.data_array<const real *>();
+    const auto fatlink = fatlinkArray.data;
+    const auto longlinkArray = longlink_.data_array<const real *>();
+    const auto longlink = longlinkArray.data;
+    const auto ghostFatlink = typed_ptr_array<const real *>(fatlink_.Ghost());
+    const auto ghostLonglink = typed_ptr_array<const real *>(longlink_.Ghost());
+    const auto spinorField = spinorField_.data<const real *>();
+    const auto fwd_nbr_spinor = typed_ptr_array<const real *>(spinorField_.fwdGhostFaceBuffer);
+    const auto back_nbr_spinor = typed_ptr_array<const real *>(spinorField_.backGhostFaceBuffer);
 
 #pragma omp parallel for
-  for (int sid = 0; sid < Vh; sid++) {
-    int offset = stag_spinor_site_size * sid;
+    for (auto i = 0lu; i < Vh * stag_spinor_site_size; i++) res[i] = 0.0;
 
-    for (int dir = 0; dir < 8; dir++) {
-#ifdef MULTI_GPU
-      const int nFace = dslash_type == QUDA_ASQTAD_DSLASH ? 3 : 1;
-      real_t *fatlnk
-        = gaugeLink_mg4dir(sid, dir, oddBit, fatlinkEven, fatlinkOdd, ghostFatlinkEven, ghostFatlinkOdd, 1, 1);
-      real_t *longlnk = dslash_type == QUDA_ASQTAD_DSLASH ?
-        gaugeLink_mg4dir(sid, dir, oddBit, longlinkEven, longlinkOdd, ghostLonglinkEven, ghostLonglinkOdd, 3, 3) :
-        nullptr;
-      real_t *first_neighbor_spinor = spinorNeighbor_5d_mgpu<QUDA_4D_PC>(
-        sid, dir, oddBit, spinorField, fwd_nbr_spinor, back_nbr_spinor, 1, nFace, stag_spinor_site_size);
-      real_t *third_neighbor_spinor = dslash_type == QUDA_ASQTAD_DSLASH ?
-        spinorNeighbor_5d_mgpu<QUDA_4D_PC>(sid, dir, oddBit, spinorField, fwd_nbr_spinor, back_nbr_spinor, 3, nFace,
-                                           stag_spinor_site_size) :
-        nullptr;
-#else
-      real_t *fatlnk = gaugeLink(sid, dir, oddBit, fatlinkEven, fatlinkOdd, 1);
-      real_t *longlnk
-        = dslash_type == QUDA_ASQTAD_DSLASH ? gaugeLink(sid, dir, oddBit, longlinkEven, longlinkOdd, 3) : nullptr;
-      real_t *first_neighbor_spinor
-        = spinorNeighbor_5d<QUDA_4D_PC>(sid, dir, oddBit, spinorField, 1, stag_spinor_site_size);
-      real_t *third_neighbor_spinor = dslash_type == QUDA_ASQTAD_DSLASH ?
-        spinorNeighbor_5d<QUDA_4D_PC>(sid, dir, oddBit, spinorField, 3, stag_spinor_site_size) :
-        nullptr;
-#endif
-      real_t gaugedSpinor[stag_spinor_site_size];
+    const real *fatlinkEven[4], *fatlinkOdd[4];
+    const real *longlinkEven[4], *longlinkOdd[4];
 
-      if (dir % 2 == 0) {
-        su3Mul(gaugedSpinor, fatlnk, first_neighbor_spinor);
-        sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+    const real *ghostFatlinkEven[4] = {nullptr, nullptr, nullptr, nullptr};
+    const real *ghostFatlinkOdd[4] = {nullptr, nullptr, nullptr, nullptr};
+    const real *ghostLonglinkEven[4] = {nullptr, nullptr, nullptr, nullptr};
+    const real *ghostLonglinkOdd[4] = {nullptr, nullptr, nullptr, nullptr};
 
-        if (dslash_type == QUDA_ASQTAD_DSLASH) {
-          su3Mul(gaugedSpinor, longlnk, third_neighbor_spinor);
-          sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-        }
-      } else {
-        su3Tmul(gaugedSpinor, fatlnk, first_neighbor_spinor);
-        if (dslash_type == QUDA_LAPLACE_DSLASH) {
-          sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-        } else {
-          sub(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-        }
+    for (int dir = 0; dir < 4; dir++) {
+      fatlinkEven[dir] = fatlink[dir];
+      fatlinkOdd[dir] = fatlink[dir] + Vh * gauge_site_size;
+      longlinkEven[dir] = longlink[dir];
+      longlinkOdd[dir] = longlink[dir] + Vh * gauge_site_size;
 
-        if (dslash_type == QUDA_ASQTAD_DSLASH) {
-          su3Tmul(gaugedSpinor, longlnk, third_neighbor_spinor);
-          sub(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
-        }
+      if (is_multi_gpu()) {
+        ghostFatlinkEven[dir] = ghostFatlink[dir];
+        ghostFatlinkOdd[dir] = ghostFatlink[dir] + (faceVolume[dir] / 2) * gauge_site_size;
+        ghostLonglinkEven[dir] = ghostLonglink[dir];
+        ghostLonglinkOdd[dir] = ghostLonglink[dir] + 3 * (faceVolume[dir] / 2) * gauge_site_size;
       }
-    } // forward/backward in all four directions
+    }
 
-    if (daggerBit) negx(&res[offset], stag_spinor_site_size);
-  } // 4-d volume
-}
+#pragma omp parallel for
+    for (int sid = 0; sid < Vh; sid++) {
+      int offset = stag_spinor_site_size * sid;
+
+      for (int dir = 0; dir < 8; dir++) {
+        if (laplace3D == dir / 2) continue; // skip dimensions if needed
+        const int nFace = dslash_type == QUDA_ASQTAD_DSLASH ? 3 : 1;
+        const real *fatlnk
+          = gaugeLink(sid, dir, oddBit, fatlinkEven, fatlinkOdd, ghostFatlinkEven, ghostFatlinkOdd, 1, 1);
+        const real *longlnk = dslash_type == QUDA_ASQTAD_DSLASH ?
+          gaugeLink(sid, dir, oddBit, longlinkEven, longlinkOdd, ghostLonglinkEven, ghostLonglinkOdd, 3, 3) :
+          nullptr;
+        const real *first_neighbor_spinor = spinorNeighbor(sid, dir, oddBit, spinorField, fwd_nbr_spinor.data(),
+                                                           back_nbr_spinor.data(), 1, nFace, stag_spinor_site_size);
+        const real *third_neighbor_spinor = dslash_type == QUDA_ASQTAD_DSLASH ?
+          spinorNeighbor(sid, dir, oddBit, spinorField, fwd_nbr_spinor.data(), back_nbr_spinor.data(), 3, nFace,
+                         stag_spinor_site_size) :
+          nullptr;
+
+        real gaugedSpinor[stag_spinor_site_size];
+
+        if (dir % 2 == 0) {
+          su3Mul(gaugedSpinor, fatlnk, first_neighbor_spinor);
+          sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+
+          if (dslash_type == QUDA_ASQTAD_DSLASH) {
+            su3Mul(gaugedSpinor, longlnk, third_neighbor_spinor);
+            sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+          }
+        } else {
+          su3Tmul(gaugedSpinor, fatlnk, first_neighbor_spinor);
+          if (dslash_type == QUDA_LAPLACE_DSLASH) {
+            sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+          } else {
+            sub(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+          }
+
+          if (dslash_type == QUDA_ASQTAD_DSLASH) {
+            su3Tmul(gaugedSpinor, longlnk, third_neighbor_spinor);
+            sub(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+          }
+        }
+      } // forward/backward in all four directions
+
+      if (daggerBit) negx(&res[offset], stag_spinor_site_size);
+    } // 4-d volume
+  }
+};
 
 void stag_dslash(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
-                 const ColorSpinorField &in, int oddBit, int daggerBit, QudaDslashType dslash_type)
+                 const ColorSpinorField &in, int oddBit, int daggerBit, QudaDslashType dslash_type, int laplace3D)
 {
   // assert sPrecision and gPrecision must be the same
   if (in.Precision() != fat_link.Precision()) {
@@ -149,35 +150,14 @@ void stag_dslash(ColorSpinorField &out, const GaugeField &fat_link, const GaugeF
 
   in.exchangeGhost(otherparity, nFace, daggerBit);
 
-  void *qdp_fatlink[] = {fat_link.data(0), fat_link.data(1), fat_link.data(2), fat_link.data(3)};
-  void *qdp_longlink[] = {long_link.data(0), long_link.data(1), long_link.data(2), long_link.data(3)};
-  void *ghost_fatlink[]
-    = {fat_link.Ghost()[0].data(), fat_link.Ghost()[1].data(), fat_link.Ghost()[2].data(), fat_link.Ghost()[3].data()};
-  void *ghost_longlink[] = {long_link.Ghost()[0].data(), long_link.Ghost()[1].data(), long_link.Ghost()[2].data(),
-                            long_link.Ghost()[3].data()};
-
-  if (in.Precision() == QUDA_DOUBLE_PRECISION) {
-    staggeredDslashReference(static_cast<double *>(out.data()), reinterpret_cast<double **>(qdp_fatlink),
-                             reinterpret_cast<double **>(qdp_longlink), reinterpret_cast<double **>(ghost_fatlink),
-                             reinterpret_cast<double **>(ghost_longlink), static_cast<double *>(in.data()),
-                             reinterpret_cast<double **>(in.fwdGhostFaceBuffer),
-                             reinterpret_cast<double **>(in.backGhostFaceBuffer), oddBit, daggerBit, dslash_type);
-  } else if (in.Precision() == QUDA_SINGLE_PRECISION) {
-    staggeredDslashReference(static_cast<float *>(out.data()), reinterpret_cast<float **>(qdp_fatlink),
-                             reinterpret_cast<float **>(qdp_longlink), reinterpret_cast<float **>(ghost_fatlink),
-                             reinterpret_cast<float **>(ghost_longlink), static_cast<float *>(in.data()),
-                             reinterpret_cast<float **>(in.fwdGhostFaceBuffer),
-                             reinterpret_cast<float **>(in.backGhostFaceBuffer), oddBit, daggerBit, dslash_type);
-  }
+  instantiate_host<StaggeredDslashReference>(in.Precision(), out, fat_link, long_link, in, oddBit, daggerBit,
+                                             dslash_type, laplace3D);
 }
 
 void stag_mat(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
-              const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type)
+              const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type, int laplace3D)
 {
-  // assert sPrecision and gPrecision must be the same
-  if (in.Precision() != fat_link.Precision()) {
-    errorQuda("The spinor precision and gauge precision are not the same");
-  }
+  checkPrecision(in, fat_link);
 
   // assert we have full-parity spinors
   if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
@@ -187,11 +167,12 @@ void stag_mat(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFiel
   // {{m, -D_eo},{-D_oe,m}}, while the CPU verify function does not
   // have the minus sign. Inverting the expected dagger convention
   // solves this discrepancy.
-  stag_dslash(out.Even(), fat_link, long_link, in.Odd(), QUDA_EVEN_PARITY, 1 - daggerBit, dslash_type);
-  stag_dslash(out.Odd(), fat_link, long_link, in.Even(), QUDA_ODD_PARITY, 1 - daggerBit, dslash_type);
+  stag_dslash(out.Even(), fat_link, long_link, in.Odd(), QUDA_EVEN_PARITY, 1 - daggerBit, dslash_type, laplace3D);
+  stag_dslash(out.Odd(), fat_link, long_link, in.Even(), QUDA_ODD_PARITY, 1 - daggerBit, dslash_type, laplace3D);
 
   if (dslash_type == QUDA_LAPLACE_DSLASH) {
-    double kappa = 1.0 / (8 + mass);
+    int dimension = laplace3D < 4 ? 3 : 4;
+    double kappa = 1.0 / (2 * dimension + mass);
     xpay(in.data(), kappa, out.data(), out.Length(), out.Precision());
   } else {
     axpy(2 * mass, in.data(), out.data(), out.Length(), out.Precision());
@@ -199,12 +180,9 @@ void stag_mat(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFiel
 }
 
 void stag_matdag_mat(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
-                     const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type)
+                     const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type, int laplace3D)
 {
-  // assert sPrecision and gPrecision must be the same
-  if (in.Precision() != fat_link.Precision()) {
-    errorQuda("The spinor precision and gauge precision are not the same");
-  }
+  checkPrecision(in, fat_link);
 
   // assert we have full-parity spinors
   if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
@@ -215,15 +193,16 @@ void stag_matdag_mat(ColorSpinorField &out, const GaugeField &fat_link, const Ga
   quda::ColorSpinorField tmp(csParam);
 
   // Apply mat in sequence
-  stag_mat(tmp, fat_link, long_link, in, mass, daggerBit, dslash_type);
-  stag_mat(out, fat_link, long_link, tmp, mass, 1 - daggerBit, dslash_type);
+  stag_mat(tmp, fat_link, long_link, in, mass, daggerBit, dslash_type, laplace3D);
+  stag_mat(out, fat_link, long_link, tmp, mass, 1 - daggerBit, dslash_type, laplace3D);
 }
 
 void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
-                const ColorSpinorField &in, double mass, int, QudaParity parity, QudaDslashType dslash_type)
+                const ColorSpinorField &in, double mass, int, QudaParity parity, QudaDslashType dslash_type,
+                int laplace3D)
 {
-  // assert sPrecision and gPrecision must be the same
-  if (in.Precision() != fat_link.Precision()) { errorQuda("The spinor precision and gauge precison are not the same"); }
+  if (laplace3D < 4) errorQuda("Cannot use 3-d operator with e/o preconditioning");
+  checkPrecision(in, fat_link);
 
   // assert we have single-parity spinors
   if (out.SiteSubset() != QUDA_PARITY_SITE_SUBSET || in.SiteSubset() != QUDA_PARITY_SITE_SUBSET)
@@ -243,8 +222,8 @@ void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFi
   quda::ColorSpinorField tmp(csParam);
 
   // dagger bit does not matter
-  stag_dslash(tmp, fat_link, long_link, in, otherparity, 0, dslash_type);
-  stag_dslash(out, fat_link, long_link, tmp, parity, 0, dslash_type);
+  stag_dslash(tmp, fat_link, long_link, in, otherparity, 0, dslash_type, laplace3D);
+  stag_dslash(out, fat_link, long_link, tmp, parity, 0, dslash_type, laplace3D);
 
   double msq_x4 = mass * mass * 4;
   if (in.Precision() == QUDA_DOUBLE_PRECISION) {
@@ -252,5 +231,121 @@ void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFi
   } else {
     axmy(static_cast<float *>(in.data()), static_cast<float>(msq_x4), static_cast<float *>(out.data()),
          Vh * stag_spinor_site_size);
+  }
+}
+
+/**
+ * @brief Ghost depth of the input spinor for the two-link hops. Two would suffice, but the ghost packer only handles
+ * depths 1 and 3 (see indexFromFaceIndex in color_spinor_pack.cuh) and packs the wrong sites for a depth of 2.
+ */
+constexpr int stag_two_link_nface = 3;
+
+/**
+ * @brief Apply the two-link hopping term of the staggered Gaussian smearing operator to one parity: at each site x,
+ * the sum over the smeared dimensions mu of W_mu(x) in(x + 2 mu) + W_mu(x - 2 mu)^dagger in(x - 2 mu), where W is the
+ * two-link field. Two hops connect sites of the same parity.
+ *
+ * @tparam real The data type of the fields (e.g., float or double)
+ */
+template <typename real> struct StaggeredTwoLinkHopReference {
+  /**
+   * @param[out] res_ Result on parity oddBit; zero at sites skipped because of the time slice
+   * @param[in] twolink_ QDP-ordered host two-link field, with its backward ghost zone exchanged in multi-GPU builds
+   * @param[in] in_ Input on parity oddBit, with its ghost zone exchanged to depth stag_two_link_nface
+   * @param[in] oddBit Parity of res_ and in_
+   * @param[in] laplace3D Dimension left out of the smearing, or 4 to smear in all four dimensions
+   * @param[in] time_slice Whether to compute only the sites on global time slice t0
+   * @param[in] t0 Global time slice computed when time_slice is set
+   */
+  void operator()(ColorSpinorField &res_, const GaugeField &twolink_, const ColorSpinorField &in_, int oddBit,
+                  int laplace3D, bool time_slice, int t0)
+  {
+    const auto res = res_.data<real *>();
+    const auto twolinkArray = twolink_.data_array<const real *>();
+    const auto twolink = twolinkArray.data;
+    const auto ghostTwolink = typed_ptr_array<const real *>(twolink_.Ghost());
+    const auto in = in_.data<const real *>();
+    const auto fwd_nbr_spinor = typed_ptr_array<const real *>(in_.fwdGhostFaceBuffer);
+    const auto back_nbr_spinor = typed_ptr_array<const real *>(in_.backGhostFaceBuffer);
+    const int nFace = twolink_.Nface();
+
+    const real *twolinkEven[4], *twolinkOdd[4];
+    const real *ghostTwolinkEven[4] = {nullptr, nullptr, nullptr, nullptr};
+    const real *ghostTwolinkOdd[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int dir = 0; dir < 4; dir++) {
+      twolinkEven[dir] = twolink[dir];
+      twolinkOdd[dir] = twolink[dir] + Vh * gauge_site_size;
+      if (is_multi_gpu()) {
+        ghostTwolinkEven[dir] = ghostTwolink[dir];
+        ghostTwolinkOdd[dir] = ghostTwolink[dir] + nFace * (faceVolume[dir] / 2) * gauge_site_size;
+      }
+    }
+
+#pragma omp parallel for
+    for (int sid = 0; sid < Vh; sid++) {
+      const int offset = stag_spinor_site_size * sid;
+      for (auto s = 0lu; s < stag_spinor_site_size; s++) res[offset + s] = 0.0;
+
+      const int t = fullLatticeIndex(sid, oddBit) / (Z[2] * Z[1] * Z[0]);
+      if (time_slice && quda::comm_coord(3) * Z[3] + t != t0) continue;
+
+      for (int dir = 0; dir < 8; dir++) {
+        if (laplace3D == dir / 2) continue;
+        // gaugeLink assumes an odd hop distance, for which the backward link sits on the opposite parity; the link at
+        // x - 2 mu has the same parity as x, so backward hops get the parity arrays swapped
+        const bool fwd = dir % 2 == 0;
+        const real *twolnk
+          = gaugeLink(sid, dir, oddBit, fwd ? twolinkEven : twolinkOdd, fwd ? twolinkOdd : twolinkEven,
+                      fwd ? ghostTwolinkEven : ghostTwolinkOdd, fwd ? ghostTwolinkOdd : ghostTwolinkEven, nFace, 2);
+        const real *nbr = spinorNeighbor(sid, dir, oddBit, in, fwd_nbr_spinor.data(), back_nbr_spinor.data(), 2,
+                                         stag_two_link_nface, stag_spinor_site_size);
+
+        real gaugedSpinor[stag_spinor_site_size];
+        if (fwd)
+          su3Mul(gaugedSpinor, twolnk, nbr);
+        else
+          su3Tmul(gaugedSpinor, twolnk, nbr);
+        sum(&res[offset], &res[offset], gaugedSpinor, stag_spinor_site_size);
+      }
+    }
+  }
+};
+
+void stag_two_link_gaussian_smear(ColorSpinorField &out, const GaugeField &two_link, const ColorSpinorField &in,
+                                  double width, int n_steps, int t0, int laplace3D)
+{
+  checkPrecision(in, two_link);
+  if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
+    errorQuda("Unexpected site subsets for stag_two_link_gaussian_smear, out %d in %d", out.SiteSubset(),
+              in.SiteSubset());
+  if (two_link.Location() != QUDA_CPU_FIELD_LOCATION || two_link.Order() != QUDA_QDP_GAUGE_ORDER)
+    errorQuda("Two-link field must be a QDP-ordered host field (location %d, order %d)", two_link.Location(),
+              two_link.Order());
+  if (is_multi_gpu() && (two_link.GhostExchange() != QUDA_GHOST_EXCHANGE_PAD || two_link.Nface() < 2))
+    errorQuda("Two-link field needs a ghost zone of depth at least 2 (ghost exchange %d, nFace %d)",
+              two_link.GhostExchange(), two_link.Nface());
+  if (laplace3D != 3 && laplace3D != 4) errorQuda("Unsupported laplace3D = %d (must be 3 or 4)", laplace3D);
+
+  out = in;
+  if (n_steps == 0) return;
+
+  const bool time_slice = laplace3D == 3 && t0 >= 0 && t0 < quda::comm_dim(3) * Z[3];
+  const double ftmp = -(width * width) / (4.0 * n_steps * 4.0);
+  const double a = laplace3D * 2.0 + 1.0 / ftmp;
+
+  quda::ColorSpinorParam param(in);
+  param.create = QUDA_NULL_FIELD_CREATE;
+  quda::ColorSpinorField hop(param);
+
+  for (int step = 0; step < n_steps; step++) {
+    for (int parity = 0; parity < 2; parity++) {
+      const auto &x = parity == 0 ? out.Even() : out.Odd();
+      x.exchangeGhost(static_cast<QudaParity>(parity), stag_two_link_nface, 0);
+      instantiate_host<StaggeredTwoLinkHopReference>(in.Precision(), parity == 0 ? hop.Even() : hop.Odd(), two_link, x,
+                                                     parity, laplace3D, time_slice, t0);
+    }
+    ax(-ftmp, hop.data(), hop.Length(), hop.Precision());
+    axpy(a * ftmp, out.data(), hop.data(), hop.Length(), hop.Precision());
+    out = hop;
   }
 }

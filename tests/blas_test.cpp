@@ -17,7 +17,13 @@
 // google test
 #include <gtest/gtest.h>
 
+#include "test.h"
+
 using namespace quda;
+
+inline real_t elt_rel_error(const real_t &a, const real_t &b) { return std::fabs(a - b) / std::fabs(b); }
+
+inline real_t elt_rel_error(const complex_t &a, const complex_t &b) { return std::abs(a - b) / std::abs(b); }
 
 /**
    This is the blas_test for checking correctness of the blas and
@@ -82,7 +88,7 @@ enum class Kernel {
   ax,
   caxpy,
   caxpby,
-  cxpaypbz,
+  caxpbypzw,
   axpyBzpcx,
   axpyZpbx,
   caxpbypzYmbw,
@@ -128,7 +134,7 @@ const std::map<Kernel, std::string> kernel_map
      {Kernel::ax, "ax"},
      {Kernel::caxpy, "caxpy"},
      {Kernel::caxpby, "caxpby"},
-     {Kernel::cxpaypbz, "cxpaypbz"},
+     {Kernel::caxpbypzw, "caxpbypzw"},
      {Kernel::axpyBzpcx, "axpyBzpcx"},
      {Kernel::axpyZpbx, "axpyZpbx"},
      {Kernel::caxpbypzYmbw, "caxpbypzYmbw"},
@@ -273,6 +279,7 @@ private:
     param.x[3] = tdim;
 
     param.siteOrder = QUDA_EVEN_ODD_SITE_ORDER;
+    // use same basis for host and device to avoid basis change washing out precision comparisons
     param.gammaBasis = QUDA_DEGRAND_ROSSI_GAMMA_BASIS;
     param.setPrecision(QUDA_DOUBLE_PRECISION);
     param.fieldOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
@@ -300,7 +307,6 @@ private:
     for (int i = 0; i < Msrc; i++) { ymH[i].Source(QUDA_RANDOM_SOURCE, 0, 0, 0); }
     // Now set the parameters for the device fields
 
-    if (param.nSpin == 4) param.gammaBasis = QUDA_UKQCD_GAMMA_BASIS;
     param.create = QUDA_ZERO_FIELD_CREATE;
 
     QudaPrecision prec = prec_pair.first;
@@ -349,16 +355,16 @@ protected:
   double benchmark(Kernel kernel, const int niter)
   {
     double a = 1.0, b = 2.0, c = 3.0;
-    quda::Complex a2, b2;
-    std::vector<quda::Complex> A(Nsrc * Msrc);
-    std::vector<quda::Complex> B(Nsrc * Msrc);
-    std::vector<quda::Complex> C(Nsrc * Msrc);
-    std::vector<quda::Complex> A2(Nsrc * Nsrc); // for the block cDotProductNorm test
-    std::vector<double> Ar(Nsrc * Msrc);
-    std::vector<double> A2r(Nsrc * Nsrc);
-    std::vector<double> A1r(Nsrc);
-    std::vector<double> B1r(Nsrc);
-    std::vector<double> C1r(Nsrc);
+    quda::complex_t a2, b2;
+    std::vector<quda::complex_t> A(Nsrc * Msrc);
+    std::vector<quda::complex_t> B(Nsrc * Msrc);
+    std::vector<quda::complex_t> C(Nsrc * Msrc);
+    std::vector<quda::complex_t> A2(Nsrc * Nsrc); // for the block cDotProductNorm test
+    std::vector<quda::real_t> Ar(Nsrc * Msrc);
+    std::vector<quda::real_t> A2r(Nsrc * Nsrc);
+    std::vector<quda::real_t> A1r(Nsrc);
+    std::vector<quda::real_t> B1r(Nsrc);
+    std::vector<quda::real_t> C1r(Nsrc);
 
     device_timer_t timer;
     timer.start();
@@ -394,8 +400,8 @@ protected:
         for (int i = 0; i < niter; ++i) blas::caxpby(a2, xD, b2, yD);
         break;
 
-      case Kernel::cxpaypbz:
-        for (int i = 0; i < niter; ++i) blas::cxpaypbz(xD, a2, yD, b2, zD);
+      case Kernel::caxpbypzw:
+        for (int i = 0; i < niter; ++i) blas::caxpbypzw(a2, xD, b2, yD, zD, wD);
         break;
 
       case Kernel::axpyBzpcx:
@@ -487,43 +493,43 @@ protected:
         break;
 
       case Kernel::axpy_block:
-        for (int i = 0; i < niter; ++i) blas::axpy(Ar, xmD, ymoD);
+        for (int i = 0; i < niter; ++i) blas::block::axpy(Ar, xmD, ymoD);
         break;
 
       case Kernel::caxpy_block:
-        for (int i = 0; i < niter; ++i) blas::caxpy(A, xmD, ymoD);
+        for (int i = 0; i < niter; ++i) blas::block::caxpy(A, xmD, ymoD);
         break;
 
       case Kernel::axpyz_block:
-        for (int i = 0; i < niter; ++i) blas::axpyz(Ar, xmD, ymD, wmD);
+        for (int i = 0; i < niter; ++i) blas::block::axpyz(Ar, xmD, ymD, wmD);
         break;
 
       case Kernel::caxpyz_block:
-        for (int i = 0; i < niter; ++i) blas::caxpyz(A, xmD, ymD, wmD);
+        for (int i = 0; i < niter; ++i) blas::block::caxpyz(A, xmD, ymD, wmD);
         break;
 
       case Kernel::axpyBzpcx_block:
-        for (int i = 0; i < niter; ++i) blas::axpyBzpcx(A1r, xmD, zmoD, B1r, yD, C1r);
+        for (int i = 0; i < niter; ++i) blas::block::axpyBzpcx(A1r, xmD, zmoD, B1r, yD, C1r);
         break;
 
       case Kernel::reDotProductNorm_block:
-        for (int i = 0; i < niter; ++i) blas::reDotProduct(A2r, xmD, xmD);
+        for (int i = 0; i < niter; ++i) blas::block::reDotProduct(A2r, xmD, xmD);
         break;
 
       case Kernel::reDotProduct_block:
-        for (int i = 0; i < niter; ++i) blas::reDotProduct(A2r, xmD, ymoD);
+        for (int i = 0; i < niter; ++i) blas::block::reDotProduct(A2r, xmD, ymoD);
         break;
 
       case Kernel::cDotProductNorm_block:
-        for (int i = 0; i < niter; ++i) blas::cDotProduct(A2, xmD, xmD);
+        for (int i = 0; i < niter; ++i) blas::block::cDotProduct(A2, xmD, xmD);
         break;
 
       case Kernel::cDotProduct_block:
-        for (int i = 0; i < niter; ++i) blas::cDotProduct(A, xmD, ymoD);
+        for (int i = 0; i < niter; ++i) blas::block::cDotProduct(A, xmD, ymoD);
         break;
 
       case Kernel::hDotProduct_block:
-        for (int i = 0; i < niter; ++i) blas::hDotProduct(A2, xmD, xmD);
+        for (int i = 0; i < niter; ++i) blas::block::hDotProduct(A2, xmD, xmD);
         break;
 
       case Kernel::caxpyXmazMR:
@@ -540,34 +546,34 @@ protected:
     return timer.last();
   }
 
-#define ERROR(a) fabs(blas::norm2(a##D) - blas::norm2(a##H)) / blas::norm2(a##H)
+#define ERROR(a) elt_rel_error(blas::norm2(a##D), blas::norm2(a##H))
 
-  double test(Kernel kernel)
+  real_t test(Kernel kernel)
   {
     // all host fields are double precision, so the "other" fields just alias the regular fields
     ColorSpinorField &yoH = yH;
     ColorSpinorField &zoH = zH;
 
-    double a = M_PI, b = M_PI * exp(1.0), c = sqrt(M_PI);
-    quda::Complex a2(a, b), b2(b, -c), c2(a + b, c * a);
-    double error = 0;
-    std::vector<quda::Complex> A(Nsrc * Msrc);
-    std::vector<quda::Complex> B(Nsrc * Msrc);
-    std::vector<quda::Complex> C(Nsrc * Msrc);
-    std::vector<double> Ar(Nsrc * Msrc);
-    std::vector<double> Br(Nsrc * Msrc);
-    std::vector<double> Cr(Nsrc * Msrc);
+    double a = float(M_PI), b = M_PI * exp(1.0), c = sqrt(M_PI);
+    quda::complex_t a2(a, b), b2(b, -c), c2(a + b, c * a);
+    real_t error = 0;
+    std::vector<quda::complex_t> A(Nsrc * Msrc);
+    std::vector<quda::complex_t> B(Nsrc * Msrc);
+    std::vector<quda::complex_t> C(Nsrc * Msrc);
+    std::vector<quda::real_t> Ar(Nsrc * Msrc);
+    std::vector<quda::real_t> Br(Nsrc * Msrc);
+    std::vector<quda::real_t> Cr(Nsrc * Msrc);
 
     // for norm multi-reduce tests
-    std::vector<quda::Complex> A2(Nsrc * Nsrc);
-    std::vector<quda::Complex> B2(Nsrc * Nsrc);
-    std::vector<double> A2r(Nsrc * Nsrc);
-    std::vector<double> B2r(Nsrc * Nsrc);
+    std::vector<quda::complex_t> A2(Nsrc * Nsrc);
+    std::vector<quda::complex_t> B2(Nsrc * Nsrc);
+    std::vector<quda::real_t> A2r(Nsrc * Nsrc);
+    std::vector<quda::real_t> B2r(Nsrc * Nsrc);
 
     // for 1-d multi-blas
-    std::vector<double> A1r(Nsrc);
-    std::vector<double> B1r(Nsrc);
-    std::vector<double> C1r(Nsrc);
+    std::vector<quda::real_t> A1r(Nsrc);
+    std::vector<quda::real_t> B1r(Nsrc);
+    std::vector<quda::real_t> C1r(Nsrc);
 
     for (int i = 0; i < Nsrc * Msrc; i++) {
       A[i] = a2 * (1.0 * ((i / (double)Nsrc) + i)) + b2 * (1.0 * i) + c2 * (1.0 * (0.5 * Nsrc * Msrc - i));
@@ -603,7 +609,8 @@ protected:
       xD = xH;
       yoD = yH;
       blas::axpbyz(a, xD, b, yoD, zoD);
-      blas::axpbyz(a, xH, b, yH, zH);
+      blas::axy(b, yH, zH);
+      blas::axpy(a, xH, zH);
       error = ERROR(zo);
       break;
 
@@ -613,22 +620,26 @@ protected:
       zD = zH;
       wD = wH;
       blas::axpbypczw(a, xD, b, yD, c, zD, wD);
-      blas::axpbypczw(a, xH, b, yH, c, zH, wH);
+      blas::axy(a, xH, wH);
+      blas::axpy(b, yH, wH);
+      blas::axpy(c, zH, wH);
       error = ERROR(w);
       break;
 
     case Kernel::ax:
       xD = xH;
-      blas::ax(a, xD);
-      blas::ax(a, xH);
-      error = ERROR(x);
+      blas::ax(4.0, xD); // use power of 2 scale factor for exact comparison
+      error = quda::fabs(blas::norm2(xD) - 16 * blas::norm2(xH)) / (16 * blas::norm2(xH));
       break;
 
     case Kernel::caxpy:
       xD = xH;
       yoD = yH;
       blas::caxpy(a2, xD, yoD);
-      blas::caxpy(a2, xH, yH);
+
+      blas::axpy(a2.real(), xH, yH);
+      blas::axy(complex_t {0, 1.0}, xH, xH);
+      blas::axpy(a2.imag(), xH, yH);
       error = ERROR(yo);
       break;
 
@@ -636,17 +647,19 @@ protected:
       xD = xH;
       yD = yH;
       blas::caxpby(a2, xD, b2, yD);
-      blas::caxpby(a2, xH, b2, yH);
+      blas::axy(b2, yH, yH);
+      blas::caxpy(a2, xH, yH);
       error = ERROR(y);
       break;
 
-    case Kernel::cxpaypbz:
+    case Kernel::caxpbypzw:
       xD = xH;
       yD = yH;
       zD = zH;
-      blas::cxpaypbz(xD, a2, yD, b2, zD);
-      blas::cxpaypbz(xH, a2, yH, b2, zH);
-      error = ERROR(z);
+      blas::caxpbypzw(a2, xD, b2, yD, zD, wD);
+      blas::caxpyz(a2, xH, zH, wH);
+      blas::caxpy(b2, yH, wH);
+      error = ERROR(w);
       break;
 
     case Kernel::axpyBzpcx:
@@ -654,7 +667,8 @@ protected:
       yoD = yH;
       zD = zH;
       blas::axpyBzpcx(a, xD, yoD, b, zD, c);
-      blas::axpyBzpcx(a, xH, yH, b, zH, c);
+      blas::axpy(a, xH, yH);
+      blas::axpby(b, zH, c, xH);
       error = ERROR(x) + ERROR(yo);
       break;
 
@@ -663,7 +677,8 @@ protected:
       yoD = yH;
       zD = zH;
       blas::axpyZpbx(a, xD, yoD, zD, b);
-      blas::axpyZpbx(a, xH, yH, zH, b);
+      blas::axpy(a, xH, yH);
+      blas::xpay(zH, b, xH);
       error = ERROR(x) + ERROR(yo);
       break;
 
@@ -673,7 +688,9 @@ protected:
       zD = zH;
       wD = wH;
       blas::caxpbypzYmbw(a2, xD, b2, yD, zD, wD);
-      blas::caxpbypzYmbw(a2, xH, b2, yH, zH, wH);
+      blas::caxpy(a2, xH, zH);
+      blas::caxpy(b2, yH, zH);
+      blas::caxpy(-b2, wH, yH);
       error = ERROR(z) + ERROR(y);
       break;
 
@@ -681,7 +698,8 @@ protected:
       xD = xH;
       yD = yH;
       blas::cabxpyAx(a, b2, xD, yD);
-      blas::cabxpyAx(a, b2, xH, yH);
+      blas::caxpy(a * b2, xH, yH);
+      blas::ax(a, xH);
       error = ERROR(y) + ERROR(x);
       break;
 
@@ -690,30 +708,32 @@ protected:
       yD = yH;
       zD = zH;
       {
-        blas::caxpyXmaz(a, xD, yD, zD);
-        blas::caxpyXmaz(a, xH, yH, zH);
+        blas::caxpyXmaz(a2, xD, yD, zD);
+        blas::caxpy(a2, xH, yH);
+        blas::caxpy(-a2, zH, xH);
         error = ERROR(y) + ERROR(x);
       }
       break;
 
     case Kernel::norm2:
       xD = xH;
-      error = fabs(blas::norm2(xD) - blas::norm2(xH)) / blas::norm2(xH);
+      error = ERROR(x);
       break;
 
     case Kernel::reDotProduct:
       xD = xH;
       yD = yH;
-      error = fabs(blas::reDotProduct(xD, yD) - blas::reDotProduct(xH, yH)) / fabs(blas::reDotProduct(xH, yH));
+      error = elt_rel_error(blas::reDotProduct(xD, yD), blas::reDotProduct(xH, yH));
       break;
 
     case Kernel::axpbyzNorm:
       xD = xH;
       yD = yH;
       {
-        double d = blas::axpbyzNorm(a, xD, b, yD, zD);
-        double h = blas::axpbyzNorm(a, xH, b, yH, zH);
-        error = ERROR(z) + fabs(d - h) / fabs(h);
+        auto d = blas::axpbyzNorm(a, xD, b, yD, zD);
+        blas::axpbyz(a, xH, b, yH, zH);
+        auto h = blas::norm2(zH);
+        error = ERROR(z) + elt_rel_error(d, h);
       }
       break;
 
@@ -721,9 +741,13 @@ protected:
       xD = xH;
       yoD = yH;
       {
-        double2 d = blas::axpyCGNorm(a, xD, yoD);
-        double2 h = blas::axpyCGNorm(a, xH, yH);
-        error = ERROR(yo) + fabs(d.x - h.x) / fabs(h.x) + fabs(d.y - h.y) / fabs(h.y);
+        array<real_t, 2> d = blas::axpyCGNorm(a, xD, yoD);
+        ColorSpinorField yH_old(yH);
+        blas::axpy(a, xH, yH);
+        blas::axpy(-1.0, yH, yH_old);
+        blas::ax(-1.0, yH_old);
+        array<real_t, 2> h = {blas::norm2(yH), blas::reDotProduct(yH, yH_old)};
+        error = ERROR(yo) + elt_rel_error(d[0], h[0]) + elt_rel_error(d[1], h[1]);
       }
       break;
 
@@ -731,9 +755,10 @@ protected:
       xD = xH;
       yD = yH;
       {
-        double d = blas::caxpyNorm(a, xD, yD);
-        double h = blas::caxpyNorm(a, xH, yH);
-        error = ERROR(y) + fabs(d - h) / fabs(h);
+        auto d = blas::caxpyNorm(a2, xD, yD);
+        blas::caxpy(a2, xH, yH);
+        auto h = blas::norm2(yH);
+        error = ERROR(y) + elt_rel_error(d, h);
       }
       break;
 
@@ -741,16 +766,18 @@ protected:
       xD = xH;
       yD = yH;
       {
-        double d = blas::cabxpyzAxNorm(a, b2, xD, yD, yD);
-        double h = blas::cabxpyzAxNorm(a, b2, xH, yH, yH);
-        error = ERROR(x) + ERROR(y) + fabs(d - h) / fabs(h);
+        auto d = blas::cabxpyzAxNorm(a, b2, xD, yD, yD);
+        blas::ax(a, xH);
+        blas::caxpy(b2, xH, yH);
+        auto h = blas::norm2(yH);
+        error = ERROR(x) + ERROR(y) + elt_rel_error(d, h);
       }
       break;
 
     case Kernel::cDotProduct:
       xD = xH;
       yD = yH;
-      error = abs(blas::cDotProduct(xD, yD) - blas::cDotProduct(xH, yH)) / abs(blas::cDotProduct(xH, yH));
+      error = elt_rel_error(blas::cDotProduct(xD, yD), blas::cDotProduct(xH, yH));
       break;
 
     case Kernel::caxpyDotzy:
@@ -758,9 +785,10 @@ protected:
       yD = yH;
       zD = zH;
       {
-        quda::Complex d = blas::caxpyDotzy(a, xD, yD, zD);
-        quda::Complex h = blas::caxpyDotzy(a, xH, yH, zH);
-        error = ERROR(y) + abs(d - h) / abs(h);
+        quda::complex_t d = blas::caxpyDotzy(a, xD, yD, zD);
+        blas::caxpy(a, xH, yH);
+        quda::complex_t h = blas::cDotProduct(zH, yH);
+        error = ERROR(y) + elt_rel_error(d, h);
       }
       break;
 
@@ -772,8 +800,7 @@ protected:
         auto dot = blas::cDotProduct(xH, yH);
         auto x2 = blas::norm2(xH);
         auto y2 = blas::norm2(yH);
-        error = abs(Complex(d.x - dot.real(), d.y - dot.imag())) / abs(dot) + fabs(d.z - x2) / fabs(x2)
-          + fabs(d.w - y2) / fabs(y2);
+        error = elt_rel_error(quda::complex_t(d[0], d[1]), dot) + elt_rel_error(d[2], x2) + elt_rel_error(d[3], y2);
       }
       break;
 
@@ -784,10 +811,13 @@ protected:
       wD = wH;
       vD = vH;
       {
-        double3 d = blas::caxpbypzYmbwcDotProductUYNormY(a2, xD, b2, yD, zD, wD, vD);
-        double3 h = blas::caxpbypzYmbwcDotProductUYNormY(a2, xH, b2, yH, zH, wH, vH);
-        error = ERROR(z) + ERROR(y) + abs(Complex(d.x - h.x, d.y - h.y)) / abs(Complex(h.x, h.y))
-          + fabs(d.z - h.z) / fabs(h.z);
+        array<real_t, 3> d = blas::caxpbypzYmbwcDotProductUYNormY(a2, xD, b2, yD, zD, wD, vD);
+        blas::caxpy(a2, xH, zH);
+        blas::caxpy(b2, yH, zH);
+        blas::caxpy(-b2, wH, yH);
+        array<real_t, 3> h = {blas::cDotProduct(vH, yH).real(), blas::cDotProduct(vH, yH).imag(), blas::norm2(yH)};
+        error = ERROR(z) + ERROR(y) + elt_rel_error(quda::complex_t(d[0], d[1]), quda::complex_t(h[0], h[1]))
+          + elt_rel_error(d[2], h[2]);
       }
       break;
 
@@ -795,9 +825,9 @@ protected:
       xD = xH;
       yD = yH;
       {
-        double3 d = blas::HeavyQuarkResidualNorm(xD, yD);
-        double3 h = blas::HeavyQuarkResidualNorm(xH, yH);
-        error = fabs(d.x - h.x) / fabs(h.x) + fabs(d.y - h.y) / fabs(h.y) + fabs(d.z - h.z) / fabs(h.z);
+        array<real_t, 3> d = blas::HeavyQuarkResidualNorm(xD, yD);
+        array<real_t, 3> h = blas::HeavyQuarkResidualNorm(xH, yH);
+        error = elt_rel_error(d[0], h[0]) + elt_rel_error(d[1], h[1]) + elt_rel_error(d[2], h[2]);
       }
       break;
 
@@ -806,9 +836,10 @@ protected:
       yD = yH;
       zD = zH;
       {
-        double3 d = blas::xpyHeavyQuarkResidualNorm(xD, yD, zD);
-        double3 h = blas::xpyHeavyQuarkResidualNorm(xH, yH, zH);
-        error = ERROR(y) + fabs(d.x - h.x) / fabs(h.x) + fabs(d.y - h.y) / fabs(h.y) + fabs(d.z - h.z) / fabs(h.z);
+        array<real_t, 3> d = blas::xpyHeavyQuarkResidualNorm(xD, yD, zD);
+        blas::xpy(xH, yH);
+        array<real_t, 3> h = blas::HeavyQuarkResidualNorm(yH, zH);
+        error = elt_rel_error(d[0], h[0]) + elt_rel_error(d[1], h[1]) + elt_rel_error(d[2], h[2]);
       }
       break;
 
@@ -817,9 +848,9 @@ protected:
       yD = yH;
       zD = zH;
       {
-        double3 d = blas::tripleCGReduction(xD, yD, zD);
-        double3 h = make_double3(blas::norm2(xH), blas::norm2(yH), blas::reDotProduct(yH, zH));
-        error = fabs(d.x - h.x) / fabs(h.x) + fabs(d.y - h.y) / fabs(h.y) + fabs(d.z - h.z) / fabs(h.z);
+        array<real_t, 3> d = blas::tripleCGReduction(xD, yD, zD);
+        array<real_t, 3> h = {blas::norm2(xH), blas::norm2(yH), blas::reDotProduct(yH, zH)};
+        error = elt_rel_error(d[0], h[0]) + elt_rel_error(d[1], h[1]) + elt_rel_error(d[2], h[2]);
       }
       break;
 
@@ -830,7 +861,9 @@ protected:
       wD = wH;
       {
         blas::tripleCGUpdate(a, b, xD, yD, zD, wD);
-        blas::tripleCGUpdate(a, b, xH, yH, zH, wH);
+        blas::axpy(a, wH, yH);
+        blas::axpy(-a, xH, zH);
+        blas::axpbyz(b, wH, 1.0, zH, wH);
         error = ERROR(y) + ERROR(z) + ERROR(w);
       }
       break;
@@ -839,9 +872,10 @@ protected:
       xD = xH;
       yD = yH;
       {
-        double d = blas::axpyReDot(a, xD, yD);
-        double h = blas::axpyReDot(a, xH, yH);
-        error = ERROR(y) + fabs(d - h) / fabs(h);
+        auto d = blas::axpyReDot(a, xD, yD);
+        blas::axpy(a, xH, yH);
+        auto h = blas::reDotProduct(xH, yH);
+        error = ERROR(y) + elt_rel_error(d, h);
       }
       break;
 
@@ -851,7 +885,8 @@ protected:
       zD = zH;
       {
         blas::caxpyBxpz(a, xD, yD, b2, zD);
-        blas::caxpyBxpz(a, xH, yH, b2, zH);
+        blas::caxpy(a, xH, yH);
+        blas::caxpy(b2, xH, zH);
         error = ERROR(x) + ERROR(z);
       }
       break;
@@ -862,7 +897,8 @@ protected:
       zD = zH;
       {
         blas::caxpyBzpx(a, xD, yD, b2, zD);
-        blas::caxpyBzpx(a, xH, yH, b2, zH);
+        blas::caxpy(a, xH, yH);
+        blas::caxpy(b2, zH, xH);
         error = ERROR(x) + ERROR(z);
       }
       break;
@@ -871,15 +907,13 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymoD[i] = ymH[i];
 
-      blas::axpy(Ar, xmD, ymoD);
+      blas::block::axpy(Ar, xmD, ymoD);
       for (int i = 0; i < Nsrc; i++) {
         for (int j = 0; j < Msrc; j++) { blas::axpy(Ar[Msrc * i + j], xmH[i], ymH[j]); }
       }
 
       error = 0;
-      for (int i = 0; i < Msrc; i++) {
-        error += fabs(blas::norm2(ymoD[i]) - blas::norm2(ymH[i])) / blas::norm2(ymH[i]);
-      }
+      for (int i = 0; i < Msrc; i++) { error += elt_rel_error(blas::norm2(ymoD[i]), blas::norm2(ymH[i])); }
       error /= Msrc;
       break;
 
@@ -887,14 +921,12 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymoD[i] = ymH[i];
 
-      blas::caxpy(A, xmD, ymoD);
+      blas::block::caxpy(A, xmD, ymoD);
       for (int j = 0; j < Msrc; j++) {
         for (int i = 0; i < Nsrc; i++) { blas::caxpy(A[Msrc * i + j], xmH[i], ymH[j]); }
       }
       error = 0;
-      for (int i = 0; i < Msrc; i++) {
-        error += fabs(blas::norm2((ymoD[i])) - blas::norm2(ymH[i])) / blas::norm2(ymH[i]);
-      }
+      for (int i = 0; i < Msrc; i++) { error += elt_rel_error(blas::norm2(ymoD[i]), blas::norm2(ymH[i])); }
       error /= Msrc;
       break;
 
@@ -902,15 +934,13 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymD[i] = ymH[i];
 
-      blas::axpyz(Ar, xmD, ymD, wmD);
+      blas::block::axpyz(Ar, xmD, ymD, wmD);
       for (int j = 0; j < Msrc; j++) {
         wmH[j] = ymH[j];
         for (int i = 0; i < Nsrc; i++) { blas::axpy(Ar[Msrc * i + j], xmH[i], wmH[j]); }
       }
       error = 0;
-      for (int i = 0; i < Msrc; i++) {
-        error += fabs(blas::norm2((wmD[i])) - blas::norm2(wmH[i])) / blas::norm2(wmH[i]);
-      }
+      for (int i = 0; i < Msrc; i++) { error += elt_rel_error(blas::norm2(wmD[i]), blas::norm2(wmH[i])); }
       error /= Msrc;
       break;
 
@@ -918,15 +948,13 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymD[i] = ymH[i];
 
-      blas::caxpyz(A, xmD, ymD, wmD);
+      blas::block::caxpyz(A, xmD, ymD, wmD);
       for (int j = 0; j < Msrc; j++) {
         wmH[j] = ymH[j];
         for (int i = 0; i < Nsrc; i++) { blas::caxpy(A[Msrc * i + j], xmH[i], wmH[j]); }
       }
       error = 0;
-      for (int i = 0; i < Msrc; i++) {
-        error += fabs(blas::norm2((wmD[i])) - blas::norm2(wmH[i])) / blas::norm2(wmH[i]);
-      }
+      for (int i = 0; i < Msrc; i++) { error += elt_rel_error(blas::norm2(wmD[i]), blas::norm2(wmH[i])); }
       error /= Msrc;
       break;
 
@@ -937,26 +965,26 @@ protected:
       }
       yD = yH;
 
-      blas::axpyBzpcx(A1r, xmD, zmoD, B1r, yD, C1r);
+      blas::block::axpyBzpcx(A1r, xmD, zmoD, B1r, yD, C1r);
 
       for (int i = 0; i < Nsrc; i++) blas::axpyBzpcx(A1r[i], xmH[i], zmH[i], B1r[i], yH, C1r[i]);
 
       error = 0;
       for (int i = 0; i < Nsrc; i++) {
-        error += fabs(blas::norm2((xmD[i])) - blas::norm2(xmH[i])) / blas::norm2(xmH[i]);
-        error += fabs(blas::norm2((zmoD[i])) - blas::norm2(zmH[i])) / blas::norm2(zmH[i]);
+        error += elt_rel_error(blas::norm2(xmD[i]), blas::norm2(xmH[i]));
+        error += elt_rel_error(blas::norm2(zmoD[i]), blas::norm2(zmH[i]));
       }
       error /= Nsrc;
       break;
 
     case Kernel::reDotProductNorm_block:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
-      blas::reDotProduct(A2r, xmD, xmD);
-      error = 0.0;
+      blas::block::reDotProduct(A2r, xmD, xmD);
+      error = 0;
       for (int i = 0; i < Nsrc; i++) {
         for (int j = 0; j < Nsrc; j++) {
           B2r[i * Nsrc + j] = blas::reDotProduct(xmD[i], xmD[j]);
-          error += std::abs(A2[i * Nsrc + j] - B2[i * Nsrc + j]) / std::abs(B2r[i * Nsrc + j]);
+          error += elt_rel_error(A2r[i * Nsrc + j], B2r[i * Nsrc + j]);
         }
       }
       error /= Nsrc * Nsrc;
@@ -966,12 +994,12 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymoD[i] = ymH[i];
       for (int i = 0; i < Msrc; i++) ymD[i] = ymH[i];
-      blas::reDotProduct(Ar, xmD, ymoD);
-      error = 0.0;
+      blas::block::reDotProduct(Ar, xmD, ymoD);
+      error = 0;
       for (int i = 0; i < Nsrc; i++) {
         for (int j = 0; j < Msrc; j++) {
           Br[i * Msrc + j] = blas::reDotProduct(xmD[i], ymD[j]);
-          error += std::abs(Ar[i * Msrc + j] - Br[i * Msrc + j]) / std::abs(Br[i * Msrc + j]);
+          error += elt_rel_error(Ar[i * Msrc + j], Br[i * Msrc + j]);
         }
       }
       error /= Nsrc * Msrc;
@@ -979,12 +1007,12 @@ protected:
 
     case Kernel::cDotProductNorm_block:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
-      blas::cDotProduct(A2, xmD, xmD);
-      error = 0.0;
+      blas::block::cDotProduct(A2, xmD, xmD);
+      error = 0;
       for (int i = 0; i < Nsrc; i++) {
         for (int j = 0; j < Nsrc; j++) {
           B2[i * Nsrc + j] = blas::cDotProduct(xmD[i], xmD[j]);
-          error += std::abs(A2[i * Nsrc + j] - B2[i * Nsrc + j]) / std::abs(B2[i * Nsrc + j]);
+          error += elt_rel_error(A2[i * Nsrc + j], B2[i * Nsrc + j]);
         }
       }
       error /= Nsrc * Nsrc;
@@ -994,12 +1022,12 @@ protected:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
       for (int i = 0; i < Msrc; i++) ymoD[i] = ymH[i];
       for (int i = 0; i < Msrc; i++) ymD[i] = ymH[i];
-      blas::cDotProduct(A, xmD, ymoD);
-      error = 0.0;
+      blas::block::cDotProduct(A, xmD, ymoD);
+      error = 0;
       for (int i = 0; i < Nsrc; i++) {
         for (int j = 0; j < Msrc; j++) {
           B[i * Msrc + j] = blas::cDotProduct(xmD[i], ymD[j]);
-          error += std::abs(A[i * Msrc + j] - B[i * Msrc + j]) / std::abs(B[i * Msrc + j]);
+          error += elt_rel_error(A[i * Msrc + j], B[i * Msrc + j]);
         }
       }
       error /= Nsrc * Msrc;
@@ -1007,13 +1035,11 @@ protected:
 
     case Kernel::hDotProduct_block:
       for (int i = 0; i < Nsrc; i++) xmD[i] = xmH[i];
-      blas::hDotProduct(A2, xmD, xmD);
-      blas::cDotProduct(B2, xmD, xmD);
-      error = 0.0;
+      blas::block::hDotProduct(A2, xmD, xmD);
+      blas::block::cDotProduct(B2, xmD, xmD);
+      error = 0;
       for (int i = 0; i < Nsrc; i++) {
-        for (int j = 0; j < Nsrc; j++) {
-          error += std::abs(A2[i * Nsrc + j] - B2[i * Nsrc + j]) / std::abs(B2[i * Nsrc + j]);
-        }
+        for (int j = 0; j < Nsrc; j++) { error += elt_rel_error(A2[i * Nsrc + j], B2[i * Nsrc + j]); }
       }
       error /= Nsrc * Nsrc;
       break;
@@ -1034,8 +1060,8 @@ protected:
       wD = yH;
       zD = zH;
       {
-        double3 Ar3 = blas::cDotProductNormA(zD, vD);
-        auto alpha = Complex(Ar3.x, Ar3.y) / Ar3.z;
+        array<real_t, 3> Ar3 = blas::cDotProductNormA(zD, vD);
+        auto alpha = quda::complex_t(Ar3[0], Ar3[1]) / Ar3[2];
         blas::caxpyXmaz(a * alpha, vD, wD, zD);
       }
       xH = vD;
@@ -1128,20 +1154,16 @@ TEST_P(BlasTest, verify)
 
   // certain tests will fail to run for coarse grids so mark these as
   // failed without running
-  double deviation = test(kernel);
-  // printfQuda("%-35s error = %e\n", names[kernel], deviation);
-  double tol_x
-    = (prec_pair.first == QUDA_DOUBLE_PRECISION ?
-         1e-12 :
-         (prec_pair.first == QUDA_SINGLE_PRECISION ? 1e-6 : (prec_pair.first == QUDA_HALF_PRECISION ? 1e-4 : 1e-2)));
-  double tol_y
-    = (prec_pair.second == QUDA_DOUBLE_PRECISION ?
-         1e-12 :
-         (prec_pair.second == QUDA_SINGLE_PRECISION ? 1e-6 : (prec_pair.second == QUDA_HALF_PRECISION ? 1e-4 : 1e-2)));
-  double tol = std::max(tol_x, tol_y);
-  tol = is_copy(kernel) ? 5e-2 : tol; // use different tolerance for copy
+  auto deviation = test(kernel);
+  // have more stringent tolerances for BLAS tests
+  const auto tol_x = real_t(0.1 * getTolerance(prec_pair.first));
+  const auto tol_y = real_t(0.1 * getTolerance(prec_pair.second));
+  auto tol = std::max(tol_x, tol_y);
+  tol = is_copy(kernel) ? real_t(5e-2) : tol; // use different tolerance for copy
+  printfQuda("%-31s %s/%s: deviation = %.16e (tol = %.16e)\n", kernel_map.at(kernel).c_str(),
+             prec_map.at(prec_pair.first).c_str(), prec_map.at(prec_pair.second).c_str(), deviation, tol);
+  ASSERT_FALSE(std::isnan(deviation)) << "Nan has propagated into the result";
   EXPECT_LE(deviation, tol) << "CPU and CUDA implementations do not agree";
-  EXPECT_EQ(false, std::isnan(deviation)) << "Nan has propagated into the result";
 }
 
 TEST_P(BlasTest, benchmark)

@@ -18,25 +18,24 @@ namespace quda {
 
   namespace fermion_force {
 
-    template <typename store_t, int nColor_, QudaReconstructType recon_, QudaGaugeFieldOrder order = QUDA_NATIVE_GAUGE_ORDER>
+    template <typename Float_, int nColor_, QudaReconstructType recon_>
     struct UnitarizeForceArg : kernel_param<> {
-      using real = double; // we always use double precision for this kernel
+      using Float = Float_;
       static constexpr int nColor = nColor_;
       static constexpr QudaReconstructType recon = recon_;
-      // use long form here to allow specification of order
-      typedef typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO,2*nColor*nColor,QUDA_STAGGERED_PHASE_NO,gauge::default_huge_alloc, QUDA_GHOST_EXCHANGE_INVALID,false,order>::type F;
-      typedef typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO,2*nColor*nColor,QUDA_STAGGERED_PHASE_NO,gauge::default_huge_alloc, QUDA_GHOST_EXCHANGE_INVALID,false,order>::type G;
+      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type F;
+      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type G;
       F force;
       const F force_old;
       const G u;
       int *fails;
-      const real unitarize_eps;
-      const real force_filter;
-      const real max_det_error;
+      const double unitarize_eps;
+      const double force_filter;
+      const double max_det_error;
       const int allow_svd;
       const int svd_only;
-      const real svd_rel_error;
-      const real svd_abs_error;
+      const double svd_rel_error;
+      const double svd_abs_error;
 
       UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails,
 			double unitarize_eps, double force_filter, double max_det_error, int allow_svd,
@@ -140,57 +139,61 @@ namespace quda {
 
     template<class T> constexpr T getAbsMin(const T* const array, int size)
     {
-      T min = fabs(array[0]);
+      T min = abs(array[0]);
       for (int i=1; i<size; ++i) {
-        T abs_val = fabs(array[i]);
+        T abs_val = abs(array[i]);
         if ((abs_val) < min){ min = abs_val; }
       }
       return min;
     }
 
-    template<class Real> constexpr bool checkAbsoluteError(Real a, Real b, Real epsilon) { return fabs(a-b) < epsilon; }
-    template<class Real> constexpr bool checkRelativeError(Real a, Real b, Real epsilon) { return fabs((a-b)/b) < epsilon; }
+    template <class Real> constexpr bool checkAbsoluteError(Real a, Real b, Real epsilon)
+    {
+      return abs(a - b) < epsilon;
+    }
+    template <class Real> constexpr bool checkRelativeError(Real a, Real b, Real epsilon)
+    {
+      return abs((a - b) / b) < epsilon;
+    }
 
     // Compute the reciprocal square root of the matrix q
     // Also modify q if the eigenvalues are dangerously small.
-    template <typename Link, typename coeff_t, typename Arg>
-    __device__  __host__  void reciprocalRoot(Link &res, coeff_t &deriv_coeffs, typename Arg::real f[3], Link &q, const Arg &arg)
+    template<class Float, typename Arg>
+    __device__  __host__  void reciprocalRoot(Matrix<complex<Float>,3>* res, DerivativeCoefficients<Float>* deriv_coeffs,
+                                              Float f[3], Matrix<complex<Float>,3> & q, const Arg &arg)
     {
-      using real = typename Arg::real;
-      Link qsq, tempq;
+      Matrix<complex<Float>, 3> qsq, tempq;
 
-      real c[3] = { };
-      real g[3] = { };
+      Float c[3] = { };
+      Float g[3] = { };
 
-      if (!arg.svd_only) {
+      if(!arg.svd_only){
 	qsq = q*q;
 	tempq = qsq*q;
 
-	c[0] = getTrace(q).real();
-	c[1] = getTrace(qsq).real() / static_cast<real>(2.0);
-	c[2] = getTrace(tempq).real() / static_cast<real>(3.0);
+	c[0] = getTrace(q).x;
+	c[1] = getTrace(qsq).x / static_cast<Float>(2.0);
+	c[2] = getTrace(tempq).x / static_cast<Float>(3.0);
 
-	g[0] = g[1] = g[2] = c[0] / static_cast<real>(3.0);
-	real theta;
-	real s = c[1]/3. - c[0] * c[0] / static_cast<real>(18.0);
-	real r = c[2]/2. - (c[0] / static_cast<real>(3.0)) * (c[1] - c[0] * c[0] / static_cast<real>(9.0));
+	g[0] = g[1] = g[2] = c[0] / static_cast<Float>(3.0);
+	Float r,s,theta;
+	s = c[1]/3. - c[0] * c[0] / static_cast<Float>(18.0);
+	r = c[2]/2. - (c[0] / static_cast<Float>(3.0)) * (c[1] - c[0] * c[0] / static_cast<Float>(9.0));
 
-	real cosTheta = r * quda::rsqrt(s * s * s);
-	if (fabs(s) < arg.unitarize_eps) {
-	  cosTheta = static_cast<real>(1.0);
-	  s = static_cast<real>(0.0);
-	}
-	if (fabs(cosTheta) > static_cast<real>(1.0)) {
-          if (r > static_cast<real>(0.0)) theta = static_cast<real>(0.0);
-          else theta = static_cast<real>(M_PI)/static_cast<real>(3.0);
+	Float cosTheta = r * quda::rsqrt(s * s * s);
+        if (abs(s) < arg.unitarize_eps) {
+          cosTheta = static_cast<Float>(1.0);
+          s = static_cast<Float>(0.0);
+        }
+        if (abs(cosTheta) > static_cast<Float>(1.0)) {
+          if (r > static_cast<Float>(0.0)) theta = static_cast<Float>(0.0);
+          else theta = static_cast<Float>(M_PI)/static_cast<Float>(3.0);
         } else {
-          theta = acos(cosTheta) / static_cast<real>(3.0);
+          theta = acos(cosTheta) / static_cast<Float>(3.0);
         }
 
-	s = 2.0 * sqrt(s);
-	for (int i=0; i<3; ++i) {
-	  g[i] += s * cos(theta + (i-1) * static_cast<real>(M_PI * 2.0 / 3.0));
-	}
+        s = 2.0 * sqrt(s);
+        for (int i = 0; i < 3; ++i) { g[i] += s * cos(theta + (i - 1) * static_cast<Float>(M_PI * 2.0 / 3.0)); }
 
       } // !REUNIT_SVD_ONLY?
 
@@ -209,33 +212,33 @@ namespace quda {
       if (arg.allow_svd) {
 	bool perform_svd = true;
 	if (!arg.svd_only) {
-	  const real det = getDeterminant(q).real();
-	  if( fabs(det) >= arg.svd_abs_error) {
-	    if( checkRelativeError(g[0]*g[1]*g[2], det, arg.svd_rel_error) ) perform_svd = false;
-	  }
-	}
+	  const Float det = getDeterminant(q).x;
+          if (abs(det) >= arg.svd_abs_error) {
+            if (checkRelativeError(g[0] * g[1] * g[2], det, arg.svd_rel_error)) perform_svd = false;
+          }
+        }
 
-	if (perform_svd) {
-	  Link tmp2;
-	  // compute the eigenvalues using the singular value decomposition
-	  computeSVD<real>(q, tempq, tmp2, g);
+        if (perform_svd) {
+          Matrix<complex<Float>, 3> tmp2;
+          // compute the eigenvalues using the singular value decomposition
+          computeSVD<Float>(q,tempq,tmp2,g);
 	  // The array g contains the eigenvalues of the matrix q
 	  // The determinant is the product of the eigenvalues, and I can use this
 	  // to check the SVD
-	  const real determinant = getDeterminant(q).real();
-	  const real gprod = g[0] * g[1] * g[2];
+	  const Float determinant = getDeterminant(q).x;
+	  const Float gprod = g[0]*g[1]*g[2];
 	  // Check the svd result for errors
-	  if (fabs(gprod - determinant) > arg.max_det_error) {
-	    //printf("Warning: Error in determinant computed by SVD : %g > %g\n", fabs(gprod-determinant), arg.max_det_error);
-	    //printLink(q);
+          if (abs(gprod - determinant) > arg.max_det_error) {
+            // printf("Warning: Error in determinant computed by SVD : %g > %g\n", abs(gprod-determinant),
+            // arg.max_det_error); printLink(q);
 
             atomic_fetch_add(arg.fails, 1);
-	  }
-	} // perform_svd?
+          }
+        } // perform_svd?
 
       } // REUNIT_ALLOW_SVD?
 
-      real delta = getAbsMin(g,3);
+      Float delta = getAbsMin(g,3);
       if (delta < arg.force_filter) {
 	for (int i=0; i<3; ++i) {
 	  g[i]     += arg.force_filter;
@@ -255,14 +258,14 @@ namespace quda {
       g[2] = c[0]*c[1]*c[2];
 
       // set the derivative coefficients!
-      deriv_coeffs.set(g[0], g[1], g[2]);
+      deriv_coeffs->set(g[0], g[1], g[2]);
 
-      const real denominator  = g[2] * (g[0] * g[1] - g[2]);
-      c[0] = (g[0]*g[1]*g[1] - g[2]*(g[0]*g[0]+g[1])) / denominator;
-      c[1] = (-g[0]*g[0]*g[0] - g[2] + 2.*g[0]*g[1]) / denominator;
-      c[2] = g[0] / denominator;
+      const Float& denominator  = g[2]*(g[0]*g[1]-g[2]);
+      c[0] = (g[0]*g[1]*g[1] - g[2]*(g[0]*g[0]+g[1]))/denominator;
+      c[1] = (-g[0]*g[0]*g[0] - g[2] + 2.*g[0]*g[1])/denominator;
+      c[2] = g[0]/denominator;
 
-      tempq = c[1] * q + c[2] * qsq;
+      tempq = c[1]*q + c[2]*qsq;
       // Add a real scalar
       tempq(0,0).x += c[0];
       tempq(1,1).x += c[0];
@@ -272,24 +275,25 @@ namespace quda {
       f[1] = c[1];
       f[2] = c[2];
 
-      res = tempq;
+      *res = tempq;
     }
 
     // "v" denotes a "fattened" link variable
-    template <typename Link, typename Arg>
-    __device__ __host__ void getUnitarizeForceSite(Link &result, const Link &v, const Link &outer_prod, const Arg &arg)
+    template <class Float, typename Arg>
+    __device__ __host__ void getUnitarizeForceSite(Matrix<complex<Float>,3>& result, const Matrix<complex<Float>,3> & v,
+                                                   const Matrix<complex<Float>,3> & outer_prod, const Arg &arg)
     {
-      using real = typename Arg::real;
-      real f[3];
-      real b[6];
+      typedef Matrix<complex<Float>,3> Link;
+      Float f[3];
+      Float b[6];
 
       Link v_dagger = conj(v);  // okay!
       Link q   = v_dagger*v;    // okay!
       Link rsqrt_q;
 
-      DerivativeCoefficients<real> deriv_coeffs;
+      DerivativeCoefficients<Float> deriv_coeffs;
 
-      reciprocalRoot(rsqrt_q, deriv_coeffs, f, q, arg); // approx 529 flops (assumes no SVD)
+      reciprocalRoot<Float>(&rsqrt_q, &deriv_coeffs, f, q, arg); // approx 529 flops (assumes no SVD)
 
       // Pure hack here
       b[0] = deriv_coeffs.getB00();
@@ -337,18 +341,22 @@ namespace quda {
 
       __device__ __host__ void operator()(int x_cb, int parity)
       {
-        using real = typename Arg::real;
+        using real = typename mapper<typename Arg::Float>::type;
 
         // This part of the calculation is always done in double precision
-        Matrix<complex<real>, 3> v, result, oprod;
+        Matrix<complex<double>,3> v, result, oprod;
+        Matrix<complex<real>,3> v_tmp, result_tmp, oprod_tmp;
 
         for (int dir=0; dir<4; ++dir) {
-          oprod = arg.force_old(dir, x_cb, parity);
-          v = arg.u(dir, x_cb, parity);
+          oprod_tmp = arg.force_old(dir, x_cb, parity);
+          v_tmp = arg.u(dir, x_cb, parity);
+          v = v_tmp;
+          oprod = oprod_tmp;
 
-          getUnitarizeForceSite(result, v, oprod, arg);
+          getUnitarizeForceSite<double>(result, v, oprod, arg);
+          result_tmp = result;
 
-          arg.force(dir, x_cb, parity) = result;
+          arg.force(dir, x_cb, parity) = result_tmp;
         } // 4*4528 flops per site
       } // getUnitarizeForceField
     };

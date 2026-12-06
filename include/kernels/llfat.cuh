@@ -3,17 +3,18 @@
 #include <index_helper.cuh>
 #include <gauge_field_order.h>
 #include <fast_intdiv.h>
-#include <thread_array.h>
 #include <kernel.h>
+#include <packed_array.h>
 
 namespace quda {
 
-  template <typename store_t, int nColor_, QudaReconstructType recon>
+  template <typename Float_, int nColor_, QudaReconstructType recon>
   struct LinkArg : kernel_param<> {
-    using real = typename mapper<store_t>::type;
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
-    typedef typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type Link;
-    typedef typename gauge_mapper<store_t, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type Gauge;
+    typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type Link;
+    typedef typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type Gauge;
 
     Link link;
     Gauge u;
@@ -29,11 +30,8 @@ namespace quda {
     partitioned then we have to correct for this when computing the local index */
     int odd_bit;
 
-    LinkArg(GaugeField &link, const GaugeField &u, double coeff) :
-      kernel_param(dim3(link.VolumeCB(), 2, 4)),
-      link(link),
-      u(u),
-      coeff(coeff)
+    LinkArg(GaugeField &link, const GaugeField &u, real_t coeff) :
+      kernel_param(dim3(link.VolumeCB(), 2, 4)), link(link), u(u), coeff(static_cast<real>(coeff))
     {
       if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
         errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
@@ -45,6 +43,28 @@ namespace quda {
     }
   };
 
+  template <int dir, typename Arg>
+  __device__ void longLinkDir(const Arg &arg, int idx, int parity) {
+    int x[4];
+    int dx[4] = {0, 0, 0, 0};
+
+    getCoords(x, idx, arg.X, parity);
+    for (int d=0; d<4; d++) x[d] += arg.border[d];
+
+    using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
+
+    Link a = arg.u(dir, linkIndex(x, arg.E), parity);
+
+    dx[dir]++;
+    Link b = arg.u(dir, linkIndexShift(x, dx, arg.E), 1-parity);
+
+    dx[dir]++;
+    Link c = arg.u(dir, linkIndexShift(x, dx, arg.E), parity);
+    dx[dir]-=2;
+
+    arg.link(dir, idx, parity) = arg.coeff * a * b * c;
+  }
+
   template <typename Arg> struct ComputeLongLink
   {
     const Arg &arg;
@@ -53,23 +73,12 @@ namespace quda {
 
     __device__ __host__ void operator()(int x_cb, int parity, int dir)
     {
-      int x[4];
-      thread_array<int, 4> dx = {0, 0, 0, 0};
-
-      getCoords(x, x_cb, arg.X, parity);
-      for (int d = 0; d < 4; d++) x[d] += arg.border[d];
-
-      using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
-
-      Link a = arg.u(dir, linkIndex(x, arg.E), parity);
-
-      dx[dir]++;
-      Link b = arg.u(dir, linkIndexShift(x, dx, arg.E), 1 - parity);
-
-      dx[dir]++;
-      Link c = arg.u(dir, linkIndexShift(x, dx, arg.E), parity);
-
-      arg.link(dir, x_cb, parity) = arg.coeff * a * b * c;
+      switch(dir) {
+      case 0: longLinkDir<0>(arg, x_cb, parity); break;
+      case 1: longLinkDir<1>(arg, x_cb, parity); break;
+      case 2: longLinkDir<2>(arg, x_cb, parity); break;
+      case 3: longLinkDir<3>(arg, x_cb, parity); break;
+      }
     }
   };
 
@@ -83,21 +92,22 @@ namespace quda {
     {
       int x[4];
       getCoords(x, x_cb, arg.X, parity);
-      for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+      for (int d=0; d<4; d++) x[d] += arg.border[d];
 
       using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
 
-      Link a = arg.u(dir, linkIndex(x, arg.E), parity);
-      arg.link(dir, x_cb, parity) = arg.coeff * a;
+      Link a = arg.u(dir, linkIndex(x,arg.E), parity);
+      arg.link(dir, x_cb, parity) = arg.coeff*a;
     }
   };
 
-  template <typename store_t, int nColor_, QudaReconstructType recon, QudaReconstructType recon_mu, bool save_staple_>
+  template <typename Float_, int nColor_, QudaReconstructType recon, QudaReconstructType recon_mu, bool save_staple_>
   struct StapleArg : kernel_param<> {
-    using real = typename mapper<store_t>::type;
-    using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
-    using Gauge = typename gauge_mapper<store_t, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type;
-    using MuLink = typename gauge_mapper<store_t, recon_mu, 18, QUDA_STAGGERED_PHASE_MILC>::type;
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
+    using Link = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type;
+    using Gauge = typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type;
+    using MuLink = typename gauge_mapper<Float, recon_mu, 18, QUDA_STAGGERED_PHASE_MILC>::type;
     static constexpr int nColor = nColor_;
     static constexpr bool save_staple = save_staple_;
 
@@ -123,17 +133,16 @@ namespace quda {
     partitioned then we have to correct for this when computing the local index */
     int odd_bit;
 
-    StapleArg(GaugeField &fat, GaugeField &staple, const GaugeField &mulink, const GaugeField &u,
-              double coeff, int nu, int mu_map[4]) :
+    StapleArg(GaugeField &fat, GaugeField &staple, const GaugeField &mulink, const GaugeField &u, real_t coeff, int nu,
+              int mu_map[4]) :
       kernel_param(dim3(1, 2, 1)),
       fat(fat),
       staple(staple),
       mulink(mulink),
       u(u),
-      coeff(coeff),
+      coeff(static_cast<real>(coeff)),
       nu(nu),
-      odd_bit( (commDimPartitioned(0)+commDimPartitioned(1) +
-                commDimPartitioned(2)+commDimPartitioned(3))%2 )
+      odd_bit((commDimPartitioned(0) + commDimPartitioned(1) + commDimPartitioned(2) + commDimPartitioned(3)) % 2)
     {
       for (int d=0; d<4; d++) {
         X[d] = (fat.X()[d] + u.X()[d]) / 2;
@@ -150,10 +159,12 @@ namespace quda {
     }
   };
 
-  template <typename Link, typename Arg>
-  __device__ inline void computeStaple(Link &staple, const Arg &arg, int x[], int parity, int mu, int nu)
+  template <typename Arg>
+  __device__ inline void computeStaple(Matrix<complex<typename Arg::real>, Arg::nColor> &staple, const Arg &arg,
+                                       int x[], int parity, int mu, int nu)
   {
-    thread_array<int, 4> dx = {0, 0, 0, 0};
+    using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
+    packed_array<int8_t, 4> dx = {};
 
     /* Computes the upper staple :
      *                 mu (B)
@@ -200,7 +211,7 @@ namespace quda {
       dx[mu]--;
       dx[nu]++;
 
-      staple = staple + conj(a) * b * c;
+      staple = staple + conj(a)*b*c;
     }
   }
 
@@ -212,10 +223,16 @@ namespace quda {
 
     __device__ __host__ void operator()(int x_cb, int parity, int mu_idx)
     {
-      int mu = arg.mu_map[mu_idx];
+      int mu;
+      switch(mu_idx) {
+      case 0: mu = arg.mu_map[0]; break;
+      case 1: mu = arg.mu_map[1]; break;
+      case 2: mu = arg.mu_map[2]; break;
+      }
+
       int x[4];
-      getCoords(x, x_cb, arg.X, (parity + arg.odd_bit) % 2);
-      for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+      getCoords(x, x_cb, arg.X, (parity+arg.odd_bit)%2);
+      for (int d=0; d<4; d++) x[d] += arg.border[d];
 
       using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
       Link staple;

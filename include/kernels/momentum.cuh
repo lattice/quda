@@ -6,16 +6,14 @@
 
 namespace quda {
 
-  template <typename store_t, int nColor_, QudaReconstructType recon_>
-  struct MomActionArg : ReduceArg<double> {
-    using real = typename mapper<store_t>::type;
+  template <typename Float_, int nColor_, QudaReconstructType recon_> struct MomActionArg : ReduceArg<device_reduce_t> {
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static constexpr QudaReconstructType recon = recon_;
-    const typename gauge_mapper<store_t, recon>::type mom;
+    const typename gauge_mapper<Float, recon>::type mom;
 
-    MomActionArg(const GaugeField &mom) :
-      ReduceArg<double>(dim3(mom.VolumeCB(), 2, 1)),
-      mom(mom) { }
+    MomActionArg(const GaugeField &mom) : ReduceArg<reduce_t>(dim3(mom.VolumeCB(), 2, 1)), mom(mom) { }
   };
 
   template <typename Arg> struct MomAction : plus<typename Arg::reduce_t> {
@@ -37,42 +35,39 @@ namespace quda {
       for (int mu=0; mu<4; mu++) {
 	const matrix mom = arg.mom(mu, x_cb, parity);
 
-        reduce_t local_sum;
-        local_sum  = 0.5 * mom(0,0).imag() * mom(0,0).imag();
-        local_sum += 0.5 * mom(1,1).imag() * mom(1,1).imag();
-        local_sum += 0.5 * mom(2,2).imag() * mom(2,2).imag();
-        local_sum += mom(0,1).real() * mom(0,1).real();
-        local_sum += mom(0,1).imag() * mom(0,1).imag();
-        local_sum += mom(0,2).real() * mom(0,2).real();
-        local_sum += mom(0,2).imag() * mom(0,2).imag();
-        local_sum += mom(1,2).real() * mom(1,2).real();
-        local_sum += mom(1,2).imag() * mom(1,2).imag();
-	local_sum -= 4.0;
+        reduction_t local_sum;
+        local_sum = reduction_t(0.5) * reduction_t(mom(0, 0).imag()) * reduction_t(mom(0, 0).imag());
+        local_sum += reduction_t(0.5) * reduction_t(mom(1, 1).imag()) * reduction_t(mom(1, 1).imag());
+        local_sum += reduction_t(0.5) * reduction_t(mom(2, 2).imag()) * reduction_t(mom(2, 2).imag());
+        local_sum += reduction_t(mom(0, 1).real()) * reduction_t(mom(0, 1).real());
+        local_sum += reduction_t(mom(0, 1).imag()) * reduction_t(mom(0, 1).imag());
+        local_sum += reduction_t(mom(0, 2).real()) * reduction_t(mom(0, 2).real());
+        local_sum += reduction_t(mom(0, 2).imag()) * reduction_t(mom(0, 2).imag());
+        local_sum += reduction_t(mom(1, 2).real()) * reduction_t(mom(1, 2).real());
+        local_sum += reduction_t(mom(1, 2).imag()) * reduction_t(mom(1, 2).imag());
+        local_sum -= reduction_t(4);
 
-	action = operator()(action, local_sum);
+        action = operator()(action, local_sum);
       }
       return action;
     }
   };
 
-  template<typename store_t, int nColor_, QudaReconstructType recon_>
-  struct UpdateMomArg : ReduceArg<array<double, 2>>
-  {
-    using real = typename mapper<store_t>::type;
+  template <typename Float_, int nColor_, QudaReconstructType recon_>
+  struct UpdateMomArg : ReduceArg<array<reduction_t, 2>> {
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static constexpr QudaReconstructType recon = recon_;
-    typename gauge_mapper<store_t, QUDA_RECONSTRUCT_10>::type mom;
-    typename gauge_mapper<store_t, recon>::type force;
+    typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom;
+    typename gauge_mapper<Float, recon>::type force;
     real coeff;
     int X[4]; // grid dimensions on mom
     int E[4]; // grid dimensions on force (possibly extended)
     int border[4]; //
 
-    UpdateMomArg(GaugeField &mom, double coeff, const GaugeField &force) :
-      ReduceArg<reduce_t>(dim3(mom.VolumeCB(), 2, 1)),
-      mom(mom),
-      force(force),
-      coeff(coeff)
+    UpdateMomArg(GaugeField &mom, real_t coeff, const GaugeField &force) :
+      ReduceArg<reduce_t>(dim3(mom.VolumeCB(), 2, 1)), mom(mom), force(force), coeff(static_cast<real>(coeff))
     {
       for (int dir=0; dir<4; ++dir) {
         X[dir] = mom.X()[dir];
@@ -109,7 +104,8 @@ namespace quda {
         makeAntiHerm(f);
 
         // compute force norms
-        norm = operator()(reduce_t{f.L1(), f.L2()}, norm);
+        const reduce_t force_norm {static_cast<reduction_t>(f.L1()), static_cast<reduction_t>(f.L2())};
+        norm = operator()(norm, force_norm);
 
         m = m + arg.coeff * f;
 
@@ -123,13 +119,14 @@ namespace quda {
     }
   };
 
-  template <typename store_t, int nColor_, QudaReconstructType recon>
+  template <typename Float_, int nColor_, QudaReconstructType recon>
   struct ApplyUArg : kernel_param<>
   {
-    using real = typename mapper<store_t>::type;
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
-    typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type force;
-    const typename gauge_mapper<store_t, recon>::type U;
+    typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type force;
+    const typename gauge_mapper<Float, recon>::type U;
     int X[4]; // grid dimensions
     ApplyUArg(GaugeField &force, const GaugeField &U) :
       kernel_param(dim3(U.VolumeCB(), 2, 1)),

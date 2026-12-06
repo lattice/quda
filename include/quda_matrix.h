@@ -6,52 +6,19 @@
 #include <register_traits.h>
 #include <float_vector.h>
 #include <complex_quda.h>
-#include <math_helper.cuh>
+#include <math_helper.h>
 
 namespace quda {
 
   template <typename T> constexpr bool is_nan(T x) { return x != x; }
 
-  template<class T>
-    struct Zero
-    {
-      //static const T val;
-      __device__ __host__ inline
-        static T val();
-    };
+  template <class T> struct Identity {
+    __device__ __host__ inline static T val();
+  };
 
-  template<>
-    __device__ __host__ inline
-    float2 Zero<float2>::val()
-    {
-      return make_float2(0.,0.);
-    }
+  template <> __device__ __host__ inline float2 Identity<float2>::val() { return {1., 0.}; }
 
-  template<>
-    __device__ __host__ inline
-    double2 Zero<double2>::val()
-    {
-      return make_double2(0.,0.);
-    }
-
-  template<class T>
-    struct Identity
-    {
-      __device__  __host__ inline
-        static T val();
-    };
-
-  template<>
-    __device__ __host__ inline
-    float2 Identity<float2>::val(){
-      return make_float2(1.,0.);
-    }
-
-  template<>
-    __device__ __host__ inline
-    double2 Identity<double2>::val(){
-      return make_double2(1.,0.);
-    }
+  template <> __device__ __host__ inline double2 Identity<double2>::val() { return {1., 0.}; }
 
   template<typename Float, typename T> struct gauge_wrapper;
   template<typename Float, typename T> struct gauge_ghost_wrapper;
@@ -82,7 +49,8 @@ namespace quda {
         template <class U> __device__ __host__ inline Matrix(const Matrix<U, N> &a)
         {
 #pragma unroll
-          for (int i = 0; i < N * N; i++) data[i] = a.data[i];
+          for (int i = 0; i < N * N; i++)
+            data[i] = T(static_cast<real>(a.data[i].real()), static_cast<real>(a.data[i].imag()));
         }
 
         __device__ __host__ inline Matrix(const T data_[])
@@ -116,27 +84,45 @@ namespace quda {
 	template<class U>
 	  __device__ __host__ inline void operator=(const Matrix<U,N> & b) {
 #pragma unroll
-	  for (int i=0; i<N*N; i++) data[i] = b.data[i];
-	}
+          for (int i = 0; i < N * N; i++)
+            data[i] = T(static_cast<real>(b.data[i].real()), static_cast<real>(b.data[i].imag()));
+        }
 
-	template<typename U, typename S>
-	  __device__ __host__ inline Matrix(const gauge_wrapper<U, S> &s);
+        /**
+           @brief Construct a Matrix from a wrapped gauge-field location.
+           If the wrapper scalar type differs from the matrix register type, convert after loading.
+           @param[in] s Wrapped gauge accessor at a field location
+         */
+        template <typename Float, typename S> __device__ __host__ inline Matrix(const gauge_wrapper<Float, S> &s);
 
-	template<typename U, typename S>
-	  __device__ __host__ inline void operator=(const gauge_wrapper<U, S> &s);
+        /**
+           @brief Assign from a wrapped gauge-field location.
+           If the wrapper scalar type differs from the matrix register type, convert after loading.
+           @param[in] s Wrapped gauge accessor at a field location
+         */
+        template <typename Float, typename S>
+        __device__ __host__ inline void operator=(const gauge_wrapper<Float, S> &s);
 
-	template<typename U, typename S>
-	  __device__ __host__ inline Matrix(const gauge_ghost_wrapper<U, S> &s);
+        /**
+           @brief Construct a Matrix from a wrapped gauge-field ghost location.
+           @param[in] s Wrapped gauge ghost accessor at a field location
+         */
+        template <typename Float, typename S> __device__ __host__ inline Matrix(const gauge_ghost_wrapper<Float, S> &s);
 
-	template<typename U, typename S>
-	  __device__ __host__ inline void operator=(const gauge_ghost_wrapper<U, S> &s);
+        /**
+           @brief Assign from a wrapped gauge-field ghost location.
+           @param[in] s Wrapped gauge ghost accessor at a field location
+         */
+        template <typename Float, typename S>
+        __device__ __host__ inline void operator=(const gauge_ghost_wrapper<Float, S> &s);
 
         /**
            @brief Compute the matrix L1 norm - this is the maximum of
            the absolute column sums.
            @return Compute L1 norm
         */
-        __device__ __host__ inline real L1() {
+        __device__ __host__ inline real L1() const
+        {
           real l1 = 0;
 #pragma unroll
           for (int j=0; j<N; j++) {
@@ -155,7 +141,8 @@ namespace quda {
            Frobenius norm which is an upper bound on the L2 norm.
            @return Computed L2 norm
         */
-        __device__ __host__ inline real L2() {
+        __device__ __host__ inline real L2() const
+        {
           real l2 = 0;
 #pragma unroll
           for (int j=0; j<N; j++) {
@@ -172,7 +159,8 @@ namespace quda {
            the absolute row sums.
            @return Computed Linfinity norm
         */
-        __device__ __host__ inline real Linf() {
+        __device__ __host__ inline real Linf() const
+        {
           real linf = 0;
 #pragma unroll
           for (int i=0; i<N; i++) {
@@ -207,15 +195,12 @@ namespace quda {
 
 #pragma unroll
           for (int i=0; i<N; ++i){
-            if( fabs(identity(i,i).real() - 1.0) > max_error ||
-                fabs(identity(i,i).imag()) > max_error) return false;
+            if (abs(identity(i, i).real() - 1.0) > max_error || abs(identity(i, i).imag()) > max_error) return false;
 
 #pragma unroll
             for (int j=i+1; j<N; ++j){
-              if( fabs(identity(i,j).real()) > max_error ||
-                  fabs(identity(i,j).imag()) > max_error ||
-                  fabs(identity(j,i).real()) > max_error ||
-                  fabs(identity(j,i).imag()) > max_error ){
+              if (abs(identity(i, j).real()) > max_error || abs(identity(i, j).imag()) > max_error
+                  || abs(identity(j, i).real()) > max_error || abs(identity(j, i).imag()) > max_error) {
                 return false;
               }
             }
@@ -424,8 +409,10 @@ namespace quda {
       return result;
     }
 
-  template< template<typename,int> class Mat, class T, int N>
-    __device__ __host__ inline Mat<T,N> operator+(const Mat<T,N> & a, const Mat<T,N> & b)
+    template <template <typename, int> class Mat, class T, int N>
+    __device__ __host__ inline std::enable_if_t<
+      std::is_same_v<Mat<T, N>, Matrix<T, N>> || std::is_same_v<Mat<T, N>, HMatrix<T, N>>, Mat<T, N>>
+    operator+(const Mat<T, N> &a, const Mat<T, N> &b)
     {
       Mat<T,N> result;
 #pragma unroll
@@ -433,25 +420,27 @@ namespace quda {
       return result;
     }
 
-
-  template< template<typename,int> class Mat, class T, int N>
-    __device__ __host__ inline Mat<T,N> operator+=(Mat<T,N> & a, const Mat<T,N> & b)
+    template <template <typename, int> class Mat, class T, int N>
+    std::enable_if_t<std::is_same_v<Mat<T, N>, Matrix<T, N>> || std::is_same_v<Mat<T, N>, HMatrix<T, N>>, Mat<T, N>>
+      __device__ __host__ inline operator+=(Mat<T, N> &a, const Mat<T, N> &b)
     {
 #pragma unroll
       for (int i = 0; i < a.size(); i++) a.data[i] += b.data[i];
       return a;
     }
 
-  template< template<typename,int> class Mat, class T, int N>
-    __device__ __host__ inline Mat<T,N> operator+=(Mat<T,N> & a, const T & b)
+    template <template <typename, int> class Mat, class T, int N>
+    std::enable_if_t<std::is_same_v<Mat<T, N>, Matrix<T, N>> || std::is_same_v<Mat<T, N>, HMatrix<T, N>>, Mat<T, N>>
+      __device__ __host__ inline operator+=(Mat<T, N> &a, const T &b)
     {
 #pragma unroll
       for (int i = 0; i < a.rows(); i++) a(i, i) += b;
       return a;
     }
 
-  template< template<typename,int> class Mat, class T, int N>
-    __device__ __host__ inline Mat<T,N> operator-=(Mat<T,N> & a, const Mat<T,N> & b)
+    template <template <typename, int> class Mat, class T, int N>
+    std::enable_if_t<std::is_same_v<Mat<T, N>, Matrix<T, N>> || std::is_same_v<Mat<T, N>, HMatrix<T, N>>, Mat<T, N>>
+      __device__ __host__ inline operator-=(Mat<T, N> &a, const Mat<T, N> &b)
     {
 #pragma unroll
       for (int i = 0; i < a.size(); i++) a.data[i] -= b.data[i];
@@ -678,15 +667,6 @@ namespace quda {
       }
     }
 
-    template <class T, int N> __device__ __host__ inline void setZero(Matrix<T, N> *m)
-    {
-#pragma unroll
-      for (int i = 0; i < N; ++i) {
-#pragma unroll
-        for (int j = 0; j < N; ++j) { (*m)(i, j) = {}; }
-      }
-    }
-
   template<typename Complex,int N>
     __device__ __host__ inline void makeAntiHerm(Matrix<Complex,N> &m) {
     typedef typename Complex::value_type real;
@@ -694,7 +674,7 @@ namespace quda {
     Matrix<Complex,N> am = m - conj(m);
 
     // second make it traceless
-    real imag_trace = 0.0;
+    real imag_trace = real(0.0);
 #pragma unroll
     for (int i=0; i<N; i++) imag_trace += am(i,i).y;
 #pragma unroll
@@ -711,13 +691,13 @@ namespace quda {
     Matrix<Complex, N> am = conj(m) - m;
 
     // second make it traceless
-    real imag_trace = 0.0;
+    real imag_trace = real(0.0);
 #pragma unroll
     for (int i = 0; i < N; i++) imag_trace += am(i, i).y;
 #pragma unroll
     for (int i = 0; i < N; i++) { am(i, i).y -= imag_trace / N; }
     // third scale out anti hermitian part
-    Complex i_2(0.0, 0.5);
+    Complex i_2(real(0.0), static_cast<real>(0.5));
     m = i_2 * am;
   }
 
@@ -927,8 +907,8 @@ namespace quda {
       //[34] Test for c0 < 0.
       int parity = 0;
       if(c0 < 0) {
-	c0 *= -1.0;
-	parity = 1;
+        c0 *= real(-1.0);
+        parity = 1;
 	//calculate fj with c0 > 0 and then convert all fj.
       }
 
@@ -988,8 +968,7 @@ namespace quda {
       }
 
       //[19] Construct exp{iQ}
-      Matrix<T, 3> exp_iQ;
-      setZero(&exp_iQ);
+      Matrix<T, 3> exp_iQ = {};
       Matrix<T,3> UnitM;
       setIdentity(&UnitM);
       // +f0*I

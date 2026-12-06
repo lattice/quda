@@ -59,13 +59,5 @@ namespace quda {
     void unitarizeForce(GaugeField &newForce, const GaugeField &oldForce, const GaugeField &gauge,
                         int *unitarization_failed);
 
-    /**
-       @brief Unitarize the fermion force on CPU
-       @param[in] newForce Unitarized output
-       @param[in] oldForce Input force
-       @param[in] gauge Gauge field
-    */
-    void unitarizeForceCPU(GaugeField &newForce, const GaugeField &oldForce, const GaugeField &gauge);
-
  } // namespace fermion_force
 }  // namespace quda

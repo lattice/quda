@@ -21,12 +21,9 @@ namespace quda {
     const Fmunu f;
     int X[4]; // grid dimensions
     real coeff;
-    
-    CloverArg(CloverField &clover, const GaugeField &f, double coeff) :
-      kernel_param(dim3(f.VolumeCB(), 2, 1)),
-      clover(clover, 0),
-      f(f),
-      coeff(coeff)
+
+    CloverArg(CloverField &clover, const GaugeField &f, real_t coeff) :
+      kernel_param(dim3(f.VolumeCB(), 2, 1)), clover(clover, 0), f(f), coeff(static_cast<real>(coeff))
     { 
       for (int dir=0; dir<4; ++dir) X[dir] = f.X()[dir];
     }
@@ -75,8 +72,8 @@ namespace quda {
 #pragma unroll
       for (int i=0; i<6; ++i) F[i] = arg.f(i, x_cb, parity);
 
-      Complex I(0.0,1.0);
-      Complex coeff(0.0, arg.coeff);
+      Complex I(real(0.0), real(1.0));
+      Complex coeff(real(0.0), arg.coeff);
       Link block1[2], block2[2];
       block1[0] = coeff*(F[0]-F[5]); // (18 + 6*9=) 72 floating-point ops
       block1[1] = coeff*(F[0]+F[5]); // 72 floating-point ops

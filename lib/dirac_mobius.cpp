@@ -9,11 +9,11 @@ namespace quda {
 
   DiracMobius::DiracMobius(const DiracParam &param) : DiracDomainWall(param), zMobius(false)
   {
-    memcpy(b_5, param.b_5, sizeof(Complex) * param.Ls);
-    memcpy(c_5, param.c_5, sizeof(Complex) * param.Ls);
+    memcpy(b_5, param.b_5, sizeof(complex_t) * param.Ls);
+    memcpy(c_5, param.c_5, sizeof(complex_t) * param.Ls);
 
-    double b = b_5[0].real();
-    double c = c_5[0].real();
+    auto b = b_5[0].real();
+    auto c = c_5[0].real();
     mobius_kappa_b = 0.5 / (b * (m5 + 4.) + 1.);
     mobius_kappa_c = 0.5 / (c * (m5 + 4.) - 1.);
 
@@ -26,41 +26,27 @@ namespace quda {
       }
     }
 
-    if (getVerbosity() > QUDA_VERBOSE) {
-      if (zMobius) {
-        printfQuda("%s: Detected variable or complex cofficients: using zMobius\n", __func__);
-      } else {
-        printfQuda("%s: Detected fixed real cofficients: using regular Mobius\n", __func__);
-      }
-    }
-
-    if (zMobius) { errorQuda("zMobius has NOT been fully tested in QUDA.\n"); }
-  }
-
-  void DiracMobius::checkDWF(const ColorSpinorField &out, const ColorSpinorField &in) const
-  {
-    if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions\n");
     if (zMobius) {
-      if (in.X(4) != Ls) errorQuda("Expected Ls = %d, not %d\n", Ls, in.X(4));
-      if (out.X(4) != Ls) errorQuda("Expected Ls = %d, not %d\n", Ls, out.X(4));
+      logQuda(QUDA_VERBOSE, "%s: Detected variable or complex cofficients: using zMobius\n", __func__);
     } else {
-      if (in.X(4) != out.X(4)) {
-        errorQuda("5th dimension size mismatch: in.X(4) = %d, out.X(4) = %d", in.X(4), out.X(4));
-      }
+      logQuda(QUDA_VERBOSE, "%s: Detected fixed real cofficients: using regular Mobius\n", __func__);
     }
+
+    if (zMobius) { errorQuda("zMobius has NOT been fully tested in QUDA"); }
   }
 
   // Modification for the 4D preconditioned Mobius domain wall operator
-  void DiracMobius::Dslash4(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity) const
+  void DiracMobius::Dslash4(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                            QudaParity parity) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4D(out, in, *gauge, 0.0, 0.0, nullptr, nullptr, in, parity, dagger, commDim, profile);
+    ApplyDomainWall4D(out, in, *gauge, 0.0, 0.0, nullptr, nullptr, in, parity, dagger, commDim.data, profile);
   }
 
-  void DiracMobius::Dslash4pre(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobius::Dslash4pre(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -70,7 +56,7 @@ namespace quda {
   }
 
   // Unlike DWF-4d, the Mobius variant here applies the full M5 operator and not just D5
-  void DiracMobius::Dslash5(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobius::Dslash5(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -80,18 +66,18 @@ namespace quda {
   }
 
   // Modification for the 4D preconditioned Mobius domain wall operator
-  void DiracMobius::Dslash4Xpay(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                const ColorSpinorField &x, const double &k) const
+  void DiracMobius::Dslash4Xpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t k) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4D(out, in, *gauge, k, m5, b_5, c_5, x, parity, dagger, commDim, profile);
+    ApplyDomainWall4D(out, in, *gauge, k, m5, b_5, c_5, x, parity, dagger, commDim.data, profile);
   }
 
-  void DiracMobius::Dslash4preXpay(ColorSpinorField &out, const ColorSpinorField &in, const ColorSpinorField &x,
-                                   const double &k) const
+  void DiracMobius::Dslash4preXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                   cvector_ref<const ColorSpinorField> &x, real_t k) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -101,8 +87,8 @@ namespace quda {
   }
 
   // The xpay operator bakes in a factor of kappa_b^2
-  void DiracMobius::Dslash5Xpay(ColorSpinorField &out, const ColorSpinorField &in, const ColorSpinorField &x,
-                                const double &k) const
+  void DiracMobius::Dslash5Xpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                cvector_ref<const ColorSpinorField> &x, real_t k) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -111,49 +97,53 @@ namespace quda {
     ApplyDslash5(out, in, x, mass, m5, b_5, c_5, k, dagger, Dslash5Type::DSLASH5_MOBIUS);
   }
 
-  void DiracMobius::M(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobius::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
 
     // zMobius breaks the following code. Refer to the zMobius check in DiracMobius::DiracMobius(param)
-    double mobius_kappa_b = 0.5 / (b_5[0].real() * (4.0 + m5) + 1.0);
-    auto tmp = getFieldTmp(in);
+    real_t mobius_kappa_b = 0.5 / (b_5[0].real() * (4.0 + m5) + 1.0);
+    auto tmp = getFieldTmp(out);
 
     // cannot use Xpay variants since it will scale incorrectly for this operator
     if (dagger == QUDA_DAG_NO) {
       ApplyDslash5(out, in, in, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS_PRE);
-      ApplyDomainWall4D(tmp, out, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim, profile);
+      ApplyDomainWall4D(tmp, out, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim.data, profile);
       ApplyDslash5(out, in, in, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS);
     } else {
       // the third term is added, not multiplied, so we only need to swap the first two in the dagger
-      ApplyDomainWall4D(out, in, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim, profile);
+      ApplyDomainWall4D(out, in, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim.data, profile);
       ApplyDslash5(tmp, out, in, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS_PRE);
       ApplyDslash5(out, in, in, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS);
     }
     blas::axpy(-mobius_kappa_b, tmp, out);
   }
 
-  void DiracMobius::MdagM(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobius::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
-    auto tmp = getFieldTmp(in);
+    auto tmp = getFieldTmp(out);
 
     M(tmp, in);
     Mdag(out, tmp);
   }
 
-  void DiracMobius::prepare(ColorSpinorField *&src, ColorSpinorField *&sol, ColorSpinorField &x, ColorSpinorField &b,
+  void DiracMobius::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,
+                            cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
                             const QudaSolutionType solType) const
   {
     if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) {
       errorQuda("Preconditioned solution requires a preconditioned solve_type");
     }
 
-    src = &b;
-    sol = &x;
+    create_alias(src, b);
+    create_alias(sol, x);
   }
 
-  void DiracMobius::reconstruct(ColorSpinorField &, const ColorSpinorField &, const QudaSolutionType) const
+  void DiracMobius::reconstruct(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &,
+                                const QudaSolutionType) const
   {
     // do nothing
   }
@@ -183,7 +173,7 @@ namespace quda {
     return *this;
   }
 
-  void DiracMobiusPC::M5inv(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusPC::M5inv(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -194,8 +184,8 @@ namespace quda {
   }
 
   // The xpay operator bakes in a factor of kappa_b^2
-  void DiracMobiusPC::M5invXpay(ColorSpinorField &out, const ColorSpinorField &in, const ColorSpinorField &x,
-                                const double &k) const
+  void DiracMobiusPC::M5invXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                cvector_ref<const ColorSpinorField> &x, real_t k) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
@@ -205,158 +195,157 @@ namespace quda {
                  zMobius ? Dslash5Type::M5_INV_ZMOBIUS : Dslash5Type::M5_INV_MOBIUS);
   }
 
-  void DiracMobiusPC::Dslash4M5invM5pre(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity) const
+  void DiracMobiusPC::Dslash4M5invM5pre(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                        QudaParity parity) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5invM5pre(out, in, *gauge, 0.0, m5, b_5, c_5, in, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5invM5pre(out, in, *gauge, 0.0, m5, b_5, c_5, in, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4M5preM5inv(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity) const
+  void DiracMobiusPC::Dslash4M5preM5inv(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                        QudaParity parity) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5preM5inv(out, in, *gauge, 0.0, m5, b_5, c_5, in, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5preM5inv(out, in, *gauge, 0.0, m5, b_5, c_5, in, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4M5invXpay(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                       const ColorSpinorField &x, const double &a) const
+  void DiracMobiusPC::Dslash4M5invXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                       const QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5inv(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5inv(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4M5preXpay(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                       const ColorSpinorField &x, const double &a) const
+  void DiracMobiusPC::Dslash4M5preXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                       const QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5pre(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5pre(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4XpayM5mob(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                       const ColorSpinorField &x, const double &a) const
+  void DiracMobiusPC::Dslash4XpayM5mob(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                       const QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5mob(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5mob(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4M5preXpayM5mob(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                            const ColorSpinorField &x, const double &a) const
+  void DiracMobiusPC::Dslash4M5preXpayM5mob(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                            const QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5preM5mob(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5preM5mob(out, in, *gauge, a, m5, b_5, c_5, x, out, parity, dagger, commDim.data, mass, profile);
   }
 
-  void DiracMobiusPC::Dslash4M5invXpayM5inv(ColorSpinorField &out, const ColorSpinorField &in, const QudaParity parity,
-                                            const ColorSpinorField &x, const double &a, ColorSpinorField &y) const
+  void DiracMobiusPC::Dslash4M5invXpayM5inv(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                            const QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t a,
+                                            cvector_ref<ColorSpinorField> &y) const
   {
     checkDWF(in, out);
     checkParitySpinor(in, out);
     checkSpinorAlias(in, out);
 
-    ApplyDomainWall4DM5invM5inv(out, in, *gauge, a, m5, b_5, c_5, x, y, parity, dagger, commDim, mass, profile);
+    ApplyDomainWall4DM5invM5inv(out, in, *gauge, a, m5, b_5, c_5, x, y, parity, dagger, commDim.data, mass, profile);
   }
 
   // Apply the even-odd preconditioned mobius DWF operator
   // Actually, Dslash5 will return M5 operation and M5 = 1 + 0.5*kappa_b/kappa_c * D5
-  void DiracMobiusPC::M(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusPC::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
-    auto tmp = getFieldTmp(in);
-
-    int odd_bit = (matpcType == QUDA_MATPC_ODD_ODD || matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) ? 1 : 0;
-    bool symmetric = (matpcType == QUDA_MATPC_EVEN_EVEN || matpcType == QUDA_MATPC_ODD_ODD) ? true : false;
-    QudaParity parity[2] = {static_cast<QudaParity>((1 + odd_bit) % 2), static_cast<QudaParity>((0 + odd_bit) % 2)};
+    assertNoDD(out, in); // TODO: DD not supported yet
+    auto tmp = getFieldTmp(out);
 
     // QUDA_MATPC_EVEN_EVEN_ASYMMETRIC : M5 - kappa_b^2 * D4_{eo}D4pre_{oe}D5inv_{ee}D4_{eo}D4pre_{oe}
     // QUDA_MATPC_ODD_ODD_ASYMMETRIC : M5 - kappa_b^2 * D4_{oe}D4pre_{eo}D5inv_{oo}D4_{oe}D4pre_{eo}
     if (symmetric && !dagger) {
       Dslash4pre(tmp, in);
       if (this->use_mobius_fused_kernel) {
-        Dslash4M5invM5pre(out, tmp, parity[0]);
-        Dslash4M5invXpay(tmp, out, parity[1], in, -1.0);
-        out = tmp;
+        Dslash4M5invM5pre(out, tmp, other_parity);
+        Dslash4M5invXpay(tmp, out, this_parity, in, -1.0);
+        blas::copy(out, tmp);
       } else {
-        Dslash4(out, tmp, parity[0]);
+        Dslash4(out, tmp, other_parity);
         M5inv(tmp, out);
         Dslash4pre(out, tmp);
-        Dslash4(tmp, out, parity[1]);
+        Dslash4(tmp, out, this_parity);
         M5invXpay(out, tmp, in, -1.0);
       }
     } else if (symmetric && dagger) {
       if (this->use_mobius_fused_kernel) {
         M5inv(out, in);
-        Dslash4M5preM5inv(tmp, out, parity[0]);
-        Dslash4M5preXpay(out, tmp, parity[1], in, -1.0);
+        Dslash4M5preM5inv(tmp, out, other_parity);
+        Dslash4M5preXpay(out, tmp, this_parity, in, -1.0);
       } else {
         M5inv(tmp, in);
-        Dslash4(out, tmp, parity[0]);
+        Dslash4(out, tmp, other_parity);
         Dslash4pre(tmp, out);
         M5inv(out, tmp);
-        Dslash4(tmp, out, parity[1]);
+        Dslash4(tmp, out, this_parity);
         Dslash4preXpay(out, tmp, in, -1.0);
       }
     } else if (!symmetric && !dagger) {
       if (this->use_mobius_fused_kernel) {
         Dslash4pre(out, in);
-        Dslash4M5invM5pre(tmp, out, parity[0]);
-        Dslash4XpayM5mob(out, tmp, parity[1], in, -1.0);
+        Dslash4M5invM5pre(tmp, out, other_parity);
+        Dslash4XpayM5mob(out, tmp, this_parity, in, -1.0);
       } else {
         Dslash4pre(tmp, in);
-        Dslash4(out, tmp, parity[0]);
+        Dslash4(out, tmp, other_parity);
         M5inv(tmp, out);
         Dslash4pre(out, tmp);
-        Dslash4(tmp, out, parity[1]);
+        Dslash4(tmp, out, this_parity);
         Dslash5Xpay(out, in, tmp, -1.0);
       }
     } else if (!symmetric && dagger) {
       if (this->use_mobius_fused_kernel) {
-        Dslash4M5preM5inv(tmp, in, parity[0]);
-        Dslash4M5preXpayM5mob(out, tmp, parity[1], in, -1.0);
+        Dslash4M5preM5inv(tmp, in, other_parity);
+        Dslash4M5preXpayM5mob(out, tmp, this_parity, in, -1.0);
       } else {
-        Dslash4(tmp, in, parity[0]);
+        Dslash4(tmp, in, other_parity);
         Dslash4pre(out, tmp);
         M5inv(tmp, out);
-        Dslash4(out, tmp, parity[1]);
+        Dslash4(out, tmp, this_parity);
         Dslash4pre(tmp, out);
         Dslash5Xpay(out, in, tmp, -1.0);
       }
     }
   }
 
-  void DiracMobiusPC::MdagM(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusPC::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     bool symmetric = (matpcType == QUDA_MATPC_EVEN_EVEN || matpcType == QUDA_MATPC_ODD_ODD) ? true : false;
-    auto tmp2 = getFieldTmp(in);
+    auto tmp2 = getFieldTmp(out);
 
     if (symmetric && this->use_mobius_fused_kernel) {
-      int odd_bit = (matpcType == QUDA_MATPC_ODD_ODD || matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) ? 1 : 0;
-      QudaParity parity[2] = {static_cast<QudaParity>((1 + odd_bit) % 2), static_cast<QudaParity>((0 + odd_bit) % 2)};
-      auto tmp1 = getFieldTmp(in);
+      auto tmp1 = getFieldTmp(out);
 
       Dslash4pre(tmp2, in);
-      Dslash4M5invM5pre(tmp1, tmp2, parity[0]);
-      Dslash4M5invXpayM5inv(out, tmp1, parity[1], in, -1.0, tmp2);
+      Dslash4M5invM5pre(tmp1, tmp2, other_parity);
+      Dslash4M5invXpayM5inv(out, tmp1, this_parity, in, -1.0, tmp2);
 
       dagger = dagger == QUDA_DAG_YES ? QUDA_DAG_NO : QUDA_DAG_YES;
 
-      Dslash4M5preM5inv(tmp1, out, parity[0]);
-      Dslash4M5preXpay(out, tmp1, parity[1], tmp2, -1.0);
+      Dslash4M5preM5inv(tmp1, out, other_parity);
+      Dslash4M5preXpay(out, tmp1, this_parity, tmp2, -1.0);
 
       dagger = dagger == QUDA_DAG_YES ? QUDA_DAG_NO : QUDA_DAG_YES;
     } else {
@@ -365,87 +354,60 @@ namespace quda {
     }
   }
 
-  void DiracMobiusPC::MMdag(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusPC::MMdag(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
-    auto tmp = getFieldTmp(in);
+    assertNoDD(out, in); // TODO: DD not supported yet
+    auto tmp = getFieldTmp(out);
     Mdag(tmp, in);
     M(out, tmp);
   }
 
-  void DiracMobiusPC::prepare(ColorSpinorField *&src, ColorSpinorField *&sol, ColorSpinorField &x, ColorSpinorField &b,
+  void DiracMobiusPC::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,
+                              cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
                               const QudaSolutionType solType) const
   {
-    // we desire solution to preconditioned system
     if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) {
-      src = &b;
-      sol = &x;
-    } else { // we desire solution to full system
-      // prepare function in MDWF is not tested yet.
-      auto tmp = getFieldTmp(b.Even());
+      create_alias(src, b);
+      create_alias(sol, x);
+      return;
+    }
 
-      if (matpcType == QUDA_MATPC_EVEN_EVEN) {
-        // src = D5^-1 (b_e + k D4_eo * D4pre * D5^-1 b_o)
-        src = &(x.Odd());
-        M5inv(tmp, b.Odd());
-        Dslash4pre(*src, tmp);
-        Dslash4Xpay(tmp, *src, QUDA_EVEN_PARITY, b.Even(), 1.0);
-        M5inv(*src, tmp);
-        sol = &(x.Even());
-      } else if (matpcType == QUDA_MATPC_ODD_ODD) {
-        // src = b_o + k D4_oe * D4pre * D5inv b_e
-        src = &(x.Even());
-        M5inv(tmp, b.Even());
-        Dslash4pre(*src, tmp);
-        Dslash4Xpay(tmp, *src, QUDA_ODD_PARITY, b.Odd(), 1.0);
-        M5inv(*src, tmp);
-        sol = &(x.Odd());
-      } else if (matpcType == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) {
-        // src = b_e + k D4_eo * D4pre * D5inv b_o
-        src = &(x.Odd());
-        M5inv(*src, b.Odd());
-        Dslash4pre(tmp, *src);
-        Dslash4Xpay(*src, tmp, QUDA_EVEN_PARITY, b.Even(), 1.0);
-        sol = &(x.Even());
-      } else if (matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) {
-        // src = b_o + k D4_oe * D4pre * D5inv b_e
-        src = &(x.Even());
-        M5inv(*src, b.Even());
-        Dslash4pre(tmp, *src);
-        Dslash4Xpay(*src, tmp, QUDA_ODD_PARITY, b.Odd(), 1.0);
-        sol = &(x.Odd());
-      } else {
-        errorQuda("MatPCType %d not valid for DiracMobiusPC", matpcType);
-      }
-      // here we use final solution to store parity solution and parity source
-      // b is now up for grabs if we want
+    create_alias(src, x(other_parity));
+    create_alias(sol, x(this_parity));
+
+    // we desire solution to full system
+    auto tmp = getFieldTmp(x.Even());
+    if (symmetric) {
+      // src = D5^-1 (b_e + k D4_eo * D4pre * D5^-1 b_o)
+      M5inv(tmp, b(other_parity));
+      Dslash4pre(src, tmp);
+      Dslash4Xpay(tmp, src, this_parity, b(this_parity), 1.0);
+      M5inv(src, tmp);
+    } else {
+      // src = b_e + k D4_eo * D4pre * D5inv b_o
+      M5inv(src, b(other_parity));
+      Dslash4pre(tmp, src);
+      Dslash4Xpay(src, tmp, this_parity, b(this_parity), 1.0);
     }
   }
 
-  void DiracMobiusPC::reconstruct(ColorSpinorField &x, const ColorSpinorField &b, const QudaSolutionType solType) const
+  void DiracMobiusPC::reconstruct(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                                  const QudaSolutionType solType) const
   {
-    if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) { return; }
-
-    auto tmp = getFieldTmp(b.Even());
+    if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) return;
 
     // create full solution
+    auto tmp = getFieldTmp(x.Even());
     checkFullSpinor(x, b);
-    if (matpcType == QUDA_MATPC_EVEN_EVEN || matpcType == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) {
-      // psi_o = M5^-1 (b_o + k_b D4_oe D4pre x_e)
-      Dslash4pre(x.Odd(), x.Even());
-      Dslash4Xpay(tmp, x.Odd(), QUDA_ODD_PARITY, b.Odd(), 1.0);
-      M5inv(x.Odd(), tmp);
-    } else if (matpcType == QUDA_MATPC_ODD_ODD || matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) {
-      // psi_e = M5^-1 (b_e + k_b D4_eo D4pre x_o)
-      Dslash4pre(x.Even(), x.Odd());
-      Dslash4Xpay(tmp, x.Even(), QUDA_EVEN_PARITY, b.Even(), 1.0);
-      M5inv(x.Even(), tmp);
-    } else {
-      errorQuda("MatPCType %d not valid for DiracMobiusPC", matpcType);
-    }
+    // psi_o = M5^-1 (b_o + k_b D4_oe D4pre x_e)
+    Dslash4pre(x(other_parity), x(this_parity));
+    Dslash4Xpay(tmp, x(other_parity), other_parity, b(other_parity), 1.0);
+    M5inv(x(other_parity), tmp);
   }
 
-  void DiracMobiusPC::MdagMLocal(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusPC::MdagMLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     if (zMobius) errorQuda("DiracMobiusPC::MdagMLocal doesn't currently support zMobius");
 
     lat_dim_t shift0 = {0, 0, 0, 0};
@@ -462,7 +424,7 @@ namespace quda {
     checkDWF(in, out);
     checkSpinorAlias(in, out);
 
-    ColorSpinorParam csParam(out);
+    ColorSpinorParam csParam(out[0]);
     csParam.create = QUDA_NULL_FIELD_CREATE;
 
     ColorSpinorField unextended_tmp1(csParam);
@@ -473,28 +435,28 @@ namespace quda {
     ColorSpinorField extended_tmp1(csParam);
     ColorSpinorField extended_tmp2(csParam);
 
-    int odd_bit = (getMatPCType() == QUDA_MATPC_ODD_ODD) ? 1 : 0;
-    QudaParity parity[2] = {static_cast<QudaParity>((1 + odd_bit) % 2), static_cast<QudaParity>((0 + odd_bit) % 2)};
     if (out.Precision() == QUDA_HALF_PRECISION || out.Precision() == QUDA_QUARTER_PRECISION) {
-      mobius_tensor_core::apply_fused_dslash(unextended_tmp2, in, *extended_gauge, unextended_tmp2, in, mass, m5, b_5,
-                                             c_5, dagger, parity[1], shift0.data, shift0.data,
-                                             MdwfFusedDslashType::D5PRE);
+      for (auto i = 0u; i < in.size(); i++) {
+        mobius_tensor_core::apply_fused_dslash(unextended_tmp2, in[i], *extended_gauge, unextended_tmp2, in[i], mass,
+                                               m5, b_5, c_5, dagger, this_parity, shift0.data, shift0.data,
+                                               MdwfFusedDslashType::D5PRE);
 
-      mobius_tensor_core::apply_fused_dslash(extended_tmp2, unextended_tmp2, *extended_gauge, extended_tmp2,
-                                             unextended_tmp2, mass, m5, b_5, c_5, dagger, parity[0], shift1.data,
-                                             shift2.data, MdwfFusedDslashType::D4_D5INV_D5PRE);
+        mobius_tensor_core::apply_fused_dslash(extended_tmp2, unextended_tmp2, *extended_gauge, extended_tmp2,
+                                               unextended_tmp2, mass, m5, b_5, c_5, dagger, other_parity, shift1.data,
+                                               shift2.data, MdwfFusedDslashType::D4_D5INV_D5PRE);
 
-      mobius_tensor_core::apply_fused_dslash(extended_tmp1, extended_tmp2, *extended_gauge, unextended_tmp1, in, mass,
-                                             m5, b_5, c_5, dagger, parity[1], shift0.data, shift1.data,
-                                             MdwfFusedDslashType::D4_D5INV_D5INVDAG);
+        mobius_tensor_core::apply_fused_dslash(extended_tmp1, extended_tmp2, *extended_gauge, unextended_tmp1, in[i],
+                                               mass, m5, b_5, c_5, dagger, this_parity, shift0.data, shift1.data,
+                                               MdwfFusedDslashType::D4_D5INV_D5INVDAG);
 
-      mobius_tensor_core::apply_fused_dslash(extended_tmp2, extended_tmp1, *extended_gauge, extended_tmp2,
-                                             extended_tmp1, mass, m5, b_5, c_5, dagger, parity[0], shift1.data,
-                                             shift1.data, MdwfFusedDslashType::D4DAG_D5PREDAG_D5INVDAG);
+        mobius_tensor_core::apply_fused_dslash(extended_tmp2, extended_tmp1, *extended_gauge, extended_tmp2,
+                                               extended_tmp1, mass, m5, b_5, c_5, dagger, other_parity, shift1.data,
+                                               shift1.data, MdwfFusedDslashType::D4DAG_D5PREDAG_D5INVDAG);
 
-      mobius_tensor_core::apply_fused_dslash(out, extended_tmp2, *extended_gauge, out, unextended_tmp1, mass, m5, b_5,
-                                             c_5, dagger, parity[1], shift2.data, shift2.data,
-                                             MdwfFusedDslashType::D4DAG_D5PREDAG);
+        mobius_tensor_core::apply_fused_dslash(out[i], extended_tmp2, *extended_gauge, out[i], unextended_tmp1, mass,
+                                               m5, b_5, c_5, dagger, this_parity, shift2.data, shift2.data,
+                                               MdwfFusedDslashType::D4DAG_D5PREDAG);
+      }
     } else {
       errorQuda("DiracMobiusPC::MdagMLocal(...) only supports half and quarter precision");
     }
@@ -506,18 +468,18 @@ namespace quda {
   {
     // Initiaize the EOFA parameters here: u, x, y
 
-    if (zMobius) { errorQuda("DiracMobiusEofa doesn't currently support zMobius.\n"); }
+    if (zMobius) { errorQuda("DiracMobiusEofa doesn't currently support zMobius"); }
 
-    double b = b_5[0].real();
-    double c = c_5[0].real();
+    real_t b = b_5[0].real();
+    real_t c = c_5[0].real();
 
-    double alpha = b + c;
+    double alpha = double(b + c); // intentionally double not real_t
 
-    double eofa_norm = alpha * (mq3 - mq2) * std::pow(alpha + 1., 2. * Ls)
+    real_t eofa_norm = alpha * (mq3 - mq2) * std::pow(alpha + 1., 2. * Ls)
       / (std::pow(alpha + 1., Ls) + mq2 * std::pow(alpha - 1., Ls))
       / (std::pow(alpha + 1., Ls) + mq3 * std::pow(alpha - 1., Ls));
 
-    double N = (eofa_pm ? +1. : -1.) * (2. * this->eofa_shift * eofa_norm)
+    real_t N = (eofa_pm ? +1. : -1.) * (2. * this->eofa_shift * eofa_norm)
       * (std::pow(alpha + 1., Ls) + this->mq1 * std::pow(alpha - 1., Ls)) / (b * (m5 + 4.) + 1.);
 
     // Here the signs are somewhat mixed:
@@ -528,7 +490,7 @@ namespace quda {
         = N * std::pow(-1., s) * std::pow(alpha - 1., s) / std::pow(alpha + 1., Ls + s + 1);
     }
 
-    double factor = -mobius_kappa * mass;
+    real_t factor = -mobius_kappa * mass;
     if (eofa_pm) {
       // eofa_pm = plus
       // Computing x
@@ -562,14 +524,7 @@ namespace quda {
     sherman_morrison_fac = -0.5 / (1. + sherman_morrison_fac); // 0.5 for the spin project factor
   }
 
-  void DiracMobiusEofa::checkDWF(const ColorSpinorField &out, const ColorSpinorField &in) const
-  {
-    if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions\n");
-    if (in.X(4) != Ls) errorQuda("Expected Ls = %d, not %d\n", Ls, in.X(4));
-    if (out.X(4) != Ls) errorQuda("Expected Ls = %d, not %d\n", Ls, out.X(4));
-  }
-
-  void DiracMobiusEofa::m5_eofa(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofa::m5_eofa(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions");
 
@@ -580,8 +535,8 @@ namespace quda {
                                eofa_y, sherman_morrison_fac, dagger, Dslash5Type::M5_EOFA);
   }
 
-  void DiracMobiusEofa::m5_eofa_xpay(ColorSpinorField &out, const ColorSpinorField &in, const ColorSpinorField &x,
-                                     double a) const
+  void DiracMobiusEofa::m5_eofa_xpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                     cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions\n");
 
@@ -594,22 +549,23 @@ namespace quda {
                                eofa_y, sherman_morrison_fac, dagger, Dslash5Type::M5_EOFA);
   }
 
-  void DiracMobiusEofa::M(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofa::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
 
     // FIXME broken for variable coefficients
-    double mobius_kappa_b = 0.5 / (b_5[0].real() * (4.0 + m5) + 1.0);
-    auto tmp = getFieldTmp(in);
+    real_t mobius_kappa_b = 0.5 / (b_5[0].real() * (4.0 + m5) + 1.0);
+    auto tmp = getFieldTmp(out);
 
     // cannot use Xpay variants since it will scale incorrectly for this operator
     if (dagger == QUDA_DAG_NO) {
       ApplyDslash5(out, in, in, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS_PRE);
-      ApplyDomainWall4D(tmp, out, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim, profile);
+      ApplyDomainWall4D(tmp, out, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim.data, profile);
       mobius_eofa::apply_dslash5(out, in, in, mass, m5, b_5, c_5, 0., eofa_pm, m5inv_fac, mobius_kappa, eofa_u, eofa_x,
                                  eofa_y, sherman_morrison_fac, dagger, Dslash5Type::M5_EOFA);
     } else {
-      ApplyDomainWall4D(out, in, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim, profile);
+      ApplyDomainWall4D(out, in, *gauge, 0.0, m5, b_5, c_5, in, QUDA_INVALID_PARITY, dagger, commDim.data, profile);
       ApplyDslash5(tmp, out, out, mass, m5, b_5, c_5, 0.0, dagger, Dslash5Type::DSLASH5_MOBIUS_PRE);
       mobius_eofa::apply_dslash5(out, in, in, mass, m5, b_5, c_5, 0., eofa_pm, m5inv_fac, mobius_kappa, eofa_u, eofa_x,
                                  eofa_y, sherman_morrison_fac, dagger, Dslash5Type::M5_EOFA);
@@ -617,34 +573,37 @@ namespace quda {
     blas::axpy(-mobius_kappa_b, tmp, out);
   }
 
-  void DiracMobiusEofa::MdagM(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofa::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
-    auto tmp = getFieldTmp(in);
+    auto tmp = getFieldTmp(out);
 
     M(tmp, in);
     Mdag(out, tmp);
   }
 
-  void DiracMobiusEofa::prepare(ColorSpinorField *&src, ColorSpinorField *&sol, ColorSpinorField &x,
-                                ColorSpinorField &b, const QudaSolutionType solType) const
+  void DiracMobiusEofa::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,
+                                cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                                const QudaSolutionType solType) const
   {
     if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) {
       errorQuda("Preconditioned solution requires a preconditioned solve_type");
     }
 
-    src = &b;
-    sol = &x;
+    create_alias(src, b);
+    create_alias(sol, x);
   }
 
-  void DiracMobiusEofa::reconstruct(ColorSpinorField &, const ColorSpinorField &, const QudaSolutionType) const
+  void DiracMobiusEofa::reconstruct(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &,
+                                    const QudaSolutionType) const
   {
     // do nothing
   }
 
   DiracMobiusEofaPC::DiracMobiusEofaPC(const DiracParam &param) : DiracMobiusEofa(param) { }
 
-  void DiracMobiusEofaPC::m5inv_eofa(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofaPC::m5inv_eofa(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions\n");
 
@@ -656,8 +615,8 @@ namespace quda {
                                eofa_y, sherman_morrison_fac, dagger, Dslash5Type::M5INV_EOFA);
   }
 
-  void DiracMobiusEofaPC::m5inv_eofa_xpay(ColorSpinorField &out, const ColorSpinorField &in, const ColorSpinorField &x,
-                                          double a) const
+  void DiracMobiusEofaPC::m5inv_eofa_xpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                          cvector_ref<const ColorSpinorField> &x, real_t a) const
   {
     if (in.Ndim() != 5 || out.Ndim() != 5) errorQuda("Wrong number of dimensions\n");
 
@@ -672,131 +631,102 @@ namespace quda {
   }
 
   // Apply the even-odd preconditioned mobius DWF EOFA operator
-  void DiracMobiusEofaPC::M(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofaPC::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
-    auto tmp = getFieldTmp(in);
-
-    int odd_bit = (matpcType == QUDA_MATPC_ODD_ODD || matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) ? 1 : 0;
-    bool symmetric = (matpcType == QUDA_MATPC_EVEN_EVEN || matpcType == QUDA_MATPC_ODD_ODD) ? true : false;
-    QudaParity parity[2] = {static_cast<QudaParity>((1 + odd_bit) % 2), static_cast<QudaParity>((0 + odd_bit) % 2)};
+    assertNoDD(out, in); // TODO: DD not supported yet
+    auto tmp = getFieldTmp(out);
 
     // QUDA_MATPC_EVEN_EVEN_ASYMMETRIC : M5 - kappa_b^2 * D4_{eo}D4pre_{oe}D5inv_{ee}D4_{eo}D4pre_{oe}
     // QUDA_MATPC_ODD_ODD_ASYMMETRIC : M5 - kappa_b^2 * D4_{oe}D4pre_{eo}D5inv_{oo}D4_{oe}D4pre_{eo}
     if (symmetric && !dagger) {
       Dslash4pre(tmp, in);
-      Dslash4(out, tmp, parity[0]);
+      Dslash4(out, tmp, other_parity);
       m5inv_eofa(tmp, out);
       Dslash4pre(out, tmp);
-      Dslash4(tmp, out, parity[1]);
+      Dslash4(tmp, out, this_parity);
       m5inv_eofa_xpay(out, tmp, in, -1.);
     } else if (symmetric && dagger) {
       m5inv_eofa(tmp, in);
-      Dslash4(out, tmp, parity[0]);
+      Dslash4(out, tmp, other_parity);
       Dslash4pre(tmp, out);
       m5inv_eofa(out, tmp);
-      Dslash4(tmp, out, parity[1]);
+      Dslash4(tmp, out, this_parity);
       Dslash4preXpay(out, tmp, in, -1.);
     } else if (!symmetric && !dagger) {
       Dslash4pre(tmp, in);
-      Dslash4(out, tmp, parity[0]);
+      Dslash4(out, tmp, other_parity);
       m5inv_eofa(tmp, out);
       Dslash4pre(out, tmp);
-      Dslash4(tmp, out, parity[1]);
+      Dslash4(tmp, out, this_parity);
       m5_eofa_xpay(out, in, tmp, -1.);
     } else if (!symmetric && dagger) {
-      Dslash4(tmp, in, parity[0]);
+      Dslash4(tmp, in, other_parity);
       Dslash4pre(out, tmp);
       m5inv_eofa(tmp, out);
-      Dslash4(out, tmp, parity[1]);
+      Dslash4(out, tmp, this_parity);
       Dslash4pre(tmp, out);
       m5_eofa_xpay(out, in, tmp, -1.);
     }
   }
 
-  void DiracMobiusEofaPC::prepare(ColorSpinorField *&src, ColorSpinorField *&sol, ColorSpinorField &x,
-                                  ColorSpinorField &b, const QudaSolutionType solType) const
+  void DiracMobiusEofaPC::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,
+                                  cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                                  const QudaSolutionType solType) const
   {
-    // we desire solution to preconditioned system
     if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) {
-      src = &b;
-      sol = &x;
-    } else {
-      // we desire solution to full system
-      auto tmp = getFieldTmp(b.Even());
-      if (matpcType == QUDA_MATPC_EVEN_EVEN) {
-        // src = D5^-1 (b_e + k D4_eo * D4pre * D5^-1 b_o)
-        src = &(x.Odd());
-        m5inv_eofa(tmp, b.Odd());
-        Dslash4pre(*src, tmp);
-        Dslash4Xpay(tmp, *src, QUDA_EVEN_PARITY, b.Even(), 1.0);
-        m5inv_eofa(*src, tmp);
-        sol = &(x.Even());
-      } else if (matpcType == QUDA_MATPC_ODD_ODD) {
-        // src = b_o + k D4_oe * D4pre * D5inv b_e
-        src = &(x.Even());
-        m5inv_eofa(tmp, b.Even());
-        Dslash4pre(*src, tmp);
-        Dslash4Xpay(tmp, *src, QUDA_ODD_PARITY, b.Odd(), 1.0);
-        m5inv_eofa(*src, tmp);
-        sol = &(x.Odd());
-      } else if (matpcType == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) {
-        // src = b_e + k D4_eo * D4pre * D5inv b_o
-        src = &(x.Odd());
-        m5inv_eofa(*src, b.Odd());
-        Dslash4pre(tmp, *src);
-        Dslash4Xpay(*src, tmp, QUDA_EVEN_PARITY, b.Even(), 1.0);
-        sol = &(x.Even());
-      } else if (matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) {
-        // src = b_o + k D4_oe * D4pre * D5inv b_e
-        src = &(x.Even());
-        m5inv_eofa(*src, b.Even());
-        Dslash4pre(tmp, *src);
-        Dslash4Xpay(*src, tmp, QUDA_ODD_PARITY, b.Odd(), 1.0);
-        sol = &(x.Odd());
-      } else {
-        errorQuda("MatPCType %d not valid for DiracMobiusEofaPC", matpcType);
-      }
-      // here we use final solution to store parity solution and parity source
-      // b is now up for grabs if we want
+      create_alias(src, b);
+      create_alias(sol, x);
+      return;
+    }
+
+    create_alias(src, x(other_parity));
+    create_alias(sol, x(this_parity));
+
+    // we desire solution to full system
+    auto tmp = getFieldTmp(x.Even());
+    if (symmetric) {
+      // src = D5^-1 (b_e + k D4_eo * D4pre * D5^-1 b_o)
+      m5inv_eofa(tmp, b(other_parity));
+      Dslash4pre(src, tmp);
+      Dslash4Xpay(tmp, src, this_parity, b(this_parity), 1.0);
+      m5inv_eofa(src, tmp);
+    } else if (matpcType == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) {
+      // src = b_e + k D4_eo * D4pre * D5inv b_o
+      m5inv_eofa(src, b(other_parity));
+      Dslash4pre(tmp, src);
+      Dslash4Xpay(src, tmp, this_parity, b(this_parity), 1.0);
     }
   }
 
-  void DiracMobiusEofaPC::reconstruct(ColorSpinorField &x, const ColorSpinorField &b, const QudaSolutionType solType) const
+  void DiracMobiusEofaPC::reconstruct(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
+                                      const QudaSolutionType solType) const
   {
-    if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) { return; }
-    auto tmp = getFieldTmp(b.Even());
+    if (solType == QUDA_MATPC_SOLUTION || solType == QUDA_MATPCDAG_MATPC_SOLUTION) return;
 
     // create full solution
+    auto tmp = getFieldTmp(x.Even());
     checkFullSpinor(x, b);
-    if (matpcType == QUDA_MATPC_EVEN_EVEN || matpcType == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) {
-      // psi_o = M5^-1 (b_o + k_b D4_oe D4pre x_e)
-      Dslash4pre(x.Odd(), x.Even());
-      Dslash4Xpay(tmp, x.Odd(), QUDA_ODD_PARITY, b.Odd(), 1.0);
-      m5inv_eofa(x.Odd(), tmp);
-    } else if (matpcType == QUDA_MATPC_ODD_ODD || matpcType == QUDA_MATPC_ODD_ODD_ASYMMETRIC) {
-      // psi_e = M5^-1 (b_e + k_b D4_eo D4pre x_o)
-      Dslash4pre(x.Even(), x.Odd());
-      Dslash4Xpay(tmp, x.Even(), QUDA_EVEN_PARITY, b.Even(), 1.0);
-      m5inv_eofa(x.Even(), tmp);
-    } else {
-      errorQuda("MatPCType %d not valid for DiracMobiusPC", matpcType);
-    }
+    // psi_o = M5^-1 (b_o + k_b D4_oe D4pre x_e)
+    Dslash4pre(x(other_parity), x(this_parity));
+    Dslash4Xpay(tmp, x(other_parity), other_parity, b(other_parity), 1.0);
+    m5inv_eofa(x(other_parity), tmp);
   }
 
-  void DiracMobiusEofaPC::MdagM(ColorSpinorField &out, const ColorSpinorField &in) const
+  void DiracMobiusEofaPC::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
-    auto tmp = getFieldTmp(in);
+    assertNoDD(out, in); // TODO: DD not supported yet
+    auto tmp = getFieldTmp(out);
     M(tmp, in);
     Mdag(out, tmp);
   }
 
-  void
-  DiracMobiusEofaPC::full_dslash(ColorSpinorField &out,
-                                 const ColorSpinorField &in) const // ye = Mee * xe + Meo * xo, yo = Moo * xo + Moe * xe
+  // ye = Mee * xe + Meo * xo, yo = Moo * xo + Moe * xe
+  void DiracMobiusEofaPC::full_dslash(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
+    assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
-    auto tmp1 = getFieldTmp(in);
-    auto tmp2 = getFieldTmp(in);
+    auto tmp1 = getFieldTmp(out);
+    auto tmp2 = getFieldTmp(out);
 
     if (!dagger) {
       // Even
@@ -808,7 +738,6 @@ namespace quda {
       Dslash4pre(tmp2, in.Even());
       Dslash4Xpay(out.Odd(), tmp2, QUDA_ODD_PARITY, tmp1, -1.);
     } else {
-      printfQuda("Quda EOFA full dslash dagger=yes\n");
       // Even
       m5_eofa(tmp1, in.Even());
       Dslash4(tmp2, in.Odd(), QUDA_EVEN_PARITY);

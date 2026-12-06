@@ -4,7 +4,9 @@
 #include <quda_internal.h>
 #include <quda_cuda_api.h>
 #include <nvml.h>
-
+#include <algorithm>
+#include <dlfcn.h> // for dynamic loading of NVML library
+#include "monitor.h"
 
 static cudaDeviceProp deviceProp;
 static cudaStream_t *streams;
@@ -12,6 +14,16 @@ static const int Nstream = 9;
 
 #define CHECK_CUDA_ERROR(func)                                                                                         \
   target::cuda::set_runtime_error(func, #func, __func__, __FILE__, __STRINGIFY__(__LINE__));
+
+#define NVML_CHECK(func)                                                                                               \
+  {                                                                                                                    \
+    nvmlReturn_t ret = func;                                                                                           \
+    if (ret == NVML_ERROR_NOT_SUPPORTED) {                                                                             \
+      warningQuda("%s not supported on this GPU\n", nvmlErrorString(ret));                                             \
+    } else if (ret != NVML_SUCCESS) {                                                                                  \
+      errorQuda(" NVML returns %s", nvmlErrorString(ret));                                                             \
+    }                                                                                                                  \
+  }
 
 namespace quda
 {
@@ -23,34 +35,166 @@ namespace quda
 
     static int device_id = -1;
 
+    static nvmlDevice_t monitor_device_id;
+
+    static bool nvml_initialized = false;
+
+    static void *nvml_handle = nullptr;
+    using nvmlDeviceGetTemperature_t = nvmlReturn_t (*)(nvmlDevice_t, nvmlTemperatureSensors_t, unsigned int *);
+#if defined(nvmlTemperature_v1)
+    using nvmlDeviceGetTemperatureV_t = nvmlReturn_t (*)(nvmlDevice_t, nvmlTemperature_t *);
+#endif
+
+    int get_driver_version()
+    {
+      int driver_version;
+      CHECK_CUDA_ERROR(cudaDriverGetVersion(&driver_version));
+      return driver_version;
+    }
+
+    int get_runtime_version()
+    {
+      int runtime_version;
+      CHECK_CUDA_ERROR(cudaRuntimeGetVersion(&runtime_version));
+      return runtime_version;
+    }
+
+    int get_nvml_driver_version()
+    {
+      static int nvml_driver_major_version = []() {
+        constexpr int length = 80;
+        char graphics_version[length];
+        NVML_CHECK(nvmlSystemGetDriverVersion(graphics_version, length));
+        logQuda(QUDA_DEBUG_VERBOSE, "NVML-Reported driver version = %s\n", graphics_version);
+        return static_cast<int>(strtol(graphics_version, nullptr, 10));
+      }();
+      return nvml_driver_major_version;
+    }
+
+    void init_nvml_library()
+    {
+      nvml_handle = dlopen("libnvidia-ml.so", RTLD_NOW);
+      if (nvml_handle != nullptr) {
+        logQuda(QUDA_DEBUG_VERBOSE, "Successfully opened libnvidia-ml.so\n");
+      } else {
+        (void)dlerror(); // clear the error state from the previous failed load attempt
+        nvml_handle = dlopen("libnvidia-ml.so.1", RTLD_NOW);
+        if (nvml_handle != nullptr) {
+          logQuda(QUDA_DEBUG_VERBOSE, "Successfully opened libnvidia-ml.so.1\n");
+        } else {
+          warningQuda("Failed to open libnvidia-ml.so or libnvidia-ml.so.1: %s", dlerror());
+        }
+      }
+    }
+
+    void destroy_nvml_library()
+    {
+      if (nvml_handle != nullptr) {
+        if (dlclose(nvml_handle) != 0) warningQuda("Failed to close the NVML library: %s", dlerror());
+        nvml_handle = nullptr;
+      }
+    }
+
+    namespace impl
+    {
+
+      auto get_temperature_legacy()
+      {
+        unsigned int temp = 0;
+        if (nvml_handle != nullptr) {
+          static auto func_temperature = [&]() -> nvmlDeviceGetTemperature_t {
+            logQuda(QUDA_DEBUG_VERBOSE, "We are trying to load 'nvmlDeviceGetTemperature'\n");
+            nvmlDeviceGetTemperature_t func_temperature = nullptr;
+            *(void **)(&func_temperature) = dlsym(nvml_handle, "nvmlDeviceGetTemperature");
+            if (func_temperature == nullptr)
+              warningQuda("Could not load 'nvmlDeviceGetTemperature': %s; temperature reporting will return 0",
+                          dlerror());
+            else
+              logQuda(QUDA_DEBUG_VERBOSE, "Successfully loaded 'nvmlDeviceGetTemperature'\n");
+            return func_temperature;
+          }();
+
+          if (func_temperature != nullptr) NVML_CHECK(func_temperature(monitor_device_id, NVML_TEMPERATURE_GPU, &temp));
+        }
+        return temp;
+      }
+
+      auto get_temperature_v()
+      {
+        if (get_nvml_driver_version() < 580) {
+          static bool legacy_path_printed = false;
+          if (!legacy_path_printed) {
+            logQuda(QUDA_DEBUG_VERBOSE,
+                    "Since the NVML driver version < 580, we are taking the nvmlDeviceGetTemperature path\n");
+            legacy_path_printed = true;
+          }
+          return get_temperature_legacy();
+        }
+
+        static bool versioned_path_printed = false;
+        if (!versioned_path_printed) {
+          logQuda(
+            QUDA_DEBUG_VERBOSE,
+            "Since the NVML driver version >= 580, we are attempting to take the nvmlDeviceGetTemperatureV path\n");
+          versioned_path_printed = true;
+        }
+
+#if defined(nvmlTemperature_v1)
+        static auto func_temperature_v = [&]() -> nvmlDeviceGetTemperatureV_t {
+          logQuda(QUDA_DEBUG_VERBOSE,
+                  "'nvmlTemperature_v1' was defined at compile time; attempting to load 'nvmlDeviceGetTemperatureV'\n");
+          nvmlDeviceGetTemperatureV_t func_temperature_v = nullptr;
+          *(void **)(&func_temperature_v) = dlsym(nvml_handle, "nvmlDeviceGetTemperatureV");
+          if (func_temperature_v == nullptr) {
+            logQuda(QUDA_DEBUG_VERBOSE,
+                    "We cannot load 'nvmlDeviceGetTemperatureV' from the driver library with error '%s'\n", dlerror());
+            logQuda(QUDA_DEBUG_VERBOSE, "We are now falling back to the nvmlDeviceGetTemperature path.\n");
+          } else {
+            logQuda(QUDA_DEBUG_VERBOSE, "We successfully loaded 'nvmlDeviceGetTemperatureV' from the driver library.\n");
+          }
+          return func_temperature_v;
+        }();
+
+        if (func_temperature_v == nullptr) return get_temperature_legacy();
+
+        nvmlTemperature_t temperature;
+        temperature.version = nvmlTemperature_v1;
+        temperature.sensorType = NVML_TEMPERATURE_GPU;
+        if (nvml_handle != nullptr) NVML_CHECK(func_temperature_v(monitor_device_id, &temperature));
+        return static_cast<unsigned int>(temperature.temperature);
+#else
+        static bool fallback_printed = false;
+        if (!fallback_printed) {
+          logQuda(QUDA_DEBUG_VERBOSE,
+                  "'nvmlTemperature_v1' was not defined at compile time, falling back to nvmlDeviceGetTemperature.\n");
+          fallback_printed = true;
+        }
+        return get_temperature_legacy();
+#endif
+      }
+
+    } // namespace impl
+
     void init(int dev)
     {
       if (initialized) return;
       initialized = true;
 
-      int driver_version;
-      CHECK_CUDA_ERROR(cudaDriverGetVersion(&driver_version));
-      printfQuda("CUDA Driver version = %d\n", driver_version);
+      printfQuda("CUDA Driver version = %d\n", get_driver_version());
+      printfQuda("CUDA Runtime version = %d\n", get_runtime_version());
 
-      int runtime_version;
-      CHECK_CUDA_ERROR(cudaRuntimeGetVersion(&runtime_version));
-      printfQuda("CUDA Runtime version = %d\n", runtime_version);
+#ifdef QUDA_LARGE_KERNEL_ARG
+      if (get_driver_version() < 12010) errorQuda("Large kernel arguments not supported on pre CUDA 12.1 driver");
+#endif
 
-      nvmlReturn_t result = nvmlInit();
-      if (NVML_SUCCESS != result) errorQuda("NVML Init failed with error %d", result);
-      const int length = 80;
-      char graphics_version[length];
-      result = nvmlSystemGetDriverVersion(graphics_version, length);
-      if (NVML_SUCCESS != result) errorQuda("nvmlSystemGetDriverVersion failed with error %d", result);
-      printfQuda("Graphic driver version = %s\n", graphics_version);
-      result = nvmlShutdown();
-      if (NVML_SUCCESS != result) errorQuda("NVML Shutdown failed with error %d", result);
+      NVML_CHECK(nvmlInit());
+      nvml_initialized = true;
+      printfQuda("NVML-Reported driver major version = %d\n", get_nvml_driver_version());
+      init_nvml_library();
 
       for (int i = 0; i < get_device_count(); i++) {
         CHECK_CUDA_ERROR(cudaGetDeviceProperties(&deviceProp, i));
-        if (getVerbosity() >= QUDA_SUMMARIZE) {
-          printfQuda("Found device %d: %s\n", i, deviceProp.name);
-        }
+        logQuda(QUDA_SUMMARIZE, "Found device %d: %s\n", i, deviceProp.name);
       }
 
       CHECK_CUDA_ERROR(cudaGetDeviceProperties(&deviceProp, dev));
@@ -96,7 +240,7 @@ namespace quda
 
       if (!deviceProp.unifiedAddressing) errorQuda("Device %d does not support unified addressing", dev);
 
-      if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Using device %d: %s\n", dev, deviceProp.name);
+      logQuda(QUDA_SUMMARIZE, "Using device %d: %s\n", dev, deviceProp.name);
 #ifndef USE_QDPJIT
       CHECK_CUDA_ERROR(cudaSetDevice(dev));
 #endif
@@ -106,12 +250,61 @@ namespace quda
       // cudaGetDeviceProperties(&deviceProp, dev);
 
       device_id = dev;
+
+      char pciBusId[13];
+      CHECK_CUDA_ERROR(cudaDeviceGetPCIBusId(pciBusId, 13, device_id));
+      NVML_CHECK(nvmlDeviceGetHandleByPciBusId(pciBusId, &monitor_device_id));
+      char name[NVML_DEVICE_NAME_BUFFER_SIZE];
+      NVML_CHECK(nvmlDeviceGetName(monitor_device_id, name, NVML_DEVICE_NAME_BUFFER_SIZE));
+
+      if (monitor::is_enabled())
+        printf("Initializing monitoring on device %d with pciBusId %s: %s\n", device_id, pciBusId, name);
+      monitor::init();
     }
 
     void init_thread()
     {
       if (device_id == -1) errorQuda("No CUDA device has been initialized for this process");
       CHECK_CUDA_ERROR(cudaSetDevice(device_id));
+    }
+
+    auto get_power()
+    {
+      unsigned int power = 0;
+      NVML_CHECK(nvmlDeviceGetPowerUsage(monitor_device_id, &power));
+      return 1e-3 * power;
+    }
+
+    auto get_clock()
+    {
+      // other clocks available NVML_CLOCK_MEM and NVML_CLOCK_GRAPHICS
+      unsigned int clock = 0;
+      NVML_CHECK(nvmlDeviceGetClockInfo(monitor_device_id, NVML_CLOCK_SM, &clock));
+      return clock;
+    }
+
+    auto get_temperature()
+    {
+      if (nvml_handle == nullptr) {
+        static bool missing_nvml_printed = false;
+        if (!missing_nvml_printed) {
+          warningQuda("We could not dynamically load NVML, so we cannot query the temperature, returning 0.\n");
+          missing_nvml_printed = true;
+        }
+        return 0u;
+      } else {
+        return impl::get_temperature_v();
+      }
+    }
+
+    state_t get_state()
+    {
+      state_t state;
+      state.time = std::chrono::high_resolution_clock::now();
+      state.power = get_power();
+      state.clock = get_clock();
+      state.temp = get_temperature();
+      return state;
     }
 
     int get_device_count()
@@ -168,13 +361,16 @@ namespace quda
         printfQuda("%d - totalConstMem:           %lu bytes ( %.2f Kbytes)\n", device, deviceProp.totalConstMem,
                    deviceProp.totalConstMem / (float)1024);
         printfQuda("%d - compute capability:      %d.%d\n", device, deviceProp.major, deviceProp.minor);
-        printfQuda("%d - deviceOverlap            %s\n", device, (deviceProp.deviceOverlap ? "true" : "false"));
         printfQuda("%d - multiProcessorCount      %d\n", device, deviceProp.multiProcessorCount);
+#if CUDA_VERSION <= 12090
         printfQuda("%d - kernelExecTimeoutEnabled %s\n", device,
                    (deviceProp.kernelExecTimeoutEnabled ? "true" : "false"));
+#endif
         printfQuda("%d - integrated               %s\n", device, (deviceProp.integrated ? "true" : "false"));
         printfQuda("%d - canMapHostMemory         %s\n", device, (deviceProp.canMapHostMemory ? "true" : "false"));
-        switch (deviceProp.computeMode) {
+        int deviceComputeMode;
+        CHECK_CUDA_ERROR(cudaDeviceGetAttribute(&deviceComputeMode, cudaDevAttrComputeMode, device));
+        switch (deviceComputeMode) {
         case 0: printfQuda("%d - computeMode              0: cudaComputeModeDefault\n", device); break;
         case 1: printfQuda("%d - computeMode              1: cudaComputeModeExclusive\n", device); break;
         case 2: printfQuda("%d - computeMode              2: cudaComputeModeProhibited\n", device); break;
@@ -196,7 +392,9 @@ namespace quda
         default: errorQuda("Unknown deviceProp.asyncEngineCount.");
         }
         printfQuda("%d - unifiedAddressing        %s\n", device, (deviceProp.unifiedAddressing ? "true" : "false"));
+#if CUDA_VERSION <= 12090
         printfQuda("%d - memoryClockRate          %d kilohertz\n", device, deviceProp.memoryClockRate);
+#endif
         printfQuda("%d - memoryBusWidth           %d bits\n", device, deviceProp.memoryBusWidth);
         printfQuda("%d - l2CacheSize              %d bytes\n", device, deviceProp.l2CacheSize);
         printfQuda("%d - maxThreadsPerMultiProcessor          %d\n\n", device, deviceProp.maxThreadsPerMultiProcessor);
@@ -222,6 +420,14 @@ namespace quda
         for (int i = 0; i < Nstream; i++) CHECK_CUDA_ERROR(cudaStreamDestroy(streams[i]));
         delete []streams;
         streams = nullptr;
+      }
+
+      monitor::destroy();
+
+      destroy_nvml_library();
+      if (nvml_initialized) {
+        NVML_CHECK(nvmlShutdown());
+        nvml_initialized = false;
       }
 
       char *device_reset_env = getenv("QUDA_DEVICE_RESET");
@@ -271,7 +477,17 @@ namespace quda
       static int max_shared_bytes = 0;
       if (!max_shared_bytes)
         CHECK_CUDA_ERROR(cudaDeviceGetAttribute(&max_shared_bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin, comm_gpuid()));
+      // If the user has set QUDA_MAX_SHARED_MEMORY at cmake time, cap the runtime-queried value.
+      // This ensures that cuKernelSetAttribute(MAX_DYNAMIC_SHARED_SIZE_BYTES, ...) never records
+      // a value larger than the override into APIC traces (or actually requests more than the
+      // user-specified limit), making traces portable across chip families with different smem caps.
+      // Note: qudaLaunchKernel already subtracts static shared memory from this value before
+      // passing it to cuKernelSetAttribute, so the total (static + dynamic) stays within the limit.
+#if defined(QUDA_MAX_SHARED_MEMORY_OVERRIDE) && QUDA_MAX_SHARED_MEMORY_OVERRIDE > 0
+      return std::min(max_shared_bytes, static_cast<int>(QUDA_MAX_SHARED_MEMORY_OVERRIDE));
+#else
       return max_shared_bytes;
+#endif
     }
 
     unsigned int max_threads_per_block() { return deviceProp.maxThreadsPerBlock; }
@@ -291,6 +507,8 @@ namespace quda
         CHECK_CUDA_ERROR(cudaDeviceGetAttribute(&max_blocks_per_sm, cudaDevAttrMaxBlocksPerMultiprocessor, comm_gpuid()));
       return max_blocks_per_sm;
     }
+
+    bool shared_carve_out_supported() { return true; }
 
     namespace profile
     {

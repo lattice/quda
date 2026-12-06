@@ -82,7 +82,7 @@ namespace quda
 
     MadwfParam param;
 
-    double mu;
+    real_t mu;
 
     ColorSpinorField forward_tmp;
     ColorSpinorField backward_tmp;
@@ -90,8 +90,6 @@ namespace quda
     QudaPrecision prec_precondition;
 
     static std::unordered_map<std::string, std::vector<transfer_float>> host_training_param_cache; // empty map
-
-    TimeProfile &profile;
 
     /**
       @brief Fill a host vector with Gaussian random numbers.
@@ -106,7 +104,7 @@ namespace quda
       @param[out] out the output vector
       @param[in] in the input vector
     */
-    double cost(const DiracMatrix &ref, Solver &base, ColorSpinorField &out, const ColorSpinorField &in);
+    real_t cost(const DiracMatrix &ref, Solver &base, ColorSpinorField &out, const ColorSpinorField &in);
 
     /**
       @brief Save the current parameter to disk
@@ -127,7 +125,7 @@ namespace quda
       @brief constructor.
       @param[in] solve_param the standard solve_param
     */
-    MadwfAcc(const SolverParam &solve_param, TimeProfile &profile);
+    MadwfAcc(const SolverParam &solve_param);
 
     /**
       @brief Apply the (trained) parameter and perform the accelerated operator

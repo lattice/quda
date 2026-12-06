@@ -12,47 +12,60 @@
 namespace quda {
 
   BiCGstab::BiCGstab(const DiracMatrix &mat, const DiracMatrix &matSloppy, const DiracMatrix &matPrecon,
-                     const DiracMatrix &matEig, SolverParam &param, TimeProfile &profile) :
-    Solver(mat, matSloppy, matPrecon, matEig, param, profile),
-    matMdagM(matEig.Expose())
-
+                     const DiracMatrix &matEig, SolverParam &param) :
+    Solver(mat, matSloppy, matPrecon, matEig, param), matMdagM(matEig.Expose())
   {
   }
 
-  BiCGstab::~BiCGstab() {
-    profile.TPSTART(QUDA_PROFILE_FREE);
-    destroyDeflationSpace();
-    profile.TPSTOP(QUDA_PROFILE_FREE);
-  }
+  BiCGstab::~BiCGstab() { destroyDeflationSpace(); }
 
-  void BiCGstab::create(ColorSpinorField &x, const ColorSpinorField &b)
+  void BiCGstab::create(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b)
   {
     Solver::create(x, b);
 
-    if (!init) {
-      if (!param.is_preconditioner) profile.TPSTART(QUDA_PROFILE_INIT);
-      ColorSpinorParam csParam(x);
-      csParam.create = QUDA_ZERO_FIELD_CREATE;
-      y = ColorSpinorField(csParam);
-      r = ColorSpinorField(csParam);
-      csParam.setPrecision(param.precision_sloppy);
-      p = ColorSpinorField(csParam);
-      v = ColorSpinorField(csParam);
-      t = ColorSpinorField(csParam);
+    if (!init || r.size() != b.size()) {
+      getProfile().TPSTART(QUDA_PROFILE_INIT);
 
-      if (!param.is_preconditioner) profile.TPSTOP(QUDA_PROFILE_INIT);
+      ColorSpinorParam csParam(x[0]);
+      resize(y, b.size(), csParam);
+      resize(r, b.size(), csParam);
+      csParam.setPrecision(param.precision_sloppy);
+      resize(p, b.size(), csParam);
+      resize(v, b.size(), csParam);
+      resize(t, b.size(), csParam);
+
+      if (param.precision_sloppy == x.Precision()) {
+        create_alias(r_sloppy, r);
+        if (param.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_NO) {
+          create_alias(r0, b);
+        } else {
+          resize(r0, b.size(), csParam);
+        }
+      } else {
+        resize(r_sloppy, b.size(), csParam);
+        resize(r0, b.size(), csParam);
+      }
+
+      if (param.precision_sloppy == x.Precision() || !param.use_sloppy_partial_accumulator) {
+        create_alias(x_sloppy, x);
+      } else {
+        resize(x_sloppy, b.size(), csParam);
+      }
+
       init = true;
+      getProfile().TPSTOP(QUDA_PROFILE_INIT);
     } // init
   }
 
-  ColorSpinorField &BiCGstab::get_residual()
+  cvector_ref<const ColorSpinorField> BiCGstab::get_residual()
   {
     if (!init) errorQuda("No residual vector present");
     if (!param.return_residual) errorQuda("SolverParam::return_residual not enabled");
     return r;
   }
 
-  int reliable(double &rNorm, double &maxrx, double &maxrr, const double &r2, const double &delta) {
+  int reliable(real_t &rNorm, real_t &maxrx, real_t &maxrr, const real_t &r2, const real_t &delta)
+  {
     // reliable updates
     rNorm = sqrt(r2);
     if (rNorm > maxrx) maxrx = rNorm;
@@ -61,34 +74,36 @@ namespace quda {
     //int updateX = (rNorm < delta*r0Norm && r0Norm <= maxrx) ? 1 : 0
     int updateR = (rNorm < delta*maxrr) ? 1 : 0;
 
-    //printf("reliable %d %e %e %e %e\n", updateR, rNorm, maxrx, maxrr, r2);
-
     return updateR;
   }
 
-  void BiCGstab::operator()(ColorSpinorField &x, ColorSpinorField &b)
+  void BiCGstab::operator()(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b)
   {
     create(x, b);
 
-    if (!param.is_preconditioner) profile.TPSTART(QUDA_PROFILE_INIT);
+    getProfile().TPSTART(QUDA_PROFILE_INIT);
 
-    double b2 = blas::norm2(b); // norm sq of source
-    double r2 = 0.0;            // norm sq of residual
+    auto b2 = blas::norm2(b);         // norm sq of source
+    vector<real_t> r2(b.size(), 0.0); // norm sq of residual
+
+    // Check to see that we're not trying to invert on a zero-field source
+    if (is_zero_src(x, b, b2)) {
+      getProfile().TPSTOP(QUDA_PROFILE_INIT);
+      return;
+    }
 
     if (param.deflate) {
       // Construct the eigensolver and deflation space if requested.
       if (param.eig_param.eig_type == QUDA_EIG_TR_LANCZOS || param.eig_param.eig_type == QUDA_EIG_BLK_TR_LANCZOS) {
-        constructDeflationSpace(b, matMdagM);
+        constructDeflationSpace(b[0], matMdagM);
       } else {
         // Use Arnoldi to inspect the space only and turn off deflation
-        constructDeflationSpace(b, mat);
+        constructDeflationSpace(b[0], mat);
         param.deflate = false;
       }
       if (deflate_compute) {
         // compute the deflation space.
-        if (!param.is_preconditioner) profile.TPSTOP(QUDA_PROFILE_INIT);
         (*eig_solve)(evecs, evals);
-        if (!param.is_preconditioner) profile.TPSTART(QUDA_PROFILE_INIT);
         if (param.deflate) {
           // double the size of the Krylov space
           extendSVDDeflationSpace();
@@ -108,12 +123,15 @@ namespace quda {
     if (param.use_init_guess == QUDA_USE_INIT_GUESS_YES) {
       mat(r, x);
       r2 = blas::xmyNorm(b, r);
+      for (auto i = 0u; i < b.size(); i++)
+        if (b2[i] == 0) b2[i] = r2[i];
       blas::copy(y, x);
     } else {
       blas::copy(r, b);
       r2 = b2;
-      blas::zero(x);
+      blas::zero(y);
     }
+    blas::zero(x);
 
     if (param.deflate && param.maxiter > 1) {
       // Deflate: Hardcoded to SVD. If maxiter == 1, this is a dummy solve
@@ -124,100 +142,55 @@ namespace quda {
       r2 = blas::xmyNorm(b, r);
     }
 
-    // Check to see that we're not trying to invert on a zero-field source
-    if (b2 == 0) {
-      if (param.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_NO) {
-        warningQuda("inverting on zero-field source");
-        x = b;
-        param.true_res = 0.0;
-        param.true_res_hq = 0.0;
-        if (!param.is_preconditioner) profile.TPSTOP(QUDA_PROFILE_INIT);
-        return;
-      } else if (param.use_init_guess == QUDA_USE_INIT_GUESS_YES) {
-        b2 = r2;
-      } else {
-        errorQuda("Null vector computing requires non-zero guess!");
-      }
-    }
-
-    // set field aliasing according to whether we are doing mixed precision or not
-    if (param.precision_sloppy == x.Precision()) {
-      r_sloppy = r.create_alias();
-
-      if (param.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_NO) {
-        r0 = b.create_alias();
-      } else {
-        ColorSpinorParam csParam(r);
-        csParam.create = QUDA_NULL_FIELD_CREATE;
-        r0 = ColorSpinorField(csParam);
-        blas::copy(r0, r);
-      }
-    } else {
-      ColorSpinorParam csParam(x);
-      csParam.setPrecision(param.precision_sloppy);
-      csParam.create = QUDA_NULL_FIELD_CREATE;
-      r_sloppy = ColorSpinorField(csParam);
+    if (param.precision != param.precision_sloppy) {
       blas::copy(r_sloppy, r);
-      r0 = ColorSpinorField(csParam);
-      blas::copy(r0, r);
-    }
-
-    if (param.precision_sloppy == x.Precision() || !param.use_sloppy_partial_accumulator) {
-      x_sloppy = x.create_alias();
-      blas::zero(x_sloppy);
+      blas::copy(r0, param.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_NO ? b : r);
     } else {
-      ColorSpinorParam csParam(x);
-      csParam.create = QUDA_ZERO_FIELD_CREATE;
-      csParam.setPrecision(param.precision_sloppy);
-      x_sloppy = ColorSpinorField(csParam);
+      if (param.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_YES) blas::copy(r0, r);
     }
 
-    if (!param.is_preconditioner) {
-      profile.TPSTOP(QUDA_PROFILE_INIT);
-      profile.TPSTART(QUDA_PROFILE_PREAMBLE);
-    }
+    getProfile().TPSTOP(QUDA_PROFILE_INIT);
+    getProfile().TPSTART(QUDA_PROFILE_PREAMBLE);
 
-    double stop = stopping(param.tol, b2, param.residual_type); // stopping condition of solver
+    auto stop = stopping(param.tol, b2, param.residual_type); // stopping condition of solver
+    auto stop_hq = std::vector(b.size(), param.tol_hq);
 
     const bool use_heavy_quark_res =
       (param.residual_type & QUDA_HEAVY_QUARK_RESIDUAL) ? true : false;
-    double heavy_quark_res = use_heavy_quark_res ? sqrt(blas::HeavyQuarkResidualNorm(x,r).z) : 0.0;
+    vector<real_t> heavy_quark_res(b.size(), 0.0);
+    if (use_heavy_quark_res) {
+      auto hq = blas::HeavyQuarkResidualNorm(x, r);
+      for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq[i][2]);
+    }
     const int heavy_quark_check = param.heavy_quark_check; // how often to check the heavy quark residual
 
-    double delta = param.delta;
+    real_t delta = param.delta;
 
     int k = 0;
     int rUpdate = 0;
 
-    Complex rho(1.0, 0.0);
-    Complex rho0 = rho;
-    Complex alpha(1.0, 0.0);
-    Complex omega(1.0, 0.0);
-    Complex beta;
+    vector<complex_t> rho(b.size(), {1.0, 0.0});
+    vector<complex_t> rho0 = rho;
+    vector<complex_t> alpha(b.size(), {1.0, 0.0});
+    vector<complex_t> omega(b.size(), {1.0, 0.0});
+    vector<complex_t> beta(b.size());
 
-    double3 rho_r2;
-    double3 omega_t2;
+    vector<array<real_t, 3>> rho_r2(b.size());
 
-    double rNorm = sqrt(r2);
+    real_t rNorm = sqrt(r2[0]);
     //double r0Norm = rNorm;
-    double maxrr = rNorm;
-    double maxrx = rNorm;
+    real_t maxrr = rNorm;
+    real_t maxrx = rNorm;
 
     PrintStats("BiCGstab", k, r2, b2, heavy_quark_res);
 
-    if (!param.is_preconditioner) {
-      profile.TPSTOP(QUDA_PROFILE_PREAMBLE);
-      profile.TPSTART(QUDA_PROFILE_COMPUTE);
-    }
+    getProfile().TPSTOP(QUDA_PROFILE_PREAMBLE);
+    getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
 
     rho = r2; // cDotProductCuda(r0, r_sloppy); // BiCRstab
     blas::copy(p, r_sloppy);
 
-    bool converged = convergence(r2, heavy_quark_res, stop, param.tol_hq);
-
-    if (getVerbosity() >= QUDA_DEBUG_VERBOSE)
-      printfQuda("BiCGstab debug: x2=%e, r2=%e, v2=%e, p2=%e, r0=%e, t2=%e\n", blas::norm2(x), blas::norm2(r_sloppy),
-                 blas::norm2(v), blas::norm2(p), blas::norm2(r0), blas::norm2(t));
+    bool converged = convergence(r2, heavy_quark_res, stop, stop_hq);
 
     // track if we just performed an exact recalculation of y, r, r2
     bool just_updated = false;
@@ -227,15 +200,19 @@ namespace quda {
 
       matSloppy(v, p);
 
-      Complex r0v;
+      vector<complex_t> r0v;
       if (param.pipeline) {
         r0v = blas::cDotProduct(r0, v);
         if (k > 0) rho = blas::cDotProduct(r0, r);
       } else {
         r0v = blas::cDotProduct(r0, v);
       }
-      if (abs(rho) == 0.0) alpha = 0.0;
-      else alpha = rho / r0v;
+      for (auto i = 0u; i < b.size(); i++) {
+        if (abs(rho[i]) == 0.0)
+          alpha[i] = 0.0;
+        else
+          alpha[i] = rho[i] / r0v[i];
+      }
 
       // r -= alpha*v
       blas::caxpy(-alpha, v, r_sloppy);
@@ -245,55 +222,62 @@ namespace quda {
       int updateR = 0;
       if (param.pipeline) {
         // omega = (t, r) / (t, t)
-        omega_t2 = blas::cDotProductNormA(t, r_sloppy);
-        Complex tr = Complex(omega_t2.x, omega_t2.y);
-        double t2 = omega_t2.z;
-        omega = tr / t2;
-        double s2 = blas::norm2(r_sloppy);
-        Complex r0t = blas::cDotProduct(r0, t);
-        beta = -r0t / r0v;
-        r2 = s2 - real(omega * conj(tr));
+        auto omega_t2_s2 = blas::cDotProductNormAB(t, r_sloppy);
+        auto r0t = blas::cDotProduct(r0, t);
+
+        for (auto i = 0u; i < b.size(); i++) {
+          omega[i] = complex_t {omega_t2_s2[i][0], omega_t2_s2[i][1]} / omega_t2_s2[i][2];
+          beta[i] = -r0t[i] / r0v[i];
+          r2[i] = omega_t2_s2[i][3] - real(omega[i] * conj(complex_t {omega_t2_s2[i][0], omega_t2_s2[i][1]}));
+        }
         // now we can work out if we need to do a reliable update
-        updateR = reliable(rNorm, maxrx, maxrr, r2, delta);
+        updateR = reliable(rNorm, maxrx, maxrr, r2[0], delta);
       } else {
         // omega = (t, r) / (t, t)
-        omega_t2 = blas::cDotProductNormA(t, r_sloppy);
-        omega = Complex(omega_t2.x / omega_t2.z, omega_t2.y / omega_t2.z);
+        auto omega_t2 = blas::cDotProductNormA(t, r_sloppy);
+        for (auto i = 0u; i < b.size(); i++)
+          omega[i] = complex_t(omega_t2[i][0] / omega_t2[i][2], omega_t2[i][1] / omega_t2[i][2]);
       }
 
       if (param.pipeline && !updateR) {
         // x += alpha*p + omega*r, r -= omega*t, p = r - beta*omega*v + beta*p
         blas::caxpbypzYmbw(alpha, p, omega, r_sloppy, x_sloppy, t);
-        blas::cxpaypbz(r_sloppy, -beta * omega, v, beta, p);
+        vector<complex_t> beta_omega(b.size());
+        for (auto i = 0u; i < b.size(); i++) beta_omega[i] = -beta[i] * omega[i];
+        blas::caxpbypzw(beta, p, beta_omega, v, r_sloppy, p);
         // tripleBiCGstabUpdate(alpha, p, omega, r_sloppy, x_sloppy, t, -beta*omega, v, beta, p
       } else {
         // x += alpha*p + omega*r, r -= omega*t, r2 = (r,r), rho = (r0, r)
         rho_r2 = blas::caxpbypzYmbwcDotProductUYNormY(alpha, p, omega, r_sloppy, x_sloppy, t, r0);
         rho0 = rho;
-        rho = Complex(rho_r2.x, rho_r2.y);
-        r2 = rho_r2.z;
-      }
-
-      if (use_heavy_quark_res && k % heavy_quark_check == 0) {
-        if (&x != &x_sloppy) {
-          heavy_quark_res = sqrt(blas::HeavyQuarkResidualNorm(x_sloppy, r_sloppy).z);
-        } else {
-          blas::copy(r, r_sloppy);
-          heavy_quark_res = sqrt(blas::xpyHeavyQuarkResidualNorm(x, y, r).z);
+        for (auto i = 0u; i < b.size(); i++) {
+          rho[i] = complex_t(rho_r2[i][0], rho_r2[i][1]);
+          r2[i] = rho_r2[i][2];
         }
       }
 
-      if (!param.pipeline) updateR = reliable(rNorm, maxrx, maxrr, r2, delta);
+      if (use_heavy_quark_res && k % heavy_quark_check == 0) {
+        vector<array<real_t, 3>> hq;
+
+        if (x.Precision() != x_sloppy[0].Precision()) {
+          hq = blas::HeavyQuarkResidualNorm(x_sloppy, r_sloppy);
+        } else {
+          blas::copy(r, r_sloppy);
+          hq = blas::xpyHeavyQuarkResidualNorm(x, y, r);
+        }
+        for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq[i][2]);
+      }
+
+      if (!param.pipeline) updateR = reliable(rNorm, maxrx, maxrr, r2[0], delta);
 
       if (updateR) {
-        if (x.Precision() != x_sloppy.Precision()) blas::copy(x, x_sloppy);
+        if (x.Precision() != x_sloppy[0].Precision()) blas::copy(x, x_sloppy);
 
         blas::xpy(x, y);
-
         mat(r, y);
         r2 = blas::xmyNorm(b, r);
 
-        if (param.deflate && sqrt(r2) < param.tol_restart) {
+        if (param.deflate && sqrt(r2[0]) < param.tol_restart) {
           // Deflate and accumulate to solution vector
           eig_solve->deflate(y, r, evecs, evals, true);
 
@@ -302,10 +286,10 @@ namespace quda {
           r2 = blas::xmyNorm(b, r);
         }
 
-        if (x.Precision() != r_sloppy.Precision()) blas::copy(r_sloppy, r);
+        if (param.precision != param.precision_sloppy) blas::copy(r_sloppy, r);
         blas::zero(x_sloppy);
 
-        rNorm = sqrt(r2);
+        rNorm = sqrt(r2[0]);
         maxrr = rNorm;
         maxrx = rNorm;
         // r0Norm = rNorm;
@@ -317,21 +301,17 @@ namespace quda {
       k++;
 
       PrintStats("BiCGstab", k, r2, b2, heavy_quark_res);
-      if (getVerbosity() >= QUDA_DEBUG_VERBOSE)
-        printfQuda("BiCGstab debug: x2=%e, r2=%e, v2=%e, p2=%e, r0=%e, t2=%e\n", blas::norm2(x), blas::norm2(r_sloppy),
-                   blas::norm2(v), blas::norm2(p), blas::norm2(r0), blas::norm2(t));
-
-      converged = convergence(r2, heavy_quark_res, stop, param.tol_hq);
+      converged = convergence(r2, heavy_quark_res, stop, stop_hq);
 
       if (converged) {
         // make sure we've truly converged
         if (!just_updated) {
-          if (x.Precision() != x_sloppy.Precision()) blas::copy(x, x_sloppy);
+          if (x.Precision() != x_sloppy[0].Precision()) blas::copy(x, x_sloppy);
           blas::xpy(x, y);
           mat(r, y);
           r2 = blas::xmyNorm(b, r);
 
-          if (param.deflate && sqrt(r2) < param.tol_restart) {
+          if (param.deflate && sqrt(r2[0]) < param.tol_restart) {
             // Deflate and accumulate to solution vector
             eig_solve->deflate(y, r, evecs, evals, true);
             // Compute r_defl = RHS - A * LHS
@@ -339,10 +319,10 @@ namespace quda {
             r2 = blas::xmyNorm(b, r);
           }
 
-          if (x.Precision() != r_sloppy.Precision()) blas::copy(r_sloppy, r);
+          if (r[0].Precision() != r_sloppy[0].Precision()) blas::copy(r_sloppy, r);
           blas::zero(x_sloppy);
 
-          rNorm = sqrt(r2);
+          rNorm = sqrt(r2[0]);
           maxrr = rNorm;
           maxrx = rNorm;
           // r0Norm = rNorm;
@@ -352,19 +332,26 @@ namespace quda {
         }
 
         // explicitly compute the HQ residual if need be
-        heavy_quark_res = use_heavy_quark_res ? sqrt(blas::HeavyQuarkResidualNorm(y, r).z) : 0.0;
+        if (use_heavy_quark_res) {
+          auto hq = blas::HeavyQuarkResidualNorm(y, r);
+          for (auto i = 0u; i < b.size(); i++) heavy_quark_res = sqrt(hq[i][2]);
+        }
 
         // Update convergence check
-        converged = convergence(r2, heavy_quark_res, stop, param.tol_hq);
+        converged = convergence(r2, heavy_quark_res, stop, stop_hq);
       }
 
       // update p
       if ((!param.pipeline || updateR) && !converged) { // need to update if not pipeline or did a reliable update
-        if (abs(rho * alpha) == 0.0)
-          beta = 0.0;
-        else
-          beta = (rho / rho0) * (alpha / omega);
-        blas::cxpaypbz(r_sloppy, -beta * omega, v, beta, p);
+        vector<complex_t> beta_omega(b.size());
+        for (auto i = 0u; i < b.size(); i++) {
+          if (abs(rho[i] * alpha[i]) == 0.0)
+            beta[i] = 0.0;
+          else
+            beta[i] = (rho[i] / rho0[i]) * (alpha[i] / omega[i]);
+          beta_omega[i] = -beta[i] * omega[i];
+        }
+        blas::caxpbypzw(beta, p, beta_omega, v, r_sloppy, p);
       }
     }
 
@@ -372,27 +359,27 @@ namespace quda {
     // y has already been updated
     blas::copy(x, y);
 
+    getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+    getProfile().TPSTART(QUDA_PROFILE_EPILOGUE);
+
     if (!param.is_preconditioner) {
-      profile.TPSTOP(QUDA_PROFILE_COMPUTE);
-      profile.TPSTART(QUDA_PROFILE_EPILOGUE);
-
       param.iter += k;
-
       if (k == param.maxiter) warningQuda("Exceeded maximum iterations %d", param.maxiter);
     }
 
-    if (getVerbosity() >= QUDA_VERBOSE) printfQuda("BiCGstab: Reliable updates = %d\n", rUpdate);
+    logQuda(QUDA_VERBOSE, "BiCGstab: Reliable updates = %d\n", rUpdate);
 
-    if (!param.is_preconditioner) { // do not do the below if we this is an inner solver
+    if (!param.is_preconditioner) { // do not do the below if this is an inner solver
       // r2 was freshly computed
-      param.true_res = sqrt(r2 / b2);
-      param.true_res_hq = use_heavy_quark_res ? sqrt(blas::HeavyQuarkResidualNorm(x,r).z) : 0.0;
-
-      PrintSummary("BiCGstab", k, r2, b2, stop, param.tol_hq);
-
-      profile.TPSTOP(QUDA_PROFILE_EPILOGUE);
+      auto hq = use_heavy_quark_res ? blas::HeavyQuarkResidualNorm(x, r) : vector<array<real_t, 3>>(b.size(), {});
+      for (auto i = 0u; i < b.size(); i++) {
+        param.true_res[i] = sqrt(r2[i] / b2[i]);
+        param.true_res_hq[i] = sqrt(hq[i][2]);
+      }
+      PrintSummary("BiCGstab", k, r2, b2, stop, stop_hq);
     }
 
+    getProfile().TPSTOP(QUDA_PROFILE_EPILOGUE);
   }
 
 } // namespace quda

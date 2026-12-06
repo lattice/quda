@@ -12,27 +12,26 @@
 #include <color_spinor_field.h>
 #include <tunable_nd.h>
 #include <kernels/copy_color_spinor_mg.cuh>
+#include <instantiate.h>
 #include <multigrid.h>
+#include <int_list.hpp>
 
 namespace quda {
 
   template <typename FloatOut, typename FloatIn, int Ns, int Nc, typename OutOrder, typename InOrder>
-  class CopySpinor : TunableKernel1D {
+  class CopySpinor : TunableKernel3D
+  {
     ColorSpinorField &out;
     const ColorSpinorField &in;
     FloatOut *Out;
     FloatIn *In;
 
-    bool advanceSharedBytes(TuneParam &) const { return false; } // Don't tune shared mem
+    bool tuneSharedBytes() const { return false; }
     unsigned int minThreads() const { return in.VolumeCB(); }
 
   public:
-    CopySpinor(ColorSpinorField &out, const ColorSpinorField &in, QudaFieldLocation location, FloatOut* Out, FloatIn* In) :
-      TunableKernel1D(in, location),
-      out(out),
-      in(in),
-      Out(Out),
-      In(In)
+    CopySpinor(ColorSpinorField &out, const ColorSpinorField &in, QudaFieldLocation location, FloatOut *Out, FloatIn *In) :
+      TunableKernel3D(in, in.Nspin(), in.Ncolor(), location), out(out), in(in), Out(Out), In(In)
     {
       apply(device::get_default_stream());
     }
@@ -44,7 +43,6 @@ namespace quda {
       launch<CopySpinor_, enable_host>(tp, stream, CopyArg<Ns, Nc, OutOrder, InOrder>(out, in, Out, In));
     }
 
-    long long flops() const { return 0; }
     long long bytes() const { return in.Bytes() + out.Bytes(); }
   };
 
@@ -54,7 +52,7 @@ namespace quda {
                               FloatOut *Out, FloatIn *In)
   {
     if (out.isNative()) {
-      using O = FieldOrderCB<typename mapper<FloatOut>::type, Ns, Nc, 1, colorspinor::getNative<FloatOut>(Ns), FloatOut>;
+      using O = FieldOrderCB<typename mapper<FloatOut>::type, Ns, Nc, 1, QUDA_NATIVE_FIELD_ORDER, FloatOut>;
       CopySpinor<FloatOut, FloatIn, Ns, Nc, O, I>(out, in, location, Out, In);
     } else if (out.FieldOrder() == QUDA_SPACE_SPIN_COLOR_FIELD_ORDER) {
       using O = FieldOrderCB<typename mapper<FloatOut>::type, Ns, Nc, 1, QUDA_SPACE_SPIN_COLOR_FIELD_ORDER,FloatOut>;
@@ -70,7 +68,7 @@ namespace quda {
                               FloatOut *Out, FloatIn *In)
   {
     if (in.isNative()) {
-      using I = FieldOrderCB<typename mapper<FloatIn>::type, Ns, Nc, 1, colorspinor::getNative<FloatIn>(Ns), FloatIn>;
+      using I = FieldOrderCB<typename mapper<FloatIn>::type, Ns, Nc, 1, QUDA_NATIVE_FIELD_ORDER, FloatIn>;
       genericCopyColorSpinor<FloatOut, FloatIn, Ns, Nc, I>(out, in, location, Out, In);
     } else if (in.FieldOrder() == QUDA_SPACE_SPIN_COLOR_FIELD_ORDER) {
       using I = FieldOrderCB<typename mapper<FloatIn>::type, Ns, Nc, 1, QUDA_SPACE_SPIN_COLOR_FIELD_ORDER,FloatIn>;
@@ -144,32 +142,19 @@ namespace quda {
     auto &src = std::get<1>(pack);
     if (dst.Nspin() != src.Nspin()) errorQuda("source and destination spins must match");
 
+    if (!is_enabled_spin(dst.Nspin())) errorQuda("Nspin=%d support has not been built", src.Nspin());
+
     if (dst.Nspin() == 4) {
-#if defined(NSPIN4)
-      copyGenericColorSpinor<4, Nc, dst_t, src_t>(dst, src, pack);
-#else
-      errorQuda("%s has not been built for Nspin=%d fields", __func__, src.Nspin());
-#endif
+      if constexpr (is_enabled_spin(4)) copyGenericColorSpinor<4, Nc, dst_t, src_t>(dst, src, pack);
     } else if (dst.Nspin() == 2) {
-#if defined(NSPIN2)
-      copyGenericColorSpinor<2, Nc, dst_t, src_t>(dst, src, pack);
-#else
-      errorQuda("%s has not been built for Nspin=%d fields", __func__, src.Nspin());
-#endif
+      if constexpr (is_enabled_spin(2)) copyGenericColorSpinor<2, Nc, dst_t, src_t>(dst, src, pack);
     } else if (dst.Nspin() == 1) {
-#if defined(NSPIN1)
-      copyGenericColorSpinor<1, Nc, dst_t, src_t>(dst, src, pack);
-#else
-      errorQuda("%s has not been built for Nspin=%d fields", __func__, src.Nspin());
-#endif
+      if constexpr (is_enabled_spin(1)) copyGenericColorSpinor<1, Nc, dst_t, src_t>(dst, src, pack);
     } else {
       errorQuda("Nspin=%d unsupported", dst.Nspin());
     }
 
   }
-
-  template <int...> struct IntList {
-  };
 
   template <int fineColor, typename dst_t, typename src_t, typename param_t, int coarseColor, int... N>
   bool instantiateColor(const ColorSpinorField &field, const param_t &param, IntList<coarseColor, N...>)
