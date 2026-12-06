@@ -724,69 +724,76 @@ namespace quda
     return tune_shared;
   }
 
-  bool Tunable::tuneSharedCarveOut() const
+  bool Tunable::advanceSharedBytes(TuneParam &param) const
   {
-    // if carve out tuning is not supported then just return false
-    if (!device::shared_carve_out_supported()) return false;
-
-    static bool tune_carve_out = false; // default is not to do carve out tuning
-    static bool init = false;
-
-    if (!init) {
-      char *enable_shared_env = getenv("QUDA_ENABLE_TUNING_SHARED_CARVE_OUT");
-      if (enable_shared_env) {
-        if (strcmp(enable_shared_env, "1") == 0) { tune_carve_out = true; }
-      }
-      init = true;
+    static bool logged = false;
+    if (!logged) {
+      std::string table;
+      for (auto &c : device::shared_capacity_carve_outs())
+        table += " " + std::to_string(c.first / 1024) + "KiB@" + std::to_string(c.second) + "%";
+      logQuda(QUDA_VERBOSE, "Occupancy tuning: shared memory granularity %zu, reserved %zu, capacities%s\n",
+              device::shared_memory_allocation_granularity(), device::reserved_shared_memory_per_block(), table.c_str());
+      for (auto env : {"QUDA_ENABLE_TUNING_SHARED_CARVE_OUT", "QUDA_ENABLE_TUNING_SHARED_CARVE_OUT_DSLASH",
+                       "QUDA_TUNING_SHARED_CARVE_OUT_STEP"})
+        if (getenv(env)) warningQuda("%s is no longer used: the carve-out now follows the occupancy", env);
+      logged = true;
     }
-    return tune_carve_out;
-  }
+    const auto &caps = device::shared_capacity_carve_outs();
+    const int reserved = device::reserved_shared_memory_per_block();
+    const int gran = device::shared_memory_allocation_granularity();
+    TuneParam base_param(param);
+    const int base = setSharedBytes(base_param); // shared memory the kernel itself needs
+    const int st = static_shared_bytes;
+    const int threads = param.block.x * param.block.y * param.block.z;
+    const int max_blocks = max_active_blocks > 0 ? max_active_blocks : 1;
+    const int max_dyn = maxSharedBytesPerBlock();
+    auto alloc = [&](int dyn) { return ((dyn + st + reserved + gran - 1) / gran) * gran; };
+    // resident blocks with dynamic shared memory dyn and capacity cap: unlimited by shared memory if the kernel uses
+    // none
+    auto resident = [&](int dyn, int cap) { return dyn + st == 0 ? max_blocks : std::min(max_blocks, cap / alloc(dyn)); };
 
-  static std::string carve_out_step_str;
-  static int carve_out_step = 100; // default is 100% increment
-
-  void set_carve_out_step()
-  {
-    static bool init = false;
-
-    if (!init) {
-      char *carve_out_step_env = getenv("QUDA_TUNING_SHARED_CARVE_OUT_STEP");
-      if (carve_out_step_env) {
-        carve_out_step = atoi(carve_out_step_env);
-        if (carve_out_step <= 0 || carve_out_step > 100)
-          errorQuda("Invalid shared carve-out step size %d", carve_out_step);
+    int cur = param.resident_blocks;
+    // a kernel whose shared memory is not tuned keeps its first launch: the smallest capacity, so the largest L1
+    if (cur == 0 && tuneSharedBytes()) { // after the first launch of this block size, which had the smallest capacity
+      cur = resident(base, caps.front().first);
+      if (cur < max_blocks) {
+        // capped by the smallest capacity: next the smallest capacity holding all blocks
+        // (or, if none holds them all, the largest capacity with the blocks it holds)
+        auto c
+          = std::find_if(caps.begin(), caps.end(), [&](const auto &c) { return max_blocks * alloc(base) <= c.first; });
+        if (c == caps.end()) c = std::prev(caps.end());
+        const int n = resident(base, c->first);
+        if (n > cur) {
+          param.shared_bytes = base;
+          param.shared_carve_out = c->second;
+          param.resident_blocks = n;
+          return true;
+        }
       }
-      init = true;
-
-      carve_out_step_str = std::string(",carve_out,step=") + std::to_string(carve_out_step);
     }
-  }
 
-  int Tunable::sharedCarveOutStep() const
-  {
-    set_carve_out_step();
-    return carve_out_step;
-  }
+    int n = tuneSharedBytes() ? std::min(cur - 1, static_cast<int>(cur * occupancy_step)) : 0;
 
-  std::string Tunable::getSharedCarveOutStr() const
-  {
-    set_carve_out_step();
-    return carve_out_step_str;
-  }
-
-  bool Tunable::advanceSharedCarveOut(TuneParam &param) const
-  {
-    if (tuneSharedCarveOut()) {
-      if (param.shared_carve_out < 100) {
-        param.shared_carve_out = std::min(param.shared_carve_out + sharedCarveOutStep(), 100);
+    for (; n > 0 && n * threads >= min_resident_threads; n--) {
+      for (auto &c : caps) {
+        const int a = (c.first / n / gran) * gran; // largest allocation that fits n blocks
+        if (a < alloc(base)) continue;             // the kernel's own shared memory does not fit n blocks
+        const int dyn = std::min(a - st - reserved, max_dyn);
+        if (resident(dyn, c.first) != n) continue; // the granularity (or max_dyn) does not allow exactly n
+        param.shared_bytes = dyn;
+        param.shared_carve_out = c.second;
+        param.resident_blocks = n;
         return true;
-      } else {
-        param.shared_carve_out = 0;
-        return false;
       }
-    } else {
-      return false;
     }
+
+    // done: the next block size starts with the kernel's own shared memory and the smallest capacity
+    TuneParam next(param);
+    advanceBlockDim(next);
+    param.shared_bytes = setSharedBytes(next);
+    param.shared_carve_out = caps.front().second;
+    param.resident_blocks = 0;
+    return false;
   }
 
   int Tunable::blockStep() const { return device::warp_size(); }

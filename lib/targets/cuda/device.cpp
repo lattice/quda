@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 #include <cuda_profiler_api.h>
+#include <cuda_occupancy.h>
 #include <util_quda.h>
 #include <quda_internal.h>
 #include <quda_cuda_api.h>
@@ -488,6 +489,55 @@ namespace quda
 #else
       return max_shared_bytes;
 #endif
+    }
+
+    size_t reserved_shared_memory_per_block() { return deviceProp.reservedSharedMemPerBlock; }
+
+    size_t shared_memory_allocation_granularity()
+    {
+      static int granularity = 0;
+      if (!granularity) {
+        cudaOccDeviceProp prop(deviceProp);
+        if (cudaOccSMemAllocationGranularity(&granularity, &prop) != CUDA_OCC_SUCCESS) granularity = 256;
+      }
+      return granularity;
+    }
+
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs()
+    {
+      // The shared memory capacities come from the occupancy calculator (cuda_occupancy.h), which maps a carve-out
+      // percentage p to p x sharedMemPerMultiprocessor / 100 rounded up to the next capacity of the architecture.
+      // The driver agrees on the capacities but switches to the next one up at a lower percentage near the top of
+      // each band (measured with tools/smem_probe.cu on sm_80 and sm_103), never at a higher one, so for each
+      // capacity the first percentage the calculator maps to it is used: it lies in the driver's band too.  The
+      // smallest capacity uses 0.  If the calculator does not know the architecture, the single capacity is the
+      // largest (carve-out 100).
+      //
+      // With an L2 smaller than min_l2_for_full_l1 the single capacity is also the largest, so the L1 is not
+      // maximised: on GV100 (6 MB L2) a larger L1 at the same occupancy made the dslash up to 4% slower.  Loads that
+      // hit in a large L1 no longer refresh their lines in the L2, so lines shared between SMs are evicted from the
+      // small L2 and re-read from DRAM (asqtad half, nsrc 8: L2 hit rate 65% -> 48%, DRAM reads +9% at 128 KiB vs
+      // 32 KiB L1).  16 MB includes A30 (24 MB) and excludes sm_70, sm_75 and sm_86 parts (4-6 MB).
+      constexpr size_t min_l2_for_full_l1 = 16 * 1024 * 1024;
+      static std::vector<std::pair<int, int>> table;
+      static bool init = false;
+      if (!init) {
+        cudaOccDeviceProp prop(deviceProp);
+        for (int p = 0; p <= 100; p++) {
+          size_t size = static_cast<size_t>(p) * deviceProp.sharedMemPerMultiprocessor / 100;
+          if (cudaOccAlignUpShmemSizeVoltaPlus(&size, &prop) != CUDA_OCC_SUCCESS) {
+            table.clear();
+            break;
+          }
+          if (size > 0 && (table.empty() || static_cast<int>(size) > table.back().first))
+            table.push_back({static_cast<int>(size), p});
+        }
+        if (!table.empty()) table.front().second = 0;
+        if (table.empty()) table.push_back({static_cast<int>(deviceProp.sharedMemPerMultiprocessor), 100});
+        if (static_cast<size_t>(deviceProp.l2CacheSize) < min_l2_for_full_l1) table = {{table.back().first, 100}};
+        init = true;
+      }
+      return table;
     }
 
     unsigned int max_threads_per_block() { return deviceProp.maxThreadsPerBlock; }
