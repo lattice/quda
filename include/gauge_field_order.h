@@ -390,10 +390,7 @@ namespace quda {
        @return The magnitude of the largest fixed-point value
     */
     inline real_t fixed_point_max(const GaugeField &U)
-    {
-      const real_t link_max = U.LinkMax() == 0.0 ? 1.0 : U.LinkMax();
-      return U.LinkType() == QUDA_COARSE_LINKS ? U.Scale() * link_max : link_max;
-    }
+    { return U.LinkType() == QUDA_COARSE_LINKS ? U.Scale() * U.LinkScale() : U.LinkScale(); }
 
     template <typename Float, int nColor, QudaGaugeFieldOrder order, typename storeFloat> struct Accessor {
       static constexpr bool is_mma_compatible = false;
@@ -1127,7 +1124,7 @@ namespace quda {
       real scale;
       real scale_inv;
       Reconstruct(const GaugeField &u) :
-        scale(is_fixed && u.LinkMax() > 0.0 ? static_cast<real>(u.LinkMax()) : static_cast<real>(1.0)),
+        scale(is_fixed ? static_cast<real>(u.LinkScale()) : static_cast<real>(1.0)),
         scale_inv(is_fixed ? static_cast<real>(1.0) / scale : static_cast<real>(1.0))
       {
       }

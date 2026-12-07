@@ -400,6 +400,12 @@ namespace quda {
 
     const real_t &LinkMax() const { return fat_link_max; }
 
+    /**
+       @return The scale fixed-point storage encodes and decodes with:
+       the link bound, or unity if no bound has been set
+    */
+    real_t LinkScale() const { return fat_link_max > 0.0 ? fat_link_max : 1.0; }
+
     /** Headroom factor applied to a priori link bounds */
     static constexpr double link_bound_headroom = 1.0 + 1.0 / 1024.0;
 
