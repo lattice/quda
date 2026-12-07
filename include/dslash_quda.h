@@ -847,7 +847,9 @@ namespace quda
      @brief How a staggered dslash treats hops that leave the rank:
      NONE exchanges the halo as usual, DIRICHLET drops these hops,
      and LOCAL_HALO replaces the received halo with D applied to the
-     local sites of x, so that out-and-back paths are included.
+     local sites of x, so that out-and-back paths are included.  The
+     LOCAL_HALO halo always uses the undaggered D, since the sign
+     flip of the dagger setting is used to catch zero xpay.
   */
   enum class StaggeredLocalType { NONE, DIRICHLET, LOCAL_HALO };
 

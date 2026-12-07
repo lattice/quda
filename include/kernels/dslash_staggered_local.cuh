@@ -29,7 +29,9 @@ namespace quda
      one-hop term when that ghost site is in the first ghost slice.
      The link and halo indexing mirror the exterior kernel in
      applyStaggered, so that the exterior kernel applied to this halo
-     gives the out-and-back paths through the ghost sites.
+     gives the out-and-back paths through the ghost sites.  The halo
+     is always built with the undaggered D, independent of the dagger
+     setting used for the subsequent exterior kernel.
   */
   template <typename Arg_> struct staggered_local_halo {
     using Arg = typename Arg_::Arg;
@@ -122,10 +124,8 @@ namespace quda
       }
 
 #pragma unroll
-      for (auto s = 0; s < n_src_tile; s++) {
-        h[s] *= arg.dagger_scale;
+      for (auto s = 0; s < n_src_tile; s++)
         arg.halo.Ghost(d, dir, ghost_idx + (src_idx + s) * arg.dc.ghostFaceCB[d], ghost_parity) = h[s];
-      }
     }
 
     template <int n_src_tile> __device__ __host__ inline void apply(int idx, int src_idx, int parity)
