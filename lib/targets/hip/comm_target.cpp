@@ -6,6 +6,7 @@
 
 namespace quda
 {
+  void comm_peer2peer_validate_nvshmem() { }
 
 #define CHECK_HIP_ERROR(func) target::hip::set_runtime_error(func, #func, __func__, __FILE__, __STRINGIFY__(__LINE__));
 
@@ -45,7 +46,7 @@ namespace quda
 
         // first set up receive
         if (comm_peer2peer_enabled(1 - dir, dim)) {
-          receiveHandle = comm_declare_receive_relative(&remote_handle[dim][1 - dir], dim, -disp, sizeof(remote_handle));
+          receiveHandle = comm_declare_receive_relative(&remote_handle[dim][1 - dir], dim, -disp, sizeof(remote_handle[dim][1 - dir]));
         }
 
         // now send

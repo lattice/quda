@@ -1,4 +1,5 @@
 #include "command_line_params.h"
+#include <cmath>
 #include <comm_quda.h>
 
 // parameters parsed from the command line
@@ -46,7 +47,9 @@ bool dagger = false;
 QudaDslashType dslash_type = QUDA_WILSON_DSLASH;
 int laplace3D = 4;
 std::string latfile;
-bool unit_gauge = false;
+std::string gauge_input;
+double gauge_input_width = 0.25;
+bool gauge_input_width_explicit = false;
 double gaussian_sigma = 0.2;
 std::string gauge_outfile;
 int Nsrc = 1;
@@ -287,7 +290,6 @@ int heatbath_warmup_steps = 10;
 int heatbath_num_steps = 10;
 int heatbath_num_heatbath_per_step = 5;
 int heatbath_num_overrelax_per_step = 5;
-bool heatbath_coldstart = false;
 bool heatbath_initialize_on_host = true;
 // GF Options
 int gf_gauge_dir = 4;
@@ -315,6 +317,8 @@ double gauge_smear_alpha = 0.6;
 double gauge_smear_alpha1 = 0.75;
 double gauge_smear_alpha2 = 0.6;
 double gauge_smear_alpha3 = 0.3;
+double gauge_smear_anisotropy = 1.0;
+unsigned int gauge_smear_rk_order = 3;
 int gauge_smear_steps = 5;
 int gauge_n_save = 3;
 int hier_threshold = 6;
@@ -356,6 +360,7 @@ bool   smear_delete_two_link  = true;
 bool enable_testing = false;
 
 bool detratio = false;
+int rhmc_flavors = 0;
 
 namespace
 {
@@ -562,7 +567,29 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
   quda_app->add_option(
     "--laplace3D", laplace3D,
     "Restrict laplace operator to omit the t dimension (n=3), or include all dims (n=4) (default 4)");
-  quda_app->add_option("--load-gauge", latfile, "Load gauge field \" file \" for the test (requires QIO)");
+  quda_app->add_option("--load-gauge", latfile,
+                       "File to load the gauge field from with --gauge-input load (requires QIO)");
+  quda_app
+    ->add_option(
+      "--gauge-input", gauge_input,
+      "Gauge field input mode: haar, unit, gaussian-su3, or load from the file of --load-gauge (default: the "
+      "test's own, usually haar)")
+    ->check(CLI::IsMember({"haar", "unit", "gaussian-su3", "load"}));
+  quda_app
+    ->add_option(
+      "--gauge-input-width",
+      [&](CLI::results_t res) {
+        gauge_input_width_explicit = true;
+        double width = 0;
+        if (!CLI::detail::lexical_cast(res[0], width)) return false;
+        if (!std::isfinite(width) || width < 0) {
+          throw CLI::ValidationError("--gauge-input-width", "expected a finite nonnegative value");
+        }
+        gauge_input_width = width;
+        return true;
+      },
+      "Gaussian width sigma for --gauge-input gaussian-su3 (default 0.25)")
+    ->type_name("FLOAT");
   quda_app->add_option("--use-split-gauge-bkup", use_split_gauge_bkup, "Use gauge split buff or not");
   quda_app->add_option("--Lsdim", Lsdim, "Set Ls dimension size(default 16)");
   quda_app->add_option("--mass", mass, "Mass of Dirac operator (default 0.1)");
@@ -704,9 +731,14 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
   quda_app->add_option("--tol", tol, "Set L2 residual tolerance");
   quda_app->add_option("--tolhq", tol_hq, "Set heavy-quark residual tolerance");
   quda_app->add_option("--tol-precondition", tol_precondition, "Set L2 residual tolerance for preconditioner");
-  quda_app->add_option(
-    "--unit-gauge", unit_gauge,
-    "Generate a unit valued gauge field in the tests. If false, a random gauge is generated (default false)");
+  quda_app
+    ->add_option(
+      "--unit-gauge",
+      [](CLI::results_t) -> bool {
+        throw CLI::ValidationError("--unit-gauge", "has been removed; use --gauge-input unit");
+      },
+      "Removed: use --gauge-input unit")
+    ->type_name("BOOL");
 
   quda_app->add_option("--verbosity", verbosity, "The the verbosity on the top level of QUDA( default summarize)")
     ->transform(CLI::QUDACheckedTransformer(verbosity_map));
@@ -1158,6 +1190,13 @@ void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup->add_option("--su3-smear-alpha2", gauge_smear_alpha2, "alpha2 coefficient for HYP smearing (default 0.6)");
   opgroup->add_option("--su3-smear-alpha3", gauge_smear_alpha3, "alpha3 coefficient for HYP smearing (default 0.3)");
 
+  opgroup->add_option("--su3-smear-anisotropy", gauge_smear_anisotropy, "Smearing anisotropy factor (default 1.0)")
+    ->check(CLI::PositiveNumber);
+
+  opgroup
+    ->add_option("--su3-smear-rk-order", gauge_smear_rk_order, "Runge-Kutta order for gauge flow (3 or 4, default 3)")
+    ->check(CLI::Range(3u, 4u));
+
   opgroup->add_option(
     "--su3-smear-dir-ignore", gauge_smear_dir_ignore,
     "Direction to be ignored by the smearing, negative value means decided by --su3-smear-type (default -1)");
@@ -1201,10 +1240,17 @@ void add_heatbath_option_group(std::shared_ptr<QUDAApp> quda_app)
   // Option group for heatbath related options
   auto opgroup = quda_app->add_option_group("heatbath", "Options controlling heatbath tests");
   opgroup->add_option("--heatbath-beta", heatbath_beta_value, "Beta value used in heatbath test (default 6.2)");
-  opgroup->add_option("--heatbath-coldstart", heatbath_coldstart,
-                      "Whether to use a cold or hot start in heatbath test (default false)");
+  opgroup
+    ->add_option(
+      "--heatbath-coldstart",
+      [](CLI::results_t) -> bool {
+        throw CLI::ValidationError("--heatbath-coldstart", "has been removed; use --gauge-input unit");
+      },
+      "Removed: use --gauge-input unit")
+    ->type_name("BOOL");
   opgroup->add_option("--heatbath-initialize-on-host", heatbath_initialize_on_host,
-                      "Whether to initialize the gauge field on the host or on the device (default true == host)");
+                      "Whether to initialize the gauge field on the host or on the device, which only makes "
+                      "--gauge-input haar and unit (default true == host)");
   opgroup->add_option("--heatbath-num-hb-per-step", heatbath_num_heatbath_per_step,
                       "Number of heatbath hits per heatbath step (default 5)");
   opgroup->add_option("--heatbath-num-or-per-step", heatbath_num_overrelax_per_step,
@@ -1327,8 +1373,11 @@ void add_testing_option_group(std::shared_ptr<QUDAApp> quda_app)
 void add_quark_smear_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Quark smearing", "Options controlling quark smearing testing");
-  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link, "Compute two link field (default true)");
-  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link, "Delete two link field (default true)");
+  opgroup->add_option("--smear-compute-twolink", smear_compute_two_link,
+                      "Compute the two-link field for every smearing; if false, reuse the two-link field kept by the "
+                      "previous smearing (default true)");
+  opgroup->add_option("--smear-delete-twolink", smear_delete_two_link,
+                      "Delete the two-link field after each smearing; set false to keep it for reuse (default true)");
   opgroup->add_option("--smear-coeff", smear_coeff, "Set smearing coefficient (default 0.1)");
   opgroup->add_option("--smear-nsteps", smear_n_steps, "Number of smearing steps (default 50)");
   opgroup->add_option("--smear-t0", smear_t0, "Index of the time slice (default -1)");
@@ -1338,6 +1387,8 @@ void add_clover_force_option_group(std::shared_ptr<QUDAApp> quda_app)
 {
   auto opgroup = quda_app->add_option_group("Clover force", "Options controlling clover force testing");
   opgroup->add_option("--determinant-ratio", detratio, "Test a ratio of determinants. Default is false");
+  opgroup->add_option("--rhmc-flavors", rhmc_flavors,
+                      "Number of RHMC flavors (0: no RHMC, 1: single flavor, 2: non-degenerate doublet). Default is 0");
 }
 
 void add_covdev_option_group(std::shared_ptr<QUDAApp> quda_app)

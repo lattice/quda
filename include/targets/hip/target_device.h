@@ -161,12 +161,17 @@ namespace quda
        @param[in] t The input value we want to make warp uniform
        @return The warp uniform variant
     */
-    template <typename T> constexpr bool uniform(const T &t) { return t; }
+    template <typename T> constexpr T uniform(const T &t) { return t; }
 
   } // namespace target
 
   namespace device
   {
+
+    /**
+       @brief Return whether MNNVL communication support is compiled in.
+    */
+    constexpr bool is_enabled_mnnvl_comms() { return false; }
 
     /**
        @brief Helper function that returns the warp-size of the
