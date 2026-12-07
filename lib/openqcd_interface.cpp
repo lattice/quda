@@ -631,17 +631,21 @@ static bool is_pc_solve(const QudaInvertParam *param)
  *
  * @param      param  The parameter struct
  */
-static void set_openqcd_twist(QudaInvertParam *param)
+static void set_openqcd_twist(double mu, QudaInvertParam *param)
 {
-  openQCD_dirac_parms_t dp = qudaState.layout.dirac_parms();
-  bool eo_pc = is_pc_solve(param) && dp.eoflg;
-  param->mu = eo_pc ? 0.0 : dp.mu;
-  param->tm_rho = eo_pc ? dp.mu : 0.0;
+  openQCD_dirac_parms_t dp = qudaState.layout.dirac_parms();  
+  bool is_pc = is_pc_solve(param);
+  if (dp.eoflg && !is_pc) {
+    WITH_COMM(errorQuda("eoflg requires pc-solve: eoflg=%d, is pc:%i", dp.eoflg, is_pc));
+  }
 
-  if (std::fabs(dp.mu) > 0.0) {
+  param->mu = dp.eoflg ? 0.0 : mu;
+  param->tm_rho = dp.eoflg ? mu : 0.0;
+
+  if (std::fabs(mu) > 0.0) {
     param->twist_flavor = QUDA_TWIST_SINGLET;
     param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
-    if (eo_pc) { /* Ensure assymetric types */
+    if (dp.eoflg) { /* Ensure assymetric types */
       if (param->matpc_type == QUDA_MATPC_EVEN_EVEN) {
         param->matpc_type = QUDA_MATPC_EVEN_EVEN_ASYMMETRIC;
       } else if (param->matpc_type == QUDA_MATPC_ODD_ODD) {
@@ -649,8 +653,18 @@ static void set_openqcd_twist(QudaInvertParam *param)
       }
     }
   }
-  WITH_COMM(logQuda(QUDA_SUMMARIZE, "Properites openqxd: mu=%.6e, eoflg=%d, QUDA: mu=%.6e tm_rho=%.6e solve_type=%d)\n",
-      dp.mu, dp.eoflg, param->mu, param->tm_rho, param->solve_type));
+
+  // if (param->inv_type_precondition == QUDA_MG_INVERTER)
+  // {
+  //   openQCD_QudaSolver *additional_prop = static_cast<openQCD_QudaSolver *>(param->additional_prop);
+  //   if (additional_prop != nullptr) {
+  //     QudaInvertParam *mg_inv_param = additional_prop->mg_param->invert_param;
+  //     set_openqcd_twist(mu, mg_inv_param);
+  //   }
+  // }
+
+  WITH_COMM(logQuda(QUDA_SUMMARIZE, "Properites openqxd: eoflg=%d, QUDA: mu=%.6e tm_rho=%.6e solve_type=%d)\n",
+      dp.eoflg, param->mu, param->tm_rho, param->solve_type));
 }
 
 void openQCD_qudaFinalize(void)
@@ -725,8 +739,6 @@ void openQCD_qudaCloverLoad(void *clover, double kappa, double csw, double mu)
 
   void *buf = qudaState.init.buffer_field(qudaState.layout.world_comm, 0, clover);
   if (qudaState.layout.openqcd2quda(OPENQCD_FIELD_CLOVER, clover, buf)) {
-    set_openqcd_twist(&param);
-
     loadCloverQuda(buf, NULL, &param);
   }
 }
@@ -1095,14 +1107,6 @@ static int openQCD_qudaInvertParamCheck(void *param_)
     ret = false;
   }
 
-  if ((param->mu != dp.mu) && (param->tm_rho != dp.mu) ) {
-    WITH_COMM(logQuda(
-      QUDA_VERBOSE, "Property mu does not match in QudaInvertParam struct and openQxD:dirac_parms (openQxD: mu=%.6e eoflg=%d, QUDA: mu=%.6e tm_rho=%.6e solve_type=%d)\n",
-      dp.mu, dp.eoflg, param->mu, param->tm_rho, param->solve_type));
-    WITH_COMM(logQuda(QUDA_VERBOSE, "  => need params update\n"));
-    ret = false;
-  }
-
   if (additional_prop->u1csw != dp.u1csw) {
     WITH_COMM(logQuda(
       QUDA_VERBOSE,
@@ -1227,17 +1231,15 @@ static void openQCD_qudaSolverUpdate(void *param_)
   }
 
   if (do_param_update) {
-    WITH_COMM(logQuda(QUDA_VERBOSE, "Syncing kappa, qhat, su3csw, u1csw and mu values from openQCD ...\n"));
+    WITH_COMM(logQuda(QUDA_VERBOSE, "Syncing kappa, qhat, su3csw and u1csw values from openQCD ...\n"));
     param->kappa = 1.0 / (2.0 * (dp.m0 + 4.0));
     additional_prop->u1csw = dp.u1csw;
     additional_prop->qhat = dp.qhat;
     set_su3csw(param, dp.su3csw);
-    set_openqcd_twist(param);
 
     QudaInvertParam *mg_inv_param = additional_prop->mg_param->invert_param;
     mg_inv_param->kappa = 1.0 / (2.0 * (dp.m0 + 4.0));
     set_su3csw(mg_inv_param, dp.su3csw);
-    set_openqcd_twist(mg_inv_param);
   }
 
   if (do_clover_update) {
@@ -1332,7 +1334,7 @@ static void *openQCD_qudaSolverReadIn(int id)
 {
   int my_rank;
   openQCD_dirac_parms_t dp = qudaState.layout.dirac_parms();
-  logQuda(QUDA_DEBUG_VERBOSE, "Check dp.mu = %f, id = %d\n", dp.mu, id);  
+  // logQuda(QUDA_DEBUG_VERBOSE, "Check dp.mu = %f, id = %d\n", dp.mu, id);  
 
   MPI_Comm_rank(qudaState.layout.world_comm, &my_rank);
 
@@ -1354,6 +1356,7 @@ static void *openQCD_qudaSolverReadIn(int id)
   param->gamma_basis = QUDA_OPENQCD_GAMMA_BASIS;
   param->dslash_type = QUDA_WILSON_DSLASH;
   param->kappa = 1.0 / (2.0 * (dp.m0 + 4.0));
+  param->mu = 0.0;
   param->dagger = QUDA_DAG_NO;
   param->solution_type = QUDA_MAT_SOLUTION;
   param->solve_type = QUDA_DIRECT_SOLVE;
@@ -1743,13 +1746,14 @@ void openQCD_qudaDw_deprecated(void *src, void *dst, openQCD_QudaDiracParam_t p)
   qudaState.layout.quda2openqcd(OPENQCD_FIELD_SPINOR, out, dst);
 }
 
-void openQCD_qudaDw(void *src, void *dst)
+void openQCD_qudaDw(double mu, void *src, void *dst)
 {
   if (gauge_field_get_unset()) {
     WITH_COMM(errorQuda("Gauge field not populated in openQxD."));
   }
 
   QudaInvertParam *param = static_cast<QudaInvertParam *>(openQCD_qudaSolverGetHandle(-1));
+  set_openqcd_twist(mu, param);
 
   if (!openQCD_qudaInvertParamCheck(param)) {
     WITH_COMM(errorQuda("QudaInvertParam struct check failed, parameters/fields between openQxD and QUDA are not in sync."));
@@ -1772,13 +1776,14 @@ void openQCD_qudaDw(void *src, void *dst)
   qudaState.layout.quda2openqcd(OPENQCD_FIELD_SPINOR, out, dst);
 }
 
-void openQCD_qudaDw_NoLoads(void *d_in, void *d_out)
+void openQCD_qudaDw_NoLoads(double mu, void *d_in, void *d_out)
 {
   if (gauge_field_get_unset()) {
     WITH_COMM(errorQuda("Gauge field not populated in openQxD."));
   }
 
   QudaInvertParam *param = static_cast<QudaInvertParam *>(openQCD_qudaSolverGetHandle(-1));
+  set_openqcd_twist(mu, param);
 
   if (!openQCD_qudaInvertParamCheck(param)) {
     WITH_COMM(errorQuda("QudaInvertParam struct check failed, parameters/fields between openQxD and QUDA are not in sync."));
@@ -1903,14 +1908,14 @@ void openQCD_qudaSolverPrintSetup(int id)
   }
 }
 
-double openQCD_qudaInvert(int id, void* source, void* solution, int *status)
+double openQCD_qudaInvert(int id, double mu, void* source, void* solution, int *status)
 {
   double residual;
-  openQCD_qudaInvertMultiSrc(id, &source, &solution, status, &residual);
+  openQCD_qudaInvertMultiSrc(id, mu, &source, &solution, status, &residual);
   return residual;
 }
 
-void openQCD_qudaInvertMultiSrc(int id, void** sources, void** solutions, int *status, double *residual)
+void openQCD_qudaInvertMultiSrc(int id, double mu, void** sources, void** solutions, int *status, double *residual)
 {
   if (gauge_field_get_unset()) { WITH_COMM(errorQuda("Gauge field not populated in openQxD.")); }
 
@@ -1926,6 +1931,7 @@ void openQCD_qudaInvertMultiSrc(int id, void** sources, void** solutions, int *s
   }
 
   QudaInvertParam *param = static_cast<QudaInvertParam *>(openQCD_qudaSolverGetHandle(id));
+  set_openqcd_twist(mu, param);
 
   if (!openQCD_qudaInvertParamCheck(param)) {
     WITH_COMM(errorQuda("Solver check failed, parameters/fields between openQxD and QUDA are not in sync."));
