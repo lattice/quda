@@ -241,8 +241,10 @@ void gauge_force_test(force_test_t test_param)
     quda::host_timer_t verify_timer;
     verify_timer.start();
     gauge_force_reference(refmom, eb3, U_qdp, input_path_buf, length, loop_coeff, num_paths, compute_force);
+    // the force updates a reconstruct-10 momentum, whereas a path is a full link
+    const auto site_size = compute_force ? mom_site_size : gauge_site_size;
     *check_out
-      = compare_floats(Mom_milc.data(), refmom, 4 * V * mom_site_size, getTolerance(cuda_prec), gauge_param.cpu_prec);
+      = compare_floats(Mom_milc.data(), refmom, 4 * V * site_size, getTolerance(cuda_prec), gauge_param.cpu_prec);
     if (compute_force) strong_check_mom(Mom_milc.data(), refmom, 4 * V, gauge_param.cpu_prec);
     verify_timer.stop();
     printfQuda("Verification time = %.2f ms\n", verify_timer.last());
