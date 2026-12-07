@@ -125,7 +125,8 @@ namespace quda {
    * @param[in] timeslice Timeslice of the 4-d field in which to insert the 3-d gauge field
    */
   void gaugeInsertTimeslice(GaugeField &u, GaugeField &s, int timeslice) {
-    instantiate<GaugeInsertTimeslice>(u, s, timeslice);
+    // the staging fields are always double, even if QUDA_PRECISION doesn't enable it
+    instantiate2<GaugeInsertTimeslice>(u, s, timeslice);
   }
 
   array<real_t, 2> gaugePolyakovLoop(const GaugeField &u, int dir, TimeProfile &profile)
@@ -244,9 +245,9 @@ namespace quda {
 
     const GaugeField& G = commDimPartitioned(dir) ? const_cast<const GaugeField&>(*condensed_field.get()) : u;
 
-    // Trace over remaining bits
+    // Trace over remaining bits; G may be the double staging field
     profile.TPSTART(QUDA_PROFILE_COMPUTE);
-    instantiate<GaugePolyakovLoopTrace>(G, loop);
+    instantiate2<GaugePolyakovLoopTrace>(G, loop);
     profile.TPSTOP(QUDA_PROFILE_COMPUTE);
 
     // We normalize by the 3-d volume, times the 4-d communications dim to cancel out redundant counting
