@@ -35,9 +35,6 @@ bool skip_test(test_t param)
 
   // Skip if the inverter does not support batched update and batched update is greater than one
   if (!support_solution_accumulator_pipeline(inverter_type) && solution_accumulator_pipeline > 1) return true;
-  // There's no MLocal or MdagMLocal support yet, this is left in for reference
-  // if (is_normal_solve(param) && ::testing::get<0>(schwarz_param) != QUDA_INVALID_SCHWARZ)
-  //  if (dslash_type != QUDA_MOBIUS_DWF_DSLASH) return true;
 
   if (is_laplace(dslash_type)) {
     if (multishift > 1) return true; // Laplace doesn't support multishift
@@ -210,23 +207,29 @@ INSTANTIATE_TEST_SUITE_P(HeavyQuarkEvenOdd, StaggeredInvertTest,
                                  Values(QUDA_L2_RELATIVE_RESIDUAL | QUDA_HEAVY_QUARK_RESIDUAL, QUDA_HEAVY_QUARK_RESIDUAL)),
                          gettestname);
 
-// These are left in but commented out for future reference
+// Schwarz-preconditioned direct solves, with the local operator MLocal
+INSTANTIATE_TEST_SUITE_P(SchwarzEvenOdd, StaggeredInvertTest,
+                         Combine(Values(QUDA_GCR_INVERTER), Values(QUDA_MATPC_SOLUTION, QUDA_MAT_SOLUTION),
+                                 Values(QUDA_DIRECT_PC_SOLVE), sloppy_precisions, Values(1), Values(1),
+                                 Combine(Values(QUDA_ADDITIVE_SCHWARZ), Values(QUDA_MR_INVERTER, QUDA_CA_GCR_INVERTER),
+                                         Values(QUDA_HALF_PRECISION, QUDA_QUARTER_PRECISION)),
+                                 no_heavy_quark),
+                         gettestname);
 
-// Schwarz-preconditioned normal solves
-// INSTANTIATE_TEST_SUITE_P(SchwarzNormal, StaggeredInvertTest,
-//                         Combine(Values(QUDA_PCG_INVERTER), Values(QUDA_MATPCDAG_MATPC_SOLUTION),
-//                                 Values(QUDA_NORMOP_PC_SOLVE), sloppy_precisions, Values(1),
-//                                 solution_accumulator_pipelines,
-//                                 Combine(Values(QUDA_ADDITIVE_SCHWARZ), Values(QUDA_CG_INVERTER, QUDA_CA_CG_INVERTER),
-//                                         Values(QUDA_HALF_PRECISION, QUDA_QUARTER_PRECISION)),
-//                                 no_heavy_quark),
-//                         gettestname);
+// Schwarz-preconditioned direct solves with a Hermitian solver, with the local operator MLocal
+INSTANTIATE_TEST_SUITE_P(SchwarzEvenOddPCG, StaggeredInvertTest,
+                         Combine(Values(QUDA_PCG_INVERTER), Values(QUDA_MATPC_SOLUTION), Values(QUDA_DIRECT_PC_SOLVE),
+                                 sloppy_precisions, Values(1), Values(1),
+                                 Combine(Values(QUDA_ADDITIVE_SCHWARZ), Values(QUDA_CG_INVERTER, QUDA_CA_CG_INVERTER),
+                                         Values(QUDA_HALF_PRECISION, QUDA_QUARTER_PRECISION)),
+                                 no_heavy_quark),
+                         gettestname);
 
-// Schwarz-preconditioned direct solves
-// INSTANTIATE_TEST_SUITE_P(SchwarzEvenOdd, StaggeredInvertTest,
-//                         Combine(Values(QUDA_GCR_INVERTER), Values(QUDA_MATPC_SOLUTION), Values(QUDA_DIRECT_PC_SOLVE),
-//                                 sloppy_precisions, Values(1), solution_accumulator_pipelines,
-//                                 Combine(Values(QUDA_ADDITIVE_SCHWARZ), Values(QUDA_MR_INVERTER, QUDA_CA_GCR_INVERTER),
-//                                         Values(QUDA_HALF_PRECISION, QUDA_QUARTER_PRECISION)),
-//                                 no_heavy_quark),
-//                         gettestname);
+// Schwarz-preconditioned full system normal solves, with the local operator MdagMLocal
+INSTANTIATE_TEST_SUITE_P(SchwarzNormal, StaggeredInvertTest,
+                         Combine(Values(QUDA_PCG_INVERTER), Values(QUDA_MATDAG_MAT_SOLUTION, QUDA_MAT_SOLUTION),
+                                 Values(QUDA_NORMOP_SOLVE), sloppy_precisions, Values(1), Values(1),
+                                 Combine(Values(QUDA_ADDITIVE_SCHWARZ), Values(QUDA_CG_INVERTER, QUDA_CA_CG_INVERTER),
+                                         Values(QUDA_HALF_PRECISION, QUDA_QUARTER_PRECISION)),
+                                 no_heavy_quark),
+                         gettestname);

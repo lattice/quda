@@ -1426,6 +1426,21 @@ foreach(prec IN LISTS TEST_PRECS)
       --enable-testing true
       --gtest_output=xml:invert_test_splitgrid_asqtad_${prec}.xml)
 
+    # Schwarz solves with every dimension partitioned, so that the preconditioners are rank-local
+    add_test(NAME invert_test_schwarz_staggered_${prec}
+      COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_invert_test> ${MPIEXEC_POSTFLAGS}
+      --dslash-type staggered --ngcrkrylov 8 --compute-fat-long true
+      --dim 2 4 6 8 --prec ${prec} --tol ${tol} --tolhq ${tol} --niter 1000
+      --partition 15 --enable-testing true --gtest_filter=Schwarz*
+      --gtest_output=xml:invert_test_schwarz_staggered_${prec}.xml)
+
+    add_test(NAME invert_test_schwarz_asqtad_${prec}
+      COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_invert_test> ${MPIEXEC_POSTFLAGS}
+      --dslash-type asqtad --ngcrkrylov 8 --compute-fat-long true
+      --dim 6 6 6 8 --prec ${prec} --tol ${tol} --tolhq ${tol} --niter 1000
+      --partition 15 --enable-testing true --nsrc 4 --nsrc-tile 4 --gtest_filter=Schwarz*
+      --gtest_output=xml:invert_test_schwarz_asqtad_${prec}.xml)
+
     if (QUDA_DIRAC_LAPLACE)
       add_test(NAME invert_test_laplace_${prec}
         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_invert_test> ${MPIEXEC_POSTFLAGS}
