@@ -61,6 +61,8 @@ template <typename real> struct ApplyGaugeTemporalBCs {
   {
     const auto gauge = typed_ptr_array<real *>(gauge_);
     if (t_boundary == QUDA_ANTI_PERIODIC_T && last_node_in_t()) {
+      // the last three global time slices of long links must all be on the last rank in t
+      if (three_link && Z[3] < 3) errorQuda("Long links need a local t extent of at least 3, not %d", Z[3]);
       int lower_bound = (Z[0] / 2) * Z[1] * Z[2];
       lower_bound *= three_link ? (Z[3] - 3) : (Z[3] - 1);
 #pragma omp parallel for
