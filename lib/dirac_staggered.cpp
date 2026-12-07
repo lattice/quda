@@ -81,6 +81,41 @@ namespace quda {
     DslashXpay(out.Odd(), tmp, QUDA_ODD_PARITY, in.Odd(), 4 * mass * mass);
   }
 
+  // Apply k x - D in rank-locally, catching k == 0 by flipping the dagger as in DslashXpay
+  static void localXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        const GaugeField &U, real_t k, cvector_ref<const ColorSpinorField> &x, QudaParity parity,
+                        bool dagger, StaggeredLocalType local, TimeProfile &profile)
+  {
+    ApplyStaggeredLocal(out, in, U, k, x, parity, k == 0.0 ? !dagger : dagger, local, profile);
+  }
+
+  void DiracStaggered::MLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
+  {
+    assertNoDD(out, in); // TODO: DD not supported yet
+    checkFullSpinor(out, in);
+    localXpay(out, in, *gauge, 2. * mass, in, QUDA_INVALID_PARITY, dagger, StaggeredLocalType::DIRICHLET, profile);
+  }
+
+  void DiracStaggered::MdagMLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
+  {
+    assertNoDD(out, in); // TODO: DD not supported yet
+    checkFullSpinor(out, in);
+    auto tmp = getFieldTmp(out.Even());
+
+    // the operator is Hermitian, so the dagger setting is ignored
+    // even
+    ApplyStaggeredLocal(tmp, in.Even(), *gauge, 0., in.Even(), QUDA_ODD_PARITY, QUDA_DAG_NO,
+                        StaggeredLocalType::DIRICHLET, profile);
+    localXpay(out.Even(), tmp, *gauge, 4 * mass * mass, in.Even(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
+              StaggeredLocalType::LOCAL_HALO, profile);
+
+    // odd
+    ApplyStaggeredLocal(tmp, in.Odd(), *gauge, 0., in.Odd(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
+                        StaggeredLocalType::DIRICHLET, profile);
+    localXpay(out.Odd(), tmp, *gauge, 4 * mass * mass, in.Odd(), QUDA_ODD_PARITY, QUDA_DAG_NO,
+              StaggeredLocalType::LOCAL_HALO, profile);
+  }
+
   void DiracStaggered::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,
                                cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,
                                const QudaSolutionType solType) const
@@ -200,6 +235,22 @@ namespace quda {
   void DiracStaggeredPC::MdagM(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const
   {
     errorQuda("MdagM is no longer defined for DiracStaggeredPC. Use M instead");
+  }
+
+  void DiracStaggeredPC::MLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
+  {
+    assertNoDD(out, in); // TODO: DD not supported yet
+    checkParitySpinor(in, out);
+    auto tmp = getFieldTmp(out);
+
+    // the operator is Hermitian, so the dagger setting is ignored
+    ApplyStaggeredLocal(tmp, in, *gauge, 0., in, other_parity, QUDA_DAG_NO, StaggeredLocalType::DIRICHLET, profile);
+    localXpay(out, tmp, *gauge, 4 * mass * mass, in, this_parity, QUDA_DAG_NO, StaggeredLocalType::LOCAL_HALO, profile);
+  }
+
+  void DiracStaggeredPC::MdagMLocal(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const
+  {
+    errorQuda("MdagMLocal is not defined for DiracStaggeredPC. Use MLocal instead");
   }
 
   void DiracStaggeredPC::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,

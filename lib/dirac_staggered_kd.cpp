@@ -85,6 +85,16 @@ namespace quda
     Mdag(out, tmp);
   }
 
+  void DiracStaggeredKD::MLocal(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const
+  {
+    errorQuda("MLocal is not implemented for DiracStaggeredKD");
+  }
+
+  void DiracStaggeredKD::MdagMLocal(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const
+  {
+    errorQuda("MdagMLocal is not implemented for DiracStaggeredKD");
+  }
+
   void DiracStaggeredKD::KahlerDiracInv(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     ApplyStaggeredKahlerDiracInverse(out, in, *Xinv, dagger == QUDA_DAG_YES);
