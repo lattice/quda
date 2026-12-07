@@ -223,10 +223,20 @@ namespace quda
         chronoExtrapolate(out[0], in[0], chronoResident[param.chrono_index], mChrono, hermitian);
       }
 
-      Solver *solve = Solver::create(solverParam, m, mSloppy, mPre, mEig);
-      (*solve)(out, in);
-      delete solve;
-      solverParam.updateInvertParam(param);
+      // if using a Schwarz preconditioner with a staggered operator then we must use the DiracMLocal operator
+      if (param.inv_type_precondition != QUDA_INVALID_INVERTER && param.schwarz_type != QUDA_INVALID_SCHWARZ
+          && diracPre.isStaggered()) {
+        DiracMLocal mPreLocal(diracPre);
+        Solver *solve = Solver::create(solverParam, m, mSloppy, mPreLocal, mEig);
+        (*solve)(out, in);
+        delete solve;
+        solverParam.updateInvertParam(param);
+      } else {
+        Solver *solve = Solver::create(solverParam, m, mSloppy, mPre, mEig);
+        (*solve)(out, in);
+        delete solve;
+        solverParam.updateInvertParam(param);
+      }
     } else if (!norm_error_solve) {
       DiracMdagM m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
       SolverParam solverParam(param);
