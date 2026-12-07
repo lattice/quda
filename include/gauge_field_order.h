@@ -382,6 +382,19 @@ namespace quda {
       return conj(static_cast<complex<Float>>(a));
     }
 
+    /**
+       @brief The magnitude that the largest fixed-point value represents.  For coarse-link fields
+       this is the scale set by the multigrid setup.  Other fields are scaled by the link bound
+       alone, as in the native accessors, since their scale holds the long-link coefficient.
+       @param[in] U The field being accessed
+       @return The magnitude of the largest fixed-point value
+    */
+    inline real_t fixed_point_max(const GaugeField &U)
+    {
+      const real_t link_max = U.LinkMax() == 0.0 ? 1.0 : U.LinkMax();
+      return U.LinkType() == QUDA_COARSE_LINKS ? U.Scale() * link_max : link_max;
+    }
+
     template <typename Float, int nColor, QudaGaugeFieldOrder order, typename storeFloat> struct Accessor {
       static constexpr bool is_mma_compatible = false;
       mutable complex<Float> dummy;
@@ -427,7 +440,7 @@ namespace quda {
       {
         for (int d = 0; d < U.Geometry(); d++)
           u[d] = gauge_ ? static_cast<complex<storeFloat> **>(gauge_)[d] : U.data<complex<storeFloat> *>(d);
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
@@ -510,7 +523,7 @@ namespace quda {
           ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
         }
 
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
@@ -544,7 +557,7 @@ namespace quda {
         volumeCB(U.VolumeCB()),
         geometry(U.Geometry())
       {
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
@@ -634,7 +647,7 @@ namespace quda {
           ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
         }
 
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
@@ -727,7 +740,7 @@ namespace quda {
         stride(U.Stride()),
         geometry(U.Geometry())
       {
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
@@ -776,13 +789,31 @@ namespace quda {
       __host__ auto transform_reduce(QudaFieldLocation location, int dim, helper h) const
       {
         if (dim >= geometry) errorQuda("Requested dimension %d exceeds dimensionality of the field %d", dim, geometry);
-        auto start = (dim == -1) ? 0 : dim;
-        auto count = (dim == -1 ? geometry : 1) * stride * nColor * nColor;
         auto init = reducer::init();
-        std::vector<decltype(init)> result = {init, init};
-        std::vector<decltype(u)> v = {u + 0 * offset_cb + start * count, u + 1 * offset_cb + start * count};
-        ::quda::transform_reduce<reducer>(location, result, v, count, h);
-        return reducer::apply(result[0], result[1]);
+
+        // reduce count complex elements starting at offset in each parity
+        auto reduce = [&](size_t offset, unsigned int count) {
+          std::vector<decltype(init)> result = {init, init};
+          std::vector<decltype(u)> v = {u + 0 * offset_cb + offset, u + 1 * offset_cb + offset};
+          ::quda::transform_reduce<reducer>(location, result, v, count, h);
+          return reducer::apply(result[0], result[1]);
+        };
+
+        if (dim == -1) return reduce(0, geometry * stride * nColor * nColor);
+
+        // As in indexFloatN, each dimension stores M vectors of N reals per site, and any remaining
+        // Nrem reals per site go in a block after those of all dimensions
+        constexpr int reconLen = 2 * nColor * nColor;
+        constexpr int N = get_vector_order<storeFloat>(reconLen);
+        constexpr int M = reconLen / N;
+        constexpr int Nrem = reconLen - M * N;
+        auto main = reduce(static_cast<size_t>(stride) * dim * M * N / 2, stride * M * N / 2);
+        if constexpr (Nrem == 0) {
+          return main;
+        } else {
+          auto rem = reduce(static_cast<size_t>(stride) * (geometry * M * N + dim * Nrem) / 2, stride * Nrem / 2);
+          return reducer::apply(main, rem);
+        }
       }
     };
 
@@ -814,7 +845,7 @@ namespace quda {
                      nullptr;
           ghostVolumeCB[d + 4] = U.Nface() * U.SurfaceCB(d);
         }
-        resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
+        resetScale(fixed_point_max(U));
       }
 
       void resetScale(real_t max_)
