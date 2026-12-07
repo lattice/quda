@@ -310,6 +310,26 @@ namespace quda {
 
     using range = std::pair<size_t,size_t>;
 
+    /**
+       @brief The maximum NYW for a functor instantiated as MultiBlas
+       does, i.e., with the compute type mapper<y_store_t>::type.  This
+       is double for single-precision y with BITPACK_SPINOR, which
+       doubles the size of the coefficients over a float functor.
+       @param[in] NXZ The number of X (and Z) vectors
+       @param[in] x_prec The precision of the X (and Z) vectors
+       @param[in] y_prec The precision of the Y (and W) vectors
+    */
+    template <template <typename...> class Functor>
+    size_t max_YW_size_compute(int NXZ, QudaPrecision x_prec, QudaPrecision y_prec)
+    {
+      switch (y_prec) {
+      case QUDA_DOUBLE_PRECISION: return max_YW_size<Functor<mapper<double>::type>>(NXZ, x_prec, y_prec);
+      case QUDA_SINGLE_PRECISION: return max_YW_size<Functor<mapper<float>::type>>(NXZ, x_prec, y_prec);
+      case QUDA_HALF_PRECISION: return max_YW_size<Functor<mapper<short>::type>>(NXZ, x_prec, y_prec);
+      default: return max_YW_size<Functor<mapper<int8_t>::type>>(NXZ, x_prec, y_prec);
+      }
+    }
+
     template <typename store_t, template <typename...> class Functor, typename T>
     void axpy_recurse(const std::vector<T> &a, cvector_ref<const ColorSpinorField> &x, cvector_ref<ColorSpinorField> &y,
                       const range &range_x, const range &range_y, int upper)
@@ -318,9 +338,7 @@ namespace quda {
         errorQuda("coefficient size %lu does not match vector set %lu * %lu", a.size(), x.size(), y.size());
 
       // if greater than max single-kernel size, recurse
-      size_t max_yw_size = y[0].Precision() == QUDA_DOUBLE_PRECISION ?
-        max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision()) :
-        max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision());
+      size_t max_yw_size = max_YW_size_compute<Functor>(x.size(), x[0].Precision(), y[0].Precision());
 
       if (y.size() > max_yw_size) {
         // We need to split up 'a' carefully since it's row-major.
@@ -447,9 +465,7 @@ namespace quda {
           errorQuda("coefficient size %lu does not match vector set %lu * %lu", a.size(), x.size(), y.size());
 
         // if greater than max single-kernel size, recurse
-        size_t max_yw_size = y[0].Precision() == QUDA_DOUBLE_PRECISION ?
-          max_YW_size<Functor<double>>(x.size(), x[0].Precision(), y[0].Precision()) :
-          max_YW_size<Functor<float>>(x.size(), x[0].Precision(), y[0].Precision());
+        size_t max_yw_size = max_YW_size_compute<Functor>(x.size(), x[0].Precision(), y[0].Precision());
 
         if (y.size() > max_yw_size) {
           // We need to split up 'a' carefully since it's row-major.
