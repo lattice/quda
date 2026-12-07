@@ -30,12 +30,24 @@ CLI::TransformPairs<dslash_test_type> dtest_type_map {
   {"MatPC", dslash_test_type::MatPC},
   {"Mat", dslash_test_type::Mat},
   {"MatDagMat", dslash_test_type::MatDagMat},
+  {"MatLocal", dslash_test_type::MatLocal},
+  {"MatPCLocal", dslash_test_type::MatPCLocal},
+  {"MatDagMatLocal", dslash_test_type::MatDagMatLocal},
   // left here for completeness but not supported in staggered dslash test
   // {"MatPCDagMatPC", dslash_test_type::MatPCDagMatPC},
   // {"M5", dslash_test_type::M5},
   // {"M5inv", dslash_test_type::M5inv},
   // {"Dslash4pre", dslash_test_type::Dslash4pre}
 };
+
+/**
+ * @brief Whether a staggered dslash test type acts on full-parity fields
+ */
+inline bool is_full_parity(dslash_test_type type)
+{
+  return type == dslash_test_type::Mat || type == dslash_test_type::MatDagMat || type == dslash_test_type::MatLocal
+    || type == dslash_test_type::MatDagMatLocal;
+}
 
 struct DslashTime {
   double event_time;
@@ -99,6 +111,15 @@ struct StaggeredDslashTestWrapper {
         break;
       case dslash_test_type::MatDagMat:
         stag_matdag_mat(spinorRef[i], cpuFat, cpuLong, spinor[i], mass, dagger, dslash_type, laplace3D);
+        break;
+      case dslash_test_type::MatLocal:
+        stag_mat_local(spinorRef[i], cpuFat, cpuLong, spinor[i], mass, dagger, dslash_type);
+        break;
+      case dslash_test_type::MatPCLocal:
+        stag_matpc_local(spinorRef[i], cpuFat, cpuLong, spinor[i], mass, parity, dslash_type);
+        break;
+      case dslash_test_type::MatDagMatLocal:
+        stag_matdag_mat_local(spinorRef[i], cpuFat, cpuLong, spinor[i], mass, dslash_type);
         break;
       default: errorQuda("Test type %d not defined", static_cast<int>(dtest_type));
       }
@@ -185,7 +206,7 @@ struct StaggeredDslashTestWrapper {
 
     csParam.setPrecision(inv_param.cpu_prec);
     csParam.pad = 0;
-    if (dtest_type != dslash_test_type::Mat && dtest_type != dslash_test_type::MatDagMat) {
+    if (!is_full_parity(dtest_type)) {
       csParam.siteSubset = QUDA_PARITY_SITE_SUBSET;
       csParam.x[0] /= 2;
       inv_param.solution_type = QUDA_MATPC_SOLUTION;
@@ -299,8 +320,8 @@ struct StaggeredDslashTestWrapper {
     if (test_domain_decomposition) { resize(cudaSpinorTmp, Nsrc, csParam); }
     cudaSpinor = spinor;
 
-    bool pc = (dtest_type == dslash_test_type::MatPC); // For test_type 0, can use either pc or not pc
-    // because both call the same "Dslash" directly.
+    // For test_type 0, can use either pc or not pc because both call the same "Dslash" directly.
+    bool pc = (dtest_type == dslash_test_type::MatPC || dtest_type == dslash_test_type::MatPCLocal);
     DiracParam diracParam;
     setDiracParam(diracParam, &inv_param, pc);
     dirac = Dirac::create(diracParam);
@@ -442,6 +463,9 @@ struct StaggeredDslashTestWrapper {
           case dslash_test_type::MatPC: dirac->M(cudaSpinorOut, cudaSpinor); break;
           case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinor); break;
           case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinor); break;
+          case dslash_test_type::MatLocal:
+          case dslash_test_type::MatPCLocal: dirac->MLocal(cudaSpinorOut, cudaSpinor); break;
+          case dslash_test_type::MatDagMatLocal: dirac->MdagMLocal(cudaSpinorOut, cudaSpinor); break;
           default: errorQuda("Test type %d not defined on staggered dslash", static_cast<int>(dtest_type));
           }
         } else {

@@ -1177,6 +1177,27 @@ foreach(pol IN LISTS DSLASH_POLICIES)
 
 endforeach(pol)
 
+if(QUDA_DIRAC_STAGGERED)
+  # the local operators do not communicate, so they have no dslash policy to test
+  foreach(DIRAC_NAME staggered asqtad)
+    if(DIRAC_NAME STREQUAL "staggered")
+      set(LOCAL_DIM 4 4 6 8)
+    else()
+      set(LOCAL_DIM 6 8 10 12)
+    endif()
+    foreach(LOCAL_TEST MatLocal MatPCLocal MatDagMatLocal)
+      string(TOLOWER ${LOCAL_TEST} LOCAL_TEST_NAME)
+      add_test(NAME dslash_${DIRAC_NAME}_${LOCAL_TEST_NAME}
+               COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_dslash_ctest> ${MPIEXEC_POSTFLAGS}
+                       --dslash-type ${DIRAC_NAME}
+                       --all-partitions 1
+                       --test ${LOCAL_TEST}
+                       --dim ${LOCAL_DIM}
+                       --gtest_output=xml:dslash_${DIRAC_NAME}_${LOCAL_TEST_NAME}_test.xml)
+    endforeach()
+  endforeach()
+endif()
+
 if(QUDA_DIRAC_STAGGERED AND QUDA_DIRAC_COVDEV)
   add_test(NAME exact_current
            COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:exact_current_test> ${MPIEXEC_POSTFLAGS}
