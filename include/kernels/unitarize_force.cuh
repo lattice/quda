@@ -28,7 +28,8 @@ namespace quda {
       F force;
       const F force_old;
       const G u;
-      int *fails;
+      int *fails; // failure counter, nullptr to not count (e.g., in the second of two passes)
+      float *max; // if set, accumulate the largest |element| of the result here instead of storing it
       const double unitarize_eps;
       const double force_filter;
       const double max_det_error;
@@ -37,7 +38,7 @@ namespace quda {
       const double svd_rel_error;
       const double svd_abs_error;
 
-      UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails,
+      UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails, float *max,
 			double unitarize_eps, double force_filter, double max_det_error, int allow_svd,
 			int svd_only, double svd_rel_error, double svd_abs_error) :
         kernel_param(dim3(u.VolumeCB(), 2, 1)),
@@ -45,6 +46,7 @@ namespace quda {
         force_old(force_old),
         u(u),
         fails(fails),
+        max(max),
         unitarize_eps(unitarize_eps),
         force_filter(force_filter),
         max_det_error(max_det_error),
@@ -232,7 +234,7 @@ namespace quda {
             // printf("Warning: Error in determinant computed by SVD : %g > %g\n", abs(gprod-determinant),
             // arg.max_det_error); printLink(q);
 
-            atomic_fetch_add(arg.fails, 1);
+            if (arg.fails) atomic_fetch_add(arg.fails, 1);
           }
         } // perform_svd?
 
@@ -347,6 +349,7 @@ namespace quda {
         Matrix<complex<double>,3> v, result, oprod;
         Matrix<complex<real>,3> v_tmp, result_tmp, oprod_tmp;
 
+        real site_max = 0.0;
         for (int dir=0; dir<4; ++dir) {
           oprod_tmp = arg.force_old(dir, x_cb, parity);
           v_tmp = arg.u(dir, x_cb, parity);
@@ -356,8 +359,17 @@ namespace quda {
           getUnitarizeForceSite<double>(result, v, oprod, arg);
           result_tmp = result;
 
-          arg.force(dir, x_cb, parity) = result_tmp;
+          if (arg.max) {
+#pragma unroll
+            for (int i = 0; i < Arg::nColor; i++)
+#pragma unroll
+              for (int j = 0; j < Arg::nColor; j++)
+                site_max = fmax(site_max, fmax(fabs(result_tmp(i, j).real()), fabs(result_tmp(i, j).imag())));
+          } else {
+            arg.force(dir, x_cb, parity) = result_tmp;
+          }
         } // 4*4528 flops per site
+        if (arg.max) atomic_fetch_abs_max(arg.max, static_cast<float>(site_max));
       } // getUnitarizeForceField
     };
 
