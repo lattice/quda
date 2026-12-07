@@ -21,6 +21,7 @@ namespace quda
     using Mom = typename gauge_mapper<store_t, recon_m>::type;
 
     Mom mom;
+    const Mom mom_in; // mom read with the scale it was last written with
     const Gauge u;
 
     int_fastdiv X[4]; // the regular volume parameters
@@ -29,9 +30,25 @@ namespace quda
 
     real epsilon; // stepsize and any other overall scaling factor
     const paths<4> p;
+    float *max; // if set, accumulate the largest |element| of the result here instead of storing it
 
-    GaugeForceArg(GaugeField &mom, const GaugeField &u, real_t epsilon, const paths<4> &p) :
-      kernel_param(dim3(mom.VolumeCB(), 2, 4)), mom(mom), u(u), epsilon(static_cast<real>(epsilon)), p(p)
+    /**
+       @param[in,out] mom Output field written (with its current scale)
+       @param[in] mom_in Alias of mom read (with the scale it was last written with), or mom itself
+       @param[in] u Gauge field
+       @param[in] epsilon Overall scale factor
+       @param[in] p Paths
+       @param[out] max If set, only compute the largest element of the result
+    */
+    GaugeForceArg(GaugeField &mom, const GaugeField &mom_in, const GaugeField &u, real_t epsilon, const paths<4> &p,
+                  float *max) :
+      kernel_param(dim3(mom.VolumeCB(), 2, 4)),
+      mom(mom),
+      mom_in(mom_in),
+      u(u),
+      epsilon(static_cast<real>(epsilon)),
+      p(p),
+      max(max)
     {
       for (int i = 0; i < 4; i++) {
         X[i] = mom.X()[i];
@@ -81,14 +98,24 @@ namespace quda
       link_prod = link_prod * accum;
 
       // update mom(x)
-      Link mom = arg.mom(dir, x_cb, parity);
+      Link mom = arg.mom_in(dir, x_cb, parity);
       if (arg.compute_force) {
         mom = mom - arg.epsilon * link_prod;
         makeAntiHerm(mom);
       } else {
         mom = mom + arg.epsilon * link_prod;
       }
-      arg.mom(dir, x_cb, parity) = mom;
+      if (arg.max) {
+        real m_max = 0.0;
+#pragma unroll
+        for (int i = 0; i < Arg::nColor; i++)
+#pragma unroll
+          for (int j = 0; j < Arg::nColor; j++)
+            m_max = fmax(m_max, fmax(fabs(mom(i, j).real()), fabs(mom(i, j).imag())));
+        atomic_fetch_abs_max(arg.max, static_cast<float>(m_max));
+      } else {
+        arg.mom(dir, x_cb, parity) = mom;
+      }
     }
   };
 } // namespace quda

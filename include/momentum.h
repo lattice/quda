@@ -11,6 +11,17 @@ namespace quda {
   double computeMomAction(const GaugeField &mom);
 
   /**
+     @brief Compute the global largest magnitude of the real and
+     imaginary parts of the elements of a reconstruct-10 momentum
+     field, in any order supported by the momentum copies (native,
+     MILC, MILC site, QDP) and at either location
+     @param mom Momentum field
+     @param d Direction to reduce over (-1 for all directions)
+     @return The largest magnitude
+   */
+  double momAbsMax(const GaugeField &mom, int d = -1);
+
+  /**
      Update the momentum field from the force field
 
      mom = mom - coeff * [force]_TA

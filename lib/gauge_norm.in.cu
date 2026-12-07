@@ -2,6 +2,7 @@
 #include <instantiate.h>
 #include <memory>
 #include <int_list.hpp>
+#include <momentum.h>
 
 namespace quda {
 
@@ -103,6 +104,11 @@ namespace quda {
 
   real_t GaugeField::abs_max(int d, bool fixed) const
   {
+    if (reconstruct == QUDA_RECONSTRUCT_10) {
+      // momentum: the reduction decodes the field through its own accessor, so no fixed-point override applies
+      if (fixed) errorQuda("Fixed point override not supported for reconstruct=%d", reconstruct);
+      return momAbsMax(*this, d);
+    }
     if (reconstruct != QUDA_RECONSTRUCT_NO) errorQuda("Unsupported reconstruct=%d", reconstruct);
     real_t nrm = 0.0;
     instantiatePrecision<Norm>(*this, nrm, d, fixed, ABS_MAX);

@@ -100,6 +100,83 @@ namespace quda {
     return action;
   }
 
+  // a multi-reduction (of batch size one), since only that supports the host location
+  template <typename Order> class AbsMaxMom : TunableMultiReduction
+  {
+    const GaugeField &mom;
+    const Order &order;
+    const int d;
+    double &max;
+
+  public:
+    AbsMaxMom(const GaugeField &mom, const Order &order, int d, double &max) :
+      TunableMultiReduction(mom, 2u, 1u), mom(mom), order(order), d(d), max(max)
+    {
+      strcat(aux, ",dim=");
+      i32toa(aux + strlen(aux), d);
+      apply(device::get_default_stream());
+    }
+
+    void apply(const qudaStream_t &stream)
+    {
+      TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
+      MomAbsMaxArg<Order> arg(mom, order, d);
+      std::vector<double> result(1);
+      launch<MomAbsMax, true>(result, tp, stream, arg);
+      max = result[0];
+    }
+
+    long long flops() const { return 0; }
+    long long bytes() const { return d < 0 ? mom.Bytes() : mom.Bytes() / mom.Geometry(); }
+  };
+
+  template <typename Float> double momAbsMax(const GaugeField &mom, int d)
+  {
+    double max = 0.0;
+    if (mom.isNative()) {
+      using G = typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type;
+      AbsMaxMom<G>(mom, G(mom), d, max);
+    } else if (mom.Order() == QUDA_MILC_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_MILC_GAUGE_ORDER>()) {
+        using G = gauge::MILCOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("MILC interface has not been built");
+      }
+    } else if (mom.Order() == QUDA_MILC_SITE_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_MILC_SITE_GAUGE_ORDER>()) {
+        using G = gauge::MILCSiteOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("MILC interface has not been built");
+      }
+    } else if (mom.Order() == QUDA_QDP_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_QDP_GAUGE_ORDER>()) {
+        using G = gauge::QDPOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("QDP interface has not been built");
+      }
+    } else {
+      errorQuda("Unsupported momentum order %d", mom.Order());
+    }
+    return max;
+  }
+
+  double momAbsMax(const GaugeField &mom, int d)
+  {
+    if (mom.Reconstruct() != QUDA_RECONSTRUCT_10) errorQuda("Unsupported reconstruct %d", mom.Reconstruct());
+    if (mom.Ncolor() != 3) errorQuda("Unsupported number of colors %d", mom.Ncolor());
+    switch (mom.Precision()) {
+    case QUDA_DOUBLE_PRECISION: return momAbsMax<double>(mom, d);
+    case QUDA_SINGLE_PRECISION:
+      if constexpr (is_enabled(QUDA_SINGLE_PRECISION)) return momAbsMax<float>(mom, d);
+      [[fallthrough]];
+    default: errorQuda("Unsupported precision %d", mom.Precision());
+    }
+    return 0.0;
+  }
+
   template <typename Float, int nColor, QudaReconstructType recon>
   class UpdateMom : TunableReduction2D {
     using Arg = UpdateMomArg<Float, nColor, recon>;

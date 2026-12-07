@@ -1013,8 +1013,17 @@ namespace quda {
       if (fat_link_max == 0.0 && (precision < QUDA_SINGLE_PRECISION)) fat_link_max = src.abs_max();
 #endif
     } else if (link_type == QUDA_ASQTAD_MOM_LINKS) {
-      // inherit the bound of a fixed-point source, else start from unity
-      fat_link_max = src.Precision() <= QUDA_SINGLE_PRECISION ? src.LinkScale() : 1.0;
+      // Momentum has no a priori bound, so a fixed-point destination takes the scale of a fixed-point source, else
+      // measures the source (e.g., momentum uploaded from the host).  Host fields are never fixed point.
+      auto fixed_point = [](const GaugeField &f) {
+        return f.Location() == QUDA_CUDA_FIELD_LOCATION && f.isNative() && f.fixedPointStorage();
+      };
+      if (!fixed_point(*this))
+        fat_link_max = 1.0;
+      else if (fixed_point(src))
+        fat_link_max = src.LinkScale();
+      else
+        setLinkBound(src.abs_max());
     } else {
       fat_link_max = 1.0;
     }
