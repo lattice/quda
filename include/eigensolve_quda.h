@@ -118,6 +118,16 @@ namespace quda
     real_t setEpsilon(const QudaPrecision prec);
 
     /**
+       @brief As setEpsilon(prec), but aware of the storage format of the
+       field: fp32 staggered fields with BITPACK_SPINOR are stored as
+       30-bit block floating point, so their rounding is far below fp32
+       epsilon and the locking criterion can be correspondingly tighter.
+       @param[in] v A vector of the Krylov space
+       @return The spacing of the storage format of v (as FLT_EPSILON for IEEE fp32)
+    */
+    real_t setEpsilon(const ColorSpinorField &v);
+
+    /**
        @brief Zero eig_param->mat_norm. A solve that returns without an estimate
        must not keep a value written by a previous solve.
     */

@@ -8,6 +8,7 @@
 
 #include <quda_internal.h>
 #include <eigensolve_quda.h>
+#include <spinor_bitpack.h>
 #include <random_quda.h>
 #include <qio_field.h>
 #include <color_spinor_field.h>
@@ -238,6 +239,16 @@ namespace quda
     }
   }
 
+  real_t EigenSolver::setEpsilon(const ColorSpinorField &v)
+  {
+    // Bit-packed fp32 staggered storage is 30-bit block floating point: each site stores its components as
+    // multiples of a power-of-two step between 2^-29 and 2^-28 of the site's largest component.  As
+    // FLT_EPSILON is the spacing of IEEE fp32 at unity, use the largest spacing, 2^-28.
+    if (spinor_bitpack() && v.Precision() == QUDA_SINGLE_PRECISION && v.Nspin() == 1 && v.Ncolor() == 3)
+      return std::ldexp(1.0, -28);
+    return setEpsilon(v.Precision());
+  }
+
   void EigenSolver::queryPrec(const QudaPrecision prec)
   {
     switch (prec) {
@@ -366,7 +377,7 @@ namespace quda
     std::vector<complex_t> H(size * size);
     blas::block::hDotProduct(H, {vecs.begin(), vecs.begin() + size}, {vecs.begin(), vecs.begin() + size});
 
-    real_t epsilon = setEpsilon(vecs[0].Precision());
+    real_t epsilon = setEpsilon(vecs[0]);
 
     for (int i = 0; i < size; i++) {
       for (int j = 0; j < size; j++) {

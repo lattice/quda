@@ -66,7 +66,7 @@ namespace quda
 
     // Convergence and locking criteria
     real_t mat_norm = 0.0;
-    real_t epsilon = setEpsilon(kSpace[0].Precision());
+    real_t epsilon = setEpsilon(kSpace[0]);
 
     // Print Eigensolver params
     printEigensolverSetup();
