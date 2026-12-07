@@ -88,7 +88,7 @@ namespace quda {
        the largest stored value is the largest element, since the
        stored values are the diagonal and upper-triangular elements.
     */
-    __device__ __host__ inline reduce_t operator()(reduce_t &value, int x_cb, int parity, int)
+    __device__ __host__ inline reduce_t operator()(reduce_t &value, int x_cb, int parity)
     {
       using matrix = Matrix<complex<typename Arg::real>, Arg::nColor>;
       for (int d = arg.d_begin; d < arg.d_end; d++) {

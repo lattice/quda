@@ -100,8 +100,7 @@ namespace quda {
     return action;
   }
 
-  // a multi-reduction (of batch size one), since only that supports the host location
-  template <typename Order> class AbsMaxMom : TunableMultiReduction
+  template <typename Order> class AbsMaxMom : TunableReduction2D
   {
     const GaugeField &mom;
     const Order &order;
@@ -110,7 +109,7 @@ namespace quda {
 
   public:
     AbsMaxMom(const GaugeField &mom, const Order &order, int d, double &max) :
-      TunableMultiReduction(mom, 2u, 1u), mom(mom), order(order), d(d), max(max)
+      TunableReduction2D(mom), mom(mom), order(order), d(d), max(max)
     {
       strcat(aux, ",dim=");
       i32toa(aux + strlen(aux), d);
@@ -121,9 +120,7 @@ namespace quda {
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
       MomAbsMaxArg<Order> arg(mom, order, d);
-      std::vector<double> result(1);
-      launch<MomAbsMax, true>(result, tp, stream, arg);
-      max = result[0];
+      launch<MomAbsMax, true>(max, tp, stream, arg);
     }
 
     long long flops() const { return 0; }
