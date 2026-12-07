@@ -2,6 +2,7 @@
 #include <llfat.h>
 #include <instantiate.h>
 #include <cmath>
+#include <algorithm>
 
 #define MIN_COEFF 1e-7
 
@@ -46,6 +47,8 @@ namespace quda
   {
     if constexpr (is_enabled<QUDA_STAGGERED_DSLASH>()) {
       getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
+      // the long link is a product of three unitary input links (scaled by u.LinkMax() if that exceeds one)
+      lng.setLinkBound(std::abs(coeff[1]) * std::pow(std::max(1.0, static_cast<double>(u.LinkMax())), 3));
       computeLongLink(lng, u, coeff[1]);
       getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
     } else {
@@ -64,6 +67,25 @@ namespace quda
       gParam.create = QUDA_NULL_FIELD_CREATE;
       GaugeField staple(gParam);
       GaugeField staple1(gParam);
+
+      // A priori bounds on the fields written below, assuming unitary
+      // input links (scaled by u.LinkMax() if that exceeds one), so a
+      // product of k links has elements bounded by m^k with m >= 1.
+      // Each staple kernel call sums the forward and backward staple,
+      // so the saved 3-link staple is a sum of 2 products, and the
+      // saved 5-link staple a sum of 4.  The fat link bound follows
+      // the order of accumulation (the Lepage term includes 6 retraced
+      // paths, cancelled by the one-link coefficient), so it bounds
+      // all partial sums too.
+      {
+        const double m = std::max(1.0, static_cast<double>(u.LinkMax()));
+        staple.setLinkBound(2 * m * m * m);
+        staple1.setLinkBound(4 * std::pow(m, 5));
+        const double fat_bound = std::abs(coeff[0] - 6.0 * coeff[5]) * m + 6 * std::abs(coeff[2]) * std::pow(m, 3)
+          + 24 * std::abs(coeff[3]) * std::pow(m, 5) + 48 * std::abs(coeff[4]) * std::pow(m, 7)
+          + 12 * std::abs(coeff[5]) * std::pow(m, 5);
+        fat.setLinkBound(fat_bound);
+      }
 
       if (((fat.X()[0] % 2 != 0) || (fat.X()[1] % 2 != 0) || (fat.X()[2] % 2 != 0) || (fat.X()[3] % 2 != 0))
           && (u.Reconstruct() != QUDA_RECONSTRUCT_NO)) {
