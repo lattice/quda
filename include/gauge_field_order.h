@@ -1127,7 +1127,7 @@ namespace quda {
       real scale;
       real scale_inv;
       Reconstruct(const GaugeField &u) :
-        scale(is_fixed ? static_cast<real>(u.LinkMax()) : static_cast<real>(1.0)),
+        scale(is_fixed && u.LinkMax() > 0.0 ? static_cast<real>(u.LinkMax()) : static_cast<real>(1.0)),
         scale_inv(is_fixed ? static_cast<real>(1.0) / scale : static_cast<real>(1.0))
       {
       }

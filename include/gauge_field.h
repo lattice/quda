@@ -399,6 +399,37 @@ namespace quda {
     real_t iMu() const { return i_mu; }
 
     const real_t &LinkMax() const { return fat_link_max; }
+
+    /** Headroom factor applied to a priori link bounds */
+    static constexpr double link_bound_headroom = 1.0 + 1.0 / 1024.0;
+
+    /**
+       @brief Set the maximum magnitude of any element of this field
+       from an a priori bound, prior to the field being written by a
+       kernel.  This sets the scale used by fixed-point storage
+       (half/quarter precision, and fp32 with BITPACK_GAUGE), so it
+       must bound every value written to the field, including any
+       partial sums.  A small headroom factor is applied to absorb
+       rounding (e.g., unitary matrices computed in finite precision
+       may have elements fractionally larger than one).
+       @param[in] bound The a priori bound on max |U_ij|
+    */
+    void setLinkBound(real_t bound) { fat_link_max = bound * link_bound_headroom; }
+
+    /**
+       @return Whether this field is stored in fixed point scaled by
+       the link bound (half/quarter precision, or fp32 with
+       BITPACK_GAUGE), so that a priori bounds must be maintained
+    */
+    bool fixedPointStorage() const
+    {
+#ifdef BITPACK_GAUGE
+      return precision <= QUDA_SINGLE_PRECISION;
+#else
+      return precision < QUDA_SINGLE_PRECISION;
+#endif
+    }
+
     int Nface() const { return nFace; }
 
     /**

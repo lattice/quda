@@ -1306,7 +1306,10 @@ namespace quda {
     GaugeFieldParam param = param_.init ? param_ : GaugeFieldParam(*this);
     param.create = QUDA_REFERENCE_FIELD_CREATE;
     param.gauge = gauge.data();
-    return GaugeField(param);
+    GaugeField alias(param);
+    // an alias reads the same storage, so it must decode fixed-point values with the same scale
+    if (alias.precision == precision) alias.fat_link_max = fat_link_max;
+    return alias;
   }
 
   // helper for creating extended gauge fields
