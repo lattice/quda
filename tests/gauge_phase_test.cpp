@@ -339,6 +339,7 @@ TEST_P(GaugePhaseTest, extended_remove)
 {
   const auto [prec, type, t_boundary, link_type] = GetParam();
   if (!quda::is_enabled(prec)) GTEST_SKIP();
+  if (odd_partitioned_dim()) GTEST_SKIP() << "the extended ghost exchange needs even local dimensions when partitioned";
   const auto u = random_field(prec, t_boundary, link_type);
   quda::GaugeField plain(field_param(QUDA_CUDA_FIELD_LOCATION, prec, type, t_boundary, link_type));
   plain.copy(u);
@@ -395,6 +396,7 @@ TEST_P(GaugePhaseInterfaceTest, gauge_force)
 {
   const auto [prec, type] = GetParam();
   if (!quda::is_enabled(prec)) GTEST_SKIP();
+  if (odd_partitioned_dim()) GTEST_SKIP() << "the extended ghost exchange needs even local dimensions when partitioned";
   const auto u = random_field(prec, QUDA_ANTI_PERIODIC_T);
   const auto plain = gauge_force(u, QUDA_STAGGERED_PHASE_NO, QUDA_PERIODIC_T, false);
   const auto phased = gauge_force(host_phased(u, type, QUDA_ANTI_PERIODIC_T), type, QUDA_ANTI_PERIODIC_T, true);

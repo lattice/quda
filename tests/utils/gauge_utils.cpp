@@ -61,6 +61,8 @@ template <typename real> struct ApplyGaugeTemporalBCs {
   {
     const auto gauge = typed_ptr_array<real *>(gauge_);
     if (t_boundary == QUDA_ANTI_PERIODIC_T && last_node_in_t()) {
+      // the last three global time slices of long links must all be on the last rank in t
+      if (three_link && Z[3] < 3) errorQuda("Long links need a local t extent of at least 3, not %d", Z[3]);
       int lower_bound = (Z[0] / 2) * Z[1] * Z[2];
       lower_bound *= three_link ? (Z[3] - 3) : (Z[3] - 1);
 #pragma omp parallel for
@@ -218,7 +220,7 @@ void applyGaugeLongLinkScaling(void *const *gauge, int Vh, double tadpole_coeff,
 }
 
 /**
- * @brief Get the staggered phase (without boundary conditions) for a given coordinate and phase type.
+ * @brief Get the staggered phase for a given coordinate and phase type, evaluated at the site's global coordinates
  *
  * @tparam real Floating point type of the gauge field
  * @param[in] x Local x coordinate
@@ -229,7 +231,6 @@ void applyGaugeLongLinkScaling(void *const *gauge, int Vh, double tadpole_coeff,
  * @param[in] dim Gauge link direction
  * @param[in] t_boundary Temporal boundary conditions
  * @param[in] phase_type Staggered phase type
- * @param
  */
 template <typename real>
 real getStaggeredPhase(int x, int y, int z, int t, const int X[], int dim,
@@ -237,6 +238,12 @@ real getStaggeredPhase(int x, int y, int z, int t, const int X[], int dim,
                        QudaStaggeredPhase phase_type = QUDA_STAGGERED_PHASE_MILC)
 {
   real t_boundary_factor = (last_node_in_t() && t == (X[3] - 1)) ? t_boundary : 1;
+
+  // the phases differ between local and global coordinates when a partitioned local dimension is odd
+  x += quda::comm_coord(0) * X[0];
+  y += quda::comm_coord(1) * X[1];
+  z += quda::comm_coord(2) * X[2];
+  t += quda::comm_coord(3) * X[3];
 
   real phase = 1.0;
   if (phase_type == QUDA_STAGGERED_PHASE_NO) {

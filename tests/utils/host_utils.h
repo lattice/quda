@@ -106,6 +106,13 @@ constexpr bool is_enabled_laplace()
  */
 bool last_node_in_t();
 
+/**
+ * @brief Specify if the local lattice is odd in a partitioned dimension
+ *
+ * @return True if a partitioned dimension of the local lattice is odd, false otherwise
+ */
+bool odd_partitioned_dim();
+
 // Set some basic parameters via command line or use defaults
 // Implemented in set_params.cpp
 void setQudaStaggeredDefaultInvTestParams();

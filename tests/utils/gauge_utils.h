@@ -98,8 +98,8 @@ void applyGaugeTemporalBCs(quda::GaugeField &gauge, QudaTboundary t_boundary);
 void applyGaugeImaginaryChemicalPotential(void *const *gauge, int Vh, double i_mu, QudaPrecision precision);
 
 /**
- * @brief Apply staggered phases to a QDP-ordered gauge field, in all four directions, without the t boundary sign,
- * which applyGaugeTemporalBCs applies
+ * @brief Apply staggered phases to a QDP-ordered gauge field, in all four directions, at each site's global
+ * coordinates, without the t boundary sign, which applyGaugeTemporalBCs applies
  *
  * @param[out] gauge Generated QDP-ordered gauge field
  * @param[in] Vh One-half of the local volume
@@ -111,8 +111,9 @@ void applyGaugeStaggeredPhase(void *const *gauge, int Vh, const int X[], QudaPre
                               QudaStaggeredPhase phase_type = QUDA_STAGGERED_PHASE_MILC);
 
 /**
- * @brief Apply staggered phases to a host gauge field of any order, in all four directions, without the t boundary
- * sign, which applyGaugeTemporalBCs applies; a field in another order than QDP goes through a QDP copy
+ * @brief Apply staggered phases to a host gauge field of any order, in all four directions, at each site's global
+ * coordinates, without the t boundary sign, which applyGaugeTemporalBCs applies; a field in another order than QDP
+ * goes through a QDP copy
  *
  * @param[in,out] gauge The host gauge field, not extended
  * @param[in] phase_type Staggered phase type: MILC, TIFR or CHROMA

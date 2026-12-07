@@ -535,6 +535,13 @@ bool last_node_in_t()
 #endif
 }
 
+bool odd_partitioned_dim()
+{
+  for (int d = 0; d < 4; d++)
+    if (quda::comm_dim_partitioned(d) && Z[d] % 2 != 0) return true;
+  return false;
+}
+
 int index_4d_cb_from_coordinate_4d(const int coordinate[4], const int dim[4])
 {
   return (((coordinate[3] * dim[2] + coordinate[2]) * dim[1] + coordinate[1]) * dim[0] + coordinate[0]) >> 1;
