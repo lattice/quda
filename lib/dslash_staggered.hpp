@@ -9,6 +9,7 @@
 
 #include <dslash_policy.hpp>
 #include <kernels/dslash_staggered.cuh>
+#include <dslash_staggered_local.hpp>
 
 /**
    This is a staggered Dirac operator
@@ -45,7 +46,7 @@ namespace quda
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon_u> struct StaggeredApply {
     StaggeredApply(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                    cvector_ref<const ColorSpinorField> &x, const GaugeField &U, real_t a, int parity, bool dagger,
-                   const int *comm_override, TimeProfile &profile)
+                   const int *comm_override, StaggeredLocalType local, TimeProfile &profile)
     {
       constexpr int nDim = 4;
       constexpr bool improved = false;
@@ -58,7 +59,11 @@ namespace quda
             out, in, halo, U, U, a, x, parity, dagger, comm_override);
           Staggered<decltype(arg)> staggered(arg, out, in, halo, U);
 
-          dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+          if (local == StaggeredLocalType::NONE) {
+            dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+          } else {
+            applyStaggeredLocal(staggered, halo, local);
+          }
         } else {
           errorQuda("MILC interface has not been built so MILC phase staggered fermions not enabled");
         }
@@ -68,7 +73,11 @@ namespace quda
             out, in, halo, U, U, a, x, parity, dagger, comm_override);
           Staggered<decltype(arg)> staggered(arg, out, in, halo, U);
 
-          dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+          if (local == StaggeredLocalType::NONE) {
+            dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+          } else {
+            applyStaggeredLocal(staggered, halo, local);
+          }
         } else {
           errorQuda("TIFR interface has not been built so TIFR phase taggered fermions not enabled");
         }

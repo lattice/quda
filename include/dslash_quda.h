@@ -844,6 +844,50 @@ namespace quda
                               int parity, bool dagger, const int *comm_override, TimeProfile &profile);
 
   /**
+     @brief How a staggered dslash treats hops that leave the rank:
+     NONE exchanges the halo as usual, DIRICHLET drops these hops,
+     and LOCAL_HALO replaces the received halo with D applied to the
+     local sites of x, so that out-and-back paths are included.
+  */
+  enum class StaggeredLocalType { NONE, DIRICHLET, LOCAL_HALO };
+
+  /**
+     @brief Apply the staggered dslash operator to a color-spinor
+     field with zero Dirichlet boundaries on each rank.
+     @param[out] out Result color-spinor field
+     @param[in] in Input color-spinor field
+     @param[in] U Gauge-Link (1-link or fat-link)
+     @param[in] a xpay parameter (set to 0.0 for non-xpay version)
+     @param[in] x Vector field we accumulate onto to, and from which the local halo is built
+     @param[in] parity parity parameter
+     @param[in] dagger Whether we are applying the dagger or not
+     @param[in] local Whether to build the halo from x (LOCAL_HALO) or drop it (DIRICHLET)
+     @param[in] profile Timer used to profile operator application
+  */
+  void ApplyStaggeredLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                           const GaugeField &U, real_t a, cvector_ref<const ColorSpinorField> &x, int parity,
+                           bool dagger, StaggeredLocalType local, TimeProfile &profile);
+
+  /**
+     @brief Apply the improved staggered dslash operator to a
+     color-spinor field with zero Dirichlet boundaries on each rank.
+     @param[out] out Result color-spinor field
+     @param[in] in Input color-spinor field
+     @param[in] U Gauge-Link (1-link or fat-link)
+     @param[in] L Long-Links for asqtad
+     @param[in] a xpay parameter (set to 0.0 for non-xpay version)
+     @param[in] x Vector field we accumulate onto to, and from which the local halo is built
+     @param[in] parity parity parameter
+     @param[in] dagger Whether we are applying the dagger or not
+     @param[in] local Whether to build the halo from x (LOCAL_HALO) or drop it (DIRICHLET)
+     @param[in] profile Timer used to profile operator application
+  */
+  void ApplyImprovedStaggeredLocal(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                   const GaugeField &U, const GaugeField &L, real_t a,
+                                   cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
+                                   StaggeredLocalType local, TimeProfile &profile);
+
+  /**
      @brief Apply the 2-link staggered operator to a color-spinor field.
      @param[out] out Result color-spinor field set
      @param[in] in Input color-spinor field set

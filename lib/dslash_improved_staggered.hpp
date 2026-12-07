@@ -10,6 +10,7 @@
 
 #include <dslash_policy.hpp>
 #include <kernels/dslash_staggered.cuh>
+#include <dslash_staggered_local.hpp>
 
 /**
    This is a staggered Dirac operator
@@ -148,7 +149,8 @@ namespace quda
   template <typename Float, int nColor, typename DDArg, QudaReconstructType recon_l> struct ImprovedStaggeredApply {
     ImprovedStaggeredApply(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                            cvector_ref<const ColorSpinorField> &x, const GaugeField &L, const GaugeField &U, real_t a,
-                           int parity, bool dagger, const int *comm_override, TimeProfile &profile)
+                           int parity, bool dagger, const int *comm_override, StaggeredLocalType local,
+                           TimeProfile &profile)
     {
       constexpr int nDim = 4;
       constexpr bool improved = true;
@@ -158,7 +160,11 @@ namespace quda
       StaggeredArg<Float, nColor, nDim, DDArg, recon_u, recon_l, improved> arg(out, in, halo, U, L, a, x, parity,
                                                                                dagger, comm_override);
       Staggered<decltype(arg)> staggered(arg, out, in, halo, U, L);
-      dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+      if (local == StaggeredLocalType::NONE) {
+        dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
+      } else {
+        applyStaggeredLocal(staggered, halo, local);
+      }
     }
   };
 
