@@ -100,20 +100,14 @@ namespace quda {
   {
     assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
-    auto tmp = getFieldTmp(out.Even());
+    auto tmp = getFieldTmp(out);
 
-    // the operator is Hermitian, so the dagger setting is ignored
-    // even
-    ApplyStaggeredLocal(tmp, in.Even(), *gauge, 0., in.Even(), QUDA_ODD_PARITY, QUDA_DAG_NO,
-                        StaggeredLocalType::DIRICHLET, profile);
-    localXpay(out.Even(), tmp, *gauge, 4 * mass * mass, in.Even(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
-              StaggeredLocalType::LOCAL_HALO, profile);
-
-    // odd
-    ApplyStaggeredLocal(tmp, in.Odd(), *gauge, 0., in.Odd(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
-                        StaggeredLocalType::DIRICHLET, profile);
-    localXpay(out.Odd(), tmp, *gauge, 4 * mass * mass, in.Odd(), QUDA_ODD_PARITY, QUDA_DAG_NO,
-              StaggeredLocalType::LOCAL_HALO, profile);
+    // the operator is Hermitian, so the dagger setting is ignored, and since
+    // D^2 does not mix parities, both parities are applied at once
+    ApplyStaggeredLocal(tmp, in, *gauge, 0., in, QUDA_INVALID_PARITY, QUDA_DAG_NO, StaggeredLocalType::DIRICHLET,
+                        profile);
+    localXpay(out, tmp, *gauge, 4 * mass * mass, in, QUDA_INVALID_PARITY, QUDA_DAG_NO, StaggeredLocalType::LOCAL_HALO,
+              profile);
   }
 
   void DiracStaggered::prepare(cvector_ref<ColorSpinorField> &sol, cvector_ref<ColorSpinorField> &src,

@@ -107,19 +107,13 @@ namespace quda {
   {
     assertNoDD(out, in); // TODO: DD not supported yet
     checkFullSpinor(out, in);
-    auto tmp = getFieldTmp(out.Even());
+    auto tmp = getFieldTmp(out);
 
-    // the operator is Hermitian, so the dagger setting is ignored
-    // even
-    ApplyImprovedStaggeredLocal(tmp, in.Even(), *fatGauge, *longGauge, 0., in.Even(), QUDA_ODD_PARITY, QUDA_DAG_NO,
+    // the operator is Hermitian, so the dagger setting is ignored, and since
+    // D^2 does not mix parities, both parities are applied at once
+    ApplyImprovedStaggeredLocal(tmp, in, *fatGauge, *longGauge, 0., in, QUDA_INVALID_PARITY, QUDA_DAG_NO,
                                 StaggeredLocalType::DIRICHLET, profile);
-    localXpay(out.Even(), tmp, *fatGauge, *longGauge, 4 * mass * mass, in.Even(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
-              StaggeredLocalType::LOCAL_HALO, profile);
-
-    // odd
-    ApplyImprovedStaggeredLocal(tmp, in.Odd(), *fatGauge, *longGauge, 0., in.Odd(), QUDA_EVEN_PARITY, QUDA_DAG_NO,
-                                StaggeredLocalType::DIRICHLET, profile);
-    localXpay(out.Odd(), tmp, *fatGauge, *longGauge, 4 * mass * mass, in.Odd(), QUDA_ODD_PARITY, QUDA_DAG_NO,
+    localXpay(out, tmp, *fatGauge, *longGauge, 4 * mass * mass, in, QUDA_INVALID_PARITY, QUDA_DAG_NO,
               StaggeredLocalType::LOCAL_HALO, profile);
   }
 
