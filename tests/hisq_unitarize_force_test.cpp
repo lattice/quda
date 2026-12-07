@@ -69,6 +69,12 @@ static void hisq_force_init()
 
   cudaFatLink->copy(*cpuFatLink);
   cudaOprod->copy(*cpuOprod);
+
+  // The device copies round to the storage format (e.g., bit-packed fp32 fixed point). Hand the reference exactly
+  // the inputs the device holds, so the comparison measures the kernel alone rather than that rounding amplified
+  // by the unitarization.
+  cpuFatLink->copy(*cudaFatLink);
+  cpuOprod->copy(*cudaOprod);
 }
 
 static void hisq_force_end()

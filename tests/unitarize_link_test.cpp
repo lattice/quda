@@ -156,6 +156,10 @@ static int unitarize_link_test(int &test_rc)
     computeKSLinkQuda(fatlink, NULL, NULL, inlink, act_path_coeff, &qudaGaugeParam);
 
     cudaFatLink->copy(*cpuFatLink);
+    // Copying to the device re-encodes fixed-point storage (e.g., bit-packed fp32) at the device field's own
+    // scale. Hand the reference exactly the links the device holds, so the comparison measures the
+    // unitarization alone rather than that rounding amplified by it.
+    cpuFatLink->copy(*cudaFatLink);
   }
 
   quda::setUnitarizeLinksConstants(unitarize_eps, max_allowed_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
