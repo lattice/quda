@@ -392,7 +392,13 @@ constexpr int getNegLog10Tolerance(QudaPrecision prec)
   switch (prec) {
   case QUDA_QUARTER_PRECISION: return 1;
   case QUDA_HALF_PRECISION: return 3;
+#if defined(BITPACK_SPINOR) && defined(BITPACK_GAUGE)
+  // fp32 storage is 32-bit fixed point (gauge) and 30-bit block floating point (spinor), with double compute.
+  // 7 fails: hisq_stencil deviates by about 1e-6 (checked at 10x) and the hisq_end_to_end force checks reach level 6
+  case QUDA_SINGLE_PRECISION: return 6;
+#else
   case QUDA_SINGLE_PRECISION: return 4;
+#endif
   case QUDA_DOUBLE_PRECISION: return 11;
   case QUDA_INVALID_PRECISION: return 0;
   }
