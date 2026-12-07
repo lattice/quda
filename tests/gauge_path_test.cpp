@@ -85,10 +85,13 @@ static double force_deviation;
 static double loop_deviation;
 static double plaq_deviation;
 
-using force_test_t = ::testing::tuple<QudaPrecision, bool>;
+// precision, whether to compute the force (else a path), whether to use the resident momentum
+using force_test_t = ::testing::tuple<QudaPrecision, bool, bool>;
 
 // The same function is used to test computePath.
 // If compute_force is false then a path is computed
+// If resident is true then the force is applied to the resident momentum
+// (use_resident_mom), which is then downloaded for verification
 void gauge_force_test(force_test_t test_param)
 {
   int max_length = 6;
@@ -98,6 +101,8 @@ void gauge_force_test(force_test_t test_param)
 
   gauge_param.cuda_prec = ::testing::get<0>(test_param);
   bool compute_force = ::testing::get<1>(test_param);
+  bool resident = ::testing::get<2>(test_param);
+  if (resident && !compute_force) errorQuda("The resident momentum test requires compute_force");
 
   gauge_param.gauge_order = gauge_order;
   gauge_param.t_boundary = QUDA_PERIODIC_T;
@@ -204,6 +209,26 @@ void gauge_force_test(force_test_t test_param)
       computeGaugePathQuda(mom, sitelink, input_path_buf, length, loop_coeff_d, num_paths, max_length, eb3, &gauge_param);
     host_timer.stop();
     time_sec += host_timer.last();
+  }
+  if (resident) {
+    // Repeat the update on the resident momentum: upload it, apply the force through
+    // use_resident_mom (which operates on an alias of the resident field), then download it.
+    // This checks that an update applied to the resident field through its alias is the one returned.
+    Mom_.copy(Mom_ref_milc);
+    QudaGaugeParam mom_param = gauge_param;
+    mom_param.make_resident_mom = 1;
+    mom_param.return_result_mom = 0;
+    momResidentQuda(mom, &mom_param);
+
+    QudaGaugeParam force_param = gauge_param;
+    force_param.use_resident_mom = 1;
+    force_param.make_resident_mom = 1;
+    force_param.return_result_mom = 0;
+    computeGaugeForceQuda(mom, sitelink, input_path_buf, length, loop_coeff_d, num_paths, max_length, eb3, &force_param);
+
+    mom_param.make_resident_mom = 0;
+    mom_param.return_result_mom = 1;
+    momResidentQuda(mom, &mom_param);
   }
   if (gauge_order == QUDA_QDP_GAUGE_ORDER) Mom_milc.copy(Mom_qdp);
 
@@ -442,12 +467,19 @@ TEST_P(GaugeLoopTest, verify)
 using ::testing::Combine;
 using ::testing::Values;
 
+static std::string gauge_path_test_name(testing::TestParamInfo<force_test_t> param)
+{
+  return std::string(get_prec_str(testing::get<0>(param.param))) + "_"
+    + (::testing::get<1>(param.param) ? "force" : "path") + (::testing::get<2>(param.param) ? "_resident" : "");
+}
+
 INSTANTIATE_TEST_SUITE_P(GaugePathTest, GaugePathTest,
-                         Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION),
-                                 Values(true, false)),
-                         [](testing::TestParamInfo<force_test_t> param) {
-                           return std::string(get_prec_str(testing::get<0>(param.param))) +
-                             "_" + (::testing::get<1>(param.param) ? "force" : "path"); });
+                         Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION), Values(true, false), Values(false)),
+                         gauge_path_test_name);
+
+INSTANTIATE_TEST_SUITE_P(GaugeForceResidentTest, GaugePathTest,
+                         Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION), Values(true), Values(true)),
+                         gauge_path_test_name);
 
 INSTANTIATE_TEST_SUITE_P(GaugeLoopTest, GaugeLoopTest,
                          Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION)),
@@ -502,8 +534,9 @@ int main(int argc, char **argv)
     test_rc = RUN_ALL_TESTS();
     if (test_rc != 0) warningQuda("Tests failed");
   } else {
-    gauge_force_test({prec, true});
-    gauge_force_test({prec, false});
+    gauge_force_test({prec, true, false});
+    gauge_force_test({prec, false, false});
+    gauge_force_test({prec, true, true});
     gauge_loop_test({prec});
   }
 
