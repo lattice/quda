@@ -1,77 +1,108 @@
 #pragma once
 
-#include <tunable_nd.h>
+#include <dslash.h>
 #include <dslash_quda.h>
 #include <kernels/dslash_staggered_local.cuh>
 
 namespace quda
 {
 
-  template <typename Arg> class StaggeredLocalHalo : public TunableKernel3D
+  /**
+     @brief Driver for the out-and-back paths of the rank-local
+     staggered dslash through the ghost sites, which are accumulated
+     onto the result of the interior kernel by a kernel over the lines
+     in each partitioned dimension, with no halo.
+  */
+  template <typename Arg> class StaggeredLocalHalo : public Dslash<staggered_local_halo, Arg>
   {
-    const Arg &arg;
-    const ColorSpinorField &halo;
-    unsigned int minThreads() const override { return arg.threads; }
+    using Dslash = Dslash<staggered_local_halo, Arg>;
+    using Dslash::arg;
+    using Dslash::halo;
+    using Dslash::in;
+    const GaugeField &U;
+    const GaugeField &L;
 
   public:
-    StaggeredLocalHalo(const Arg &arg, const ColorSpinorField &halo) :
-      TunableKernel3D(halo, (halo.X(4) + Arg::n_src_tile - 1) / Arg::n_src_tile, arg.nParity), arg(arg), halo(halo)
+    StaggeredLocalHalo(Arg &arg, cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                       const ColorSpinorField &halo, const GaugeField &U, const GaugeField &L) :
+      Dslash(arg, out, in, halo), U(U), L(L)
     {
-      strcat(aux, Arg::improved ? ",improved" : ",naive");
-      strcat(aux, ",n_rhs_tile=");
-      char tile_str[16];
-      i32toa(tile_str, Arg::n_src_tile);
-      strcat(aux, tile_str);
-      if constexpr (dslash_double_store()) strcat(aux, ",double_store");
-      strcat(aux, comm_dim_partitioned_string());
-      apply(device::get_default_stream());
     }
 
     void apply(const qudaStream_t &stream) override
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      StaggeredLocalHaloArg<Arg> local_arg(arg);
-      void *ghost[8] = {};
-      for (int dim = 0; dim < 4; dim++)
-        for (int dir = 0; dir < 2; dir++)
-          ghost[2 * dim + dir] = const_cast<char *>(static_cast<const char *>(halo.Ghost2())) + halo.GhostOffset(dim, dir);
-      local_arg.arg.halo.resetGhost(ghost, halo.SiteSubset());
-      launch<staggered_local_halo>(tp, stream, local_arg);
+      Dslash::template setParam<Arg::improved>(tp, U, L);
+      // operator is anti-Hermitian so do not instantiate dagger
+      if (arg.xpay)
+        launch<true>(tp, stream);
+      else
+        launch<false>(tp, stream);
     }
 
+    template <bool xpay> void launch(TuneParam &tp, const qudaStream_t &stream)
+    {
+      switch (arg.kernel_type) {
+      case EXTERIOR_KERNEL_X:
+        Dslash::template launch<packStaggeredShmem, false, xpay, EXTERIOR_KERNEL_X>(tp, stream);
+        break;
+      case EXTERIOR_KERNEL_Y:
+        Dslash::template launch<packStaggeredShmem, false, xpay, EXTERIOR_KERNEL_Y>(tp, stream);
+        break;
+      case EXTERIOR_KERNEL_Z:
+        Dslash::template launch<packStaggeredShmem, false, xpay, EXTERIOR_KERNEL_Z>(tp, stream);
+        break;
+      case EXTERIOR_KERNEL_T:
+        Dslash::template launch<packStaggeredShmem, false, xpay, EXTERIOR_KERNEL_T>(tp, stream);
+        break;
+      default: errorQuda("Unexpected kernel type %d", arg.kernel_type);
+      }
+    }
+
+    /**
+       Each line of the improved operator has three long and one fat
+       link, three sites of x, and three output sites, with eight
+       matrix-vector products and the accumulation onto the output.  The
+       naive operator has one link, site of x and output site per line.
+    */
     long long flops() const override
     {
-      int mv_flops = (8 * halo.Ncolor() - 2) * halo.Ncolor();
-      long long sites = static_cast<long long>(arg.threads) * arg.nParity * halo.X(4);
-      // with the improved operator, one in three ghost slices also has a one-hop term
-      return (mv_flops + (Arg::improved ? (mv_flops + 2 * halo.Ncolor()) / 3 : 0)) * sites;
+      int mv_flops = (8 * in.Ncolor() - 2) * in.Ncolor();
+      int add_flops = 2 * in.Ncolor();
+      long long lines = static_cast<long long>(arg.threads) * arg.nParity * halo.X(4);
+      return (Arg::improved ? 8 * mv_flops + 6 * add_flops : 2 * mv_flops + add_flops) * lines;
     }
 
     long long bytes() const override
     {
-      int gauge_bytes = static_cast<int>(Arg::improved ? Arg::reconstruct_l : Arg::reconstruct_u) * halo.Precision();
-      int spinor_bytes = 2 * halo.Ncolor() * halo.Precision() + (isFixed<typename Arg::Float>::value ? sizeof(float) : 0);
-      long long sites = static_cast<long long>(arg.threads) * arg.nParity * halo.X(4);
-      long long bytes_ = (gauge_bytes + 2 * spinor_bytes) * sites;
-      if (Arg::improved)
-        bytes_ += (static_cast<int>(Arg::reconstruct_u) * halo.Precision() + spinor_bytes) * sites / 3;
-      return bytes_;
+      int fat_bytes = static_cast<int>(Arg::reconstruct_u) * in.Precision();
+      int long_bytes = static_cast<int>(Arg::reconstruct_l) * in.Precision();
+      int spinor_bytes = 2 * in.Ncolor() * in.Precision() + (isFixed<typename Arg::Float>::value ? sizeof(float) : 0);
+      long long lines = static_cast<long long>(arg.threads) * arg.nParity * halo.X(4);
+      return (Arg::improved ? fat_bytes + 3 * long_bytes + 9 * spinor_bytes : fat_bytes + 3 * spinor_bytes) * lines;
     }
   };
 
   /**
      @brief Apply a staggered dslash with zero Dirichlet boundaries on
      each rank, without any communication.  This runs the interior
-     kernel alone, and with LOCAL_HALO it then fills the halo with D
-     applied to the local sites of x and runs the fused exterior
-     kernel on it.
+     kernel of the given dslash, and with LOCAL_HALO it then
+     accumulates the out-and-back paths through the ghost sites, acting
+     on arg.x, onto the face sites of each partitioned dimension.
      @param[in,out] dslash The dslash to apply
+     @param[in] arg The dslash's parameter struct
+     @param[out] out The output fields
+     @param[in] in The input fields
      @param[in] halo The halo field of the dslash
-     @param[in] local Whether to build the halo from x or drop it
+     @param[in] U The (fat) gauge field
+     @param[in] L The long gauge field (aliases U for the naive operator)
+     @param[in] local Whether to include the out-and-back paths or drop them
   */
-  template <typename D> void applyStaggeredLocal(D &dslash, const ColorSpinorField &halo, StaggeredLocalType local)
+  template <typename D, typename Arg>
+  void applyStaggeredLocal(D &dslash, Arg &arg, cvector_ref<ColorSpinorField> &out,
+                           cvector_ref<const ColorSpinorField> &in, const ColorSpinorField &halo, const GaugeField &U,
+                           const GaugeField &L, StaggeredLocalType local)
   {
-    auto &arg = dslash.dslashParam;
     arg.kernel_type = INTERIOR_KERNEL;
     arg.threads = halo.getDslashConstant().volume_4d_cb;
     dslash.setShmem(0);
@@ -81,9 +112,14 @@ namespace quda
     for (int d = 0; d < 4; d++) partitioned = partitioned || arg.commDim[d];
     if (local != StaggeredLocalType::LOCAL_HALO || !partitioned) return;
 
-    dslash::setFusedParam(arg, dslash, halo);
-    StaggeredLocalHalo<std::remove_reference_t<decltype(arg)>> local_halo(arg, halo);
-    dslash.apply(device::get_default_stream());
+    // one kernel per dimension, so that the face sites shared between dimensions are updated in turn
+    StaggeredLocalHalo<Arg> local_halo(arg, out, in, halo, U, L);
+    for (int d = 0; d < 4; d++) {
+      if (!arg.commDim[d]) continue;
+      arg.kernel_type = static_cast<KernelType>(d);
+      arg.threads = 2 * halo.getDslashConstant().ghostFaceCB[d]; // one thread per line in dimension d
+      local_halo.apply(device::get_default_stream());
+    }
   }
 
 } // namespace quda

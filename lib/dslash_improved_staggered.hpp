@@ -163,7 +163,7 @@ namespace quda
       if (local == StaggeredLocalType::NONE) {
         dslash::DslashPolicyTune<decltype(staggered)> policy(staggered, out, in, halo, profile);
       } else {
-        applyStaggeredLocal(staggered, halo, local);
+        applyStaggeredLocal(staggered, arg, out, in, halo, U, L, local);
       }
     }
   };

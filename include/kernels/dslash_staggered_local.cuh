@@ -6,150 +6,174 @@ namespace quda
 {
 
   /**
-     @brief Wrapper arg for the local halo kernel, which runs over the
-     face sites of the partitioned dimensions in the same layout as
-     the fused exterior dslash kernel.
+     @brief Accumulate the out-and-back paths of a site onto the
+     result of the interior kernel, out = out -/+ dagger_scale * path,
+     where we subtract when doing xpay.
   */
-  template <typename Arg_> struct StaggeredLocalHaloArg : kernel_param<use_kernel_arg> {
-    using Arg = Arg_;
-    Arg arg;
-
-    StaggeredLocalHaloArg(const Arg &arg) :
-      kernel_param(dim3(arg.threads, (arg.dc.Ls + Arg::n_src_tile - 1) / Arg::n_src_tile, arg.nParity)), arg(arg)
-    {
-    }
-  };
+  template <bool xpay, typename Arg, typename Vector>
+  __device__ __host__ inline void accumulateLocalHalo(const Arg &arg, int src, int x_cb, int spinor_parity, Vector path)
+  {
+    const Vector out = arg.out[src](x_cb, spinor_parity);
+    path *= arg.dagger_scale;
+    arg.out[src](x_cb, spinor_parity) = xpay ? out - path : out + path;
+  }
 
   /**
-     @brief Fill the receive halo of a staggered dslash with D applied
-     to the local sites of x, in place of the halo received from
-     neighboring ranks.  Each thread takes a local site in the nFace
-     outermost slices and computes the halo at the ghost site nFace
-     hops away, which for the improved operator also gathers the
-     one-hop term when that ghost site is in the first ghost slice.
-     The link and halo indexing mirror the exterior kernel in
-     applyStaggered, so that the exterior kernel applied to this halo
-     gives the out-and-back paths through the ghost sites.  The halo
-     is always built with the undaggered D, independent of the dagger
-     setting used for the subsequent exterior kernel.
-  */
-  template <typename Arg_> struct staggered_local_halo {
-    using Arg = typename Arg_::Arg;
-    const Arg &arg;
-    constexpr staggered_local_halo(const Arg_ &arg) : arg(arg.arg) { }
-    static constexpr const char *filename() { return KERNEL_FILE; }
+     @brief The out-and-back paths of the rank-local staggered dslash
+     through the ghost sites in dimension d, which hop from a local
+     site to a ghost site and back to a local site, accumulated onto
+     the result of the interior kernel.
 
-    template <int d, int n_src_tile, typename Coord>
-    __device__ __host__ inline void apply(const Coord &coord, int src_idx, int parity)
+     Since the other neighbors of a ghost site are all ghost sites,
+     these paths stay on the line through the site in dimension d, so
+     each thread takes one such line and both of its faces.  The value
+     of the undaggered D x at each ghost site, restricted to the local
+     sites of x, is formed once in registers and applied to every
+     local site of the output parity it hops back to, which are the
+     sites at distance 1 and 3 from the rank boundary on one face and
+     the site at distance 2 on the other face when the local extent is
+     even.  The lines are ordered by the parity of their transverse
+     coordinates so that each warp takes the same faces.  Since the
+     lines of different dimensions share sites, this is launched once
+     per dimension.  The signs and the links follow the exterior kernel
+     in applyStaggered.
+  */
+  template <bool dummy, bool xpay, KernelType kernel_type, typename Arg> struct staggered_local_halo : dslash_default {
+
+    const Arg &arg;
+    template <typename Ftor> constexpr staggered_local_halo(const Ftor &ftor) : arg(ftor.arg) { }
+    static constexpr const char *filename() { return KERNEL_FILE; } // this file name - used for run-time compilation
+
+    template <KernelType mykernel_type, int n_src_tile>
+    __device__ __host__ __forceinline__ void apply(int idx, int src_idx, int parity)
     {
+      constexpr int d = static_cast<int>(mykernel_type);
+      static_assert(d >= 0 && d < 4, "staggered_local_halo is a single dimension exterior kernel");
       using real = typename mapper<typename Arg::Float>::type;
       using Vector = ColorSpinor<real, Arg::nColor, 1>;
       using Link = Matrix<complex<real>, Arg::nColor>;
-      constexpr int nFace = Arg::nFace;
-
       const int spinor_parity = arg.nParity == 2 ? parity : 0;
-      const int ghost_parity = arg.nParity == 2 ? 1 - parity : 0;
+      const auto *X = arg.dc.X;
 
-      array<Vector, n_src_tile> h;
-      int dir;
-      int ghost_idx;
+      // the transverse dimensions, fastest running first
+      constexpr int a = d == 0 ? 1 : 0;
+      constexpr int b = d <= 1 ? 2 : 1;
+      constexpr int c = d <= 2 ? 3 : 2;
 
-      if (coord[d] >= nFace) { // forwards face: the ghost site is coord + nFace
-        dir = 1;
-        ghost_idx = ghostFaceIndexStaggered<1>(coord, arg.dc.X, d, nFace);
-        if constexpr (Arg::improved) {
-          const Link L = dslash_double_store() ? static_cast<const Link>(arg.Lback.Ghost(d, ghost_idx, 1 - parity)) :
-                                                 static_cast<const Link>(arg.L(d, coord.x_cb, parity));
+      Coord<4> coord;
+      if (X[a] % 2 == 0) { // lines of even transverse parity first, then odd
+        const int half = static_cast<int>(arg.threads) / 2;
+        const int tp = idx >= half;
+        const int j = idx - tp * half;
+        const int jb = j / (X[a] / 2);
+        coord[b] = jb % X[b];
+        coord[c] = jb / X[b];
+        coord[a] = 2 * (j - jb * (X[a] / 2)) + ((tp + coord[b] + coord[c]) & 1);
+      } else {
+        const int jb = idx / X[a];
+        coord[a] = idx - jb * X[a];
+        coord[b] = jb % X[b];
+        coord[c] = jb / X[b];
+      }
+
+      const int stride[4] = {1, X[0], static_cast<int>(arg.dc.X2X1), static_cast<int>(arg.dc.X3X2X1)};
+      const int base = coord[a] * stride[a] + coord[b] * stride[b] + coord[c] * stride[c];
+      const int transverse_parity = (coord[a] + coord[b] + coord[c]) & 1;
+      auto site = [&](int k) { return (base + k * stride[d]) >> 1; };
+      auto is_output = [&](int k) { return ((transverse_parity + k) & 1) == parity; };
+
+      if constexpr (Arg::improved) {
+        // forwards face: the ghost sites X, X + 1 and X + 2 gather from X - 1, X - 2 and X - 3
+        if (is_output(X[d] - 1)) { // sites X - 1 and X - 3, through the ghost sites X and X + 2
+          coord[d] = X[d] - 1;
+          const int x1 = site(X[d] - 1);
+          const int x3 = site(X[d] - 3);
+          const Link U1 = arg.U(d, x1, parity, StaggeredPhase(coord, d, +1, arg));
+          const Link L1 = arg.L(d, x1, parity);
+          const Link L3 = arg.L(d, x3, parity);
 #pragma unroll
           for (auto s = 0; s < n_src_tile; s++) {
-            const Vector x = arg.x[src_idx + s](coord.x_cb, spinor_parity);
-            h[s] = mv_sub(conj(L), x, h[s]);
+            const Vector v1 = arg.x[src_idx + s](x1, spinor_parity);
+            const Vector v3 = arg.x[src_idx + s](x3, spinor_parity);
+            const Vector h0 = mv_sub(conj(L3), v3, -(conj(U1) * v1));
+            const Vector h2 = -(conj(L1) * v1);
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x1, spinor_parity, mv_add(L1, h2, U1 * h0));
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x3, spinor_parity, L3 * h0);
           }
-
-          if (coord[d] == arg.dc.X[d] - nFace) { // the ghost site is also one hop from coord + 2
-            auto coord2 = coord;
-            coord2[d] += 2;
-            coord2.x_cb = linkIndexP2(coord, arg.dc.X, d);
-            const int ghost_idx1 = ghostFaceIndexStaggered<1>(coord2, arg.dc.X, d, 1);
-            const Link U = dslash_double_store() ?
-              static_cast<const Link>(arg.Uback.Ghost(d, ghost_idx1, 1 - parity, StaggeredPhase(coord2, d, +1, arg))) :
-              static_cast<const Link>(arg.U(d, coord2.x_cb, parity, StaggeredPhase(coord2, d, +1, arg)));
-#pragma unroll
-            for (auto s = 0; s < n_src_tile; s++) {
-              const Vector x = arg.x[src_idx + s](coord2.x_cb, spinor_parity);
-              h[s] = mv_sub(conj(U), x, h[s]);
-            }
-          }
-        } else {
-          const Link U = dslash_double_store() ?
-            static_cast<const Link>(arg.Uback.Ghost(d, ghost_idx, 1 - parity, StaggeredPhase(coord, d, +1, arg))) :
-            static_cast<const Link>(arg.U(d, coord.x_cb, parity, StaggeredPhase(coord, d, +1, arg)));
+        } else { // site X - 2, through the ghost site X + 1
+          const int x2 = site(X[d] - 2);
+          const Link L2 = arg.L(d, x2, parity);
 #pragma unroll
           for (auto s = 0; s < n_src_tile; s++) {
-            const Vector x = arg.x[src_idx + s](coord.x_cb, spinor_parity);
-            h[s] = mv_sub(conj(U), x, h[s]);
+            const Vector v2 = arg.x[src_idx + s](x2, spinor_parity);
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x2, spinor_parity, L2 * -(conj(L2) * v2));
           }
         }
-      } else { // backwards face: the ghost site is coord - nFace
-        dir = 0;
-        ghost_idx = ghostFaceIndexStaggered<0>(coord, arg.dc.X, d, 1);
-        if constexpr (Arg::improved) {
-          const Link L = arg.L.Ghost(d, ghost_idx, 1 - parity);
-#pragma unroll
-          for (auto s = 0; s < n_src_tile; s++) {
-            const Vector x = arg.x[src_idx + s](coord.x_cb, spinor_parity);
-            h[s] = mv_add(L, x, h[s]);
-          }
 
-          if (coord[d] == nFace - 1) { // the ghost site is also one hop from coord - 2
-            auto coord2 = coord;
-            coord2[d] -= 2;
-            coord2.x_cb = linkIndexM2(coord, arg.dc.X, d);
-            const int ghost_idx1 = ghostFaceIndexStaggered<0>(coord2, arg.dc.X, d, 1);
-            const Link U = arg.U.Ghost(d, ghost_idx1, 1 - parity, StaggeredPhase(coord2, d, -1, arg));
-#pragma unroll
-            for (auto s = 0; s < n_src_tile; s++) {
-              const Vector x = arg.x[src_idx + s](coord2.x_cb, spinor_parity);
-              h[s] = mv_add(U, x, h[s]);
-            }
-          }
-        } else {
-          const Link U = arg.U.Ghost(d, ghost_idx, 1 - parity, StaggeredPhase(coord, d, -1, arg));
+        // backwards face: the ghost sites -1, -2 and -3 gather from 0, 1 and 2
+        if (is_output(0)) { // sites 0 and 2, through the ghost sites -1 and -3
+          coord[d] = 0;
+          const int x0 = site(0);
+          const int x2 = site(2);
+          const int ghost1 = ghostFaceIndexStaggered<0>(coord, X, d, 1); // fat link at -1, long link at -3
+          const int ghost3 = ghostFaceIndexStaggered<0>(coord, X, d, 3); // long link at -1
+          const Link U1 = arg.U.Ghost(d, ghost1, 1 - parity, StaggeredPhase(coord, d, -1, arg));
+          const Link L1 = arg.L.Ghost(d, ghost3, 1 - parity);
+          const Link L3 = arg.L.Ghost(d, ghost1, 1 - parity);
 #pragma unroll
           for (auto s = 0; s < n_src_tile; s++) {
-            const Vector x = arg.x[src_idx + s](coord.x_cb, spinor_parity);
-            h[s] = mv_add(U, x, h[s]);
+            const Vector v0 = arg.x[src_idx + s](x0, spinor_parity);
+            const Vector v2 = arg.x[src_idx + s](x2, spinor_parity);
+            const Vector h1 = mv_add(L1, v2, U1 * v0);
+            const Vector h3 = L3 * v0;
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x0, spinor_parity, -mv_add(conj(L3), h3, conj(U1) * h1));
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x2, spinor_parity, -(conj(L1) * h1));
+          }
+        } else { // site 1, through the ghost site -2
+          coord[d] = 1;
+          const int x1 = site(1);
+          const Link L2 = arg.L.Ghost(d, ghostFaceIndexStaggered<0>(coord, X, d, 1), 1 - parity);
+#pragma unroll
+          for (auto s = 0; s < n_src_tile; s++) {
+            const Vector v1 = arg.x[src_idx + s](x1, spinor_parity);
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x1, spinor_parity, -(conj(L2) * (L2 * v1)));
+          }
+        }
+      } else {
+        if (is_output(X[d] - 1)) { // site X - 1, through the ghost site X
+          coord[d] = X[d] - 1;
+          const int x1 = site(X[d] - 1);
+          const Link U1 = arg.U(d, x1, parity, StaggeredPhase(coord, d, +1, arg));
+#pragma unroll
+          for (auto s = 0; s < n_src_tile; s++) {
+            const Vector v1 = arg.x[src_idx + s](x1, spinor_parity);
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x1, spinor_parity, U1 * -(conj(U1) * v1));
+          }
+        }
+
+        if (is_output(0)) { // site 0, through the ghost site -1
+          coord[d] = 0;
+          const int x0 = site(0);
+          const Link U1
+            = arg.U.Ghost(d, ghostFaceIndexStaggered<0>(coord, X, d, 1), 1 - parity, StaggeredPhase(coord, d, -1, arg));
+#pragma unroll
+          for (auto s = 0; s < n_src_tile; s++) {
+            const Vector v0 = arg.x[src_idx + s](x0, spinor_parity);
+            accumulateLocalHalo<xpay>(arg, src_idx + s, x0, spinor_parity, -(conj(U1) * (U1 * v0)));
           }
         }
       }
-
-#pragma unroll
-      for (auto s = 0; s < n_src_tile; s++)
-        arg.halo.Ghost(d, dir, ghost_idx + (src_idx + s) * arg.dc.ghostFaceCB[d], ghost_parity) = h[s];
     }
 
-    template <int n_src_tile> __device__ __host__ inline void apply(int idx, int src_idx, int parity)
+    template <KernelType mykernel_type = kernel_type, int n_src_tile = Arg::n_src_tile>
+    __device__ __host__ __forceinline__ void operator()(int idx, int src_idx_block_, int parity)
     {
-      int d;
-      const auto coord = getCoords<QUDA_4D_PC, EXTERIOR_KERNEL_ALL, Arg>(arg, idx, 0, parity, d);
-      switch (d) {
-      case 0: apply<0, n_src_tile>(coord, src_idx, parity); break;
-      case 1: apply<1, n_src_tile>(coord, src_idx, parity); break;
-      case 2: apply<2, n_src_tile>(coord, src_idx, parity); break;
-      case 3: apply<3, n_src_tile>(coord, src_idx, parity); break;
-      }
-    }
-
-    template <int n_src_tile = Arg::n_src_tile>
-    __device__ __host__ inline void operator()(int idx, int src_idx_block_, int parity)
-    {
-      if (arg.nParity == 1) parity = arg.parity;
       int src_idx_block = MAX_MULTI_RHS == 1 ? 0 : src_idx_block_;
       int src_idx = src_idx_block * Arg::n_src_tile;
       if (src_idx + n_src_tile <= arg.n_src) {
-        apply<n_src_tile>(idx, src_idx, parity);
+        apply<mykernel_type, n_src_tile>(idx, src_idx, parity);
       } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<n_src_tile - 1>(idx, src_idx_block, parity);
+        operator()<mykernel_type, n_src_tile - 1>(idx, src_idx_block, parity);
       }
     }
   };
