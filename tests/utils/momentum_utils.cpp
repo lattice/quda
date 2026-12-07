@@ -1,6 +1,10 @@
 #include <math.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include <quda.h>
+#include <comm_quda.h>
 
 #include "command_line_params.h"
 #include "host_utils.h"
@@ -109,11 +113,18 @@ template <typename real> struct CompareMomentum {
     int iter[mom_site_size];
     for (auto i = 0lu; i < mom_site_size; i++) iter[i] = 0;
 
-#pragma omp parallel for
+    double max_diff = 0.0; // largest absolute difference
+    double max_ref = 0.0;  // largest reference (momB) magnitude
+    bool any_nan = false;
+
+#pragma omp parallel for reduction(max : max_diff, max_ref) reduction(|| : any_nan)
     for (int i = 0; i < len; i++) {
       for (auto j = 0lu; j < mom_site_size - 1; j++) {
         int is = i * mom_site_size + j;
         double diff = fabs(momA[is] - momB[is]);
+        if (std::isnan(diff)) any_nan = true;
+        else max_diff = std::max(max_diff, diff);
+        max_ref = std::max(max_ref, static_cast<double>(fabs(momB[is])));
         for (int f = 0; f < fail_check; f++)
           if (diff > pow(10.0, -(f + 1)) || std::isnan(diff)) {
 #pragma omp atomic
@@ -137,6 +148,12 @@ template <typename real> struct CompareMomentum {
     for (int f = 0; f < fail_check; f++) {
       printfQuda("%e Failures: %d / %d  = %e\n", pow(10.0, -(f + 1)), fail[f], len * 9, fail[f] / (double)(len * 9));
     }
+
+    if (any_nan) max_diff = std::numeric_limits<double>::infinity();
+    quda::comm_allreduce_max(max_diff);
+    quda::comm_allreduce_max(max_ref);
+    printfQuda("Max deviation: abs %.6e, rel to max |ref| (%.6e) %.6e\n", max_diff, max_ref,
+               max_ref > 0.0 ? max_diff / max_ref : max_diff);
 
     return accuracy_level;
   }

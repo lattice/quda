@@ -47,6 +47,12 @@ TEST(unitarization, verify)
   int res = compare_floats(cudaResult->data(), cpuULink->data(), 4 * cudaResult->Volume() * gauge_site_size, unittol,
                            cpu_prec);
 
+  // report the actual largest deviation, not just pass/fail against unittol
+  double max_dev = compare_floats_v2(cudaResult->data(), cpuULink->data(),
+                                     4 * cudaResult->Volume() * gauge_site_size, INFINITY, cpu_prec);
+  quda::comm_allreduce_max(max_dev);
+  printfQuda("Max deviation: %.6e (tolerance %g)\n", max_dev, unittol);
+
 #ifdef MULTI_GPU
   quda::comm_allreduce_int(res);
   res /= quda::comm_size();

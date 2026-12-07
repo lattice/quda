@@ -124,6 +124,15 @@ TEST(hisq_force_unitarize, verify)
       quda::comm_allreduce_int(res[dir]);
       res[dir] /= quda::comm_size();
     }
+
+    // report the actual largest deviation, not just pass/fail against accuracy
+    double max_dev = 0.0;
+    for (int dir = 0; dir < 4; ++dir)
+      max_dev = std::max(max_dev,
+                         compare_floats_v2(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
+                                           cpuReference->Volume() * gauge_site_size, INFINITY, gaugeParam.cpu_prec));
+    quda::comm_allreduce_max(max_dev);
+    printfQuda("Max deviation: %.6e (tolerance %g)\n", max_dev, accuracy);
   }
 
   hisq_force_end();

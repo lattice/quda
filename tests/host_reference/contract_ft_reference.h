@@ -188,9 +188,12 @@ int contractionFT_reference(void **spinorX, void **spinorY, const double *const 
 
   int check_tol = 5;
   std::vector<int> fails(ntol, 0.0);
+  double max_dev = 0.0, max_ref = 0.0;
 
   for (size_t idx = 0; idx < n_floats; ++idx) {
     double rel = std::abs(d_result[idx] - h_result[idx]);
+    max_dev = std::isnan(rel) ? std::numeric_limits<double>::infinity() : std::max(max_dev, rel);
+    max_ref = std::max(max_ref, std::abs(h_result[idx]));
     // printfQuda("%5ld: %10.3e %10.3e: %10.3e\n", idx, d_result[idx], h_result[idx], rel);
     for (int d = 0; d < ntol; ++d)
       if (rel > tolerance[d]) ++fails[d];
@@ -201,6 +204,8 @@ int contractionFT_reference(void **spinorX, void **spinorY, const double *const 
   for (int j = 0; j < ntol; ++j) { printfQuda("%9.1e: %8d\n", tolerance[j], fails[j]); }
   printfQuda("---------- --------\n");
   printfQuda("check tolerance is %9.1e\n", tolerance[check_tol]);
+  printfQuda("Max deviation: abs %.6e, rel to max |ref| (%.6e) %.6e\n", max_dev, max_ref,
+             max_ref > 0.0 ? max_dev / max_ref : max_dev);
 
   host_free(h_result);
 
