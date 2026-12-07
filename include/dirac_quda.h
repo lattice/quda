@@ -145,6 +145,7 @@ namespace quda {
   // forward declarations
   class DiracMatrix; // What are the differences in these classes?
   class DiracM;
+  class DiracMLocal;
   class DiracMdagM;
   class DiracMdagMLocal;
   class DiracMMdag;
@@ -158,6 +159,7 @@ namespace quda {
 
     friend class DiracMatrix;
     friend class DiracM;
+    friend class DiracMLocal;
     friend class DiracMdagM;
     friend class DiracMdagMLocal;
     friend class DiracMMdag;
@@ -312,6 +314,18 @@ namespace quda {
        @brief Apply M for the dirac op. E.g. the Schur Complement operator
     */
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const = 0;
+
+    /**
+       @brief Apply the local M operator: equivalent to applying zero
+       Dirichlet boundary condition to M on each rank. Depending on
+       the number of stencil steps of the fermion type, this may
+       require additional effort to include the terms that hop out of
+       the boundary and then hop back.
+    */
+    virtual void MLocal(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const
+    {
+      errorQuda("Not implemented!\n");
+    }
 
     /**
        @brief Apply MdagM operator which may be optimized
@@ -2355,6 +2369,27 @@ public:
     {
       dirac->M(out, in);
       if (shift != 0.0) blas::axpy(shift, in, out);
+    }
+
+    int getStencilSteps() const override { return dirac->getStencilSteps(); }
+  };
+
+  /* Gloms onto a DiracOp and provides an operator() which applies its MLocal */
+  class DiracMLocal : public DiracMatrix
+  {
+
+  public:
+    DiracMLocal(const Dirac &d) : DiracMatrix(d) { }
+    DiracMLocal(const Dirac *d) : DiracMatrix(d) { }
+
+    /**
+       @brief Multi-RHS operator application.
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+     */
+    void operator()(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override
+    {
+      dirac->MLocal(out, in);
     }
 
     int getStencilSteps() const override { return dirac->getStencilSteps(); }
