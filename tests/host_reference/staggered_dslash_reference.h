@@ -86,6 +86,50 @@ void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFi
                 int laplace3D);
 
 /**
+ * @brief Apply the rank-local full parity staggered-type operator, 2m - D with zero Dirichlet boundaries in the
+ * partitioned dimensions
+ *
+ * @param[out] out Host output rhs
+ * @param[in] fat_link Fat links for an asqtad dslash, or the gauge links for a staggered dslash
+ * @param[in] long_link Long links for an asqtad dslash, ignored for a staggered dslash
+ * @param[in] in Host input spinor
+ * @param[in] mass Mass for the dslash operator
+ * @param[in] daggerBit 0 for the regular operator, 1 for the dagger operator
+ * @param[in] dslash_type Dslash type
+ */
+void stag_mat_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                    const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type);
+
+/**
+ * @brief Apply the rank-local full parity staggered-type matdag_mat, 4m^2 - D D restricted to the local lattice,
+ * keeping the paths that hop out of the local lattice and back in the partitioned dimensions
+ *
+ * @param[out] out Host output rhs
+ * @param[in] fat_link Fat links for an asqtad dslash, or the gauge links for a staggered dslash
+ * @param[in] long_link Long links for an asqtad dslash, ignored for a staggered dslash
+ * @param[in] in Host input spinor
+ * @param[in] mass Mass for the dslash operator
+ * @param[in] dslash_type Dslash type
+ */
+void stag_matdag_mat_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                           const ColorSpinorField &in, double mass, QudaDslashType dslash_type);
+
+/**
+ * @brief Apply the rank-local even-even or odd-odd preconditioned staggered dslash, 4m^2 - D_eo D_oe restricted to
+ * the local lattice, keeping the paths that hop out of the local lattice and back in the partitioned dimensions
+ *
+ * @param[out] out Host output rhs
+ * @param[in] fat_link Fat links for an asqtad dslash, or the gauge links for a staggered dslash
+ * @param[in] long_link Long links for an asqtad dslash, ignored for a staggered dslash
+ * @param[in] in Host input spinor
+ * @param[in] mass Mass for the dslash operator
+ * @param[in] parity Parity of preconditioned dslash
+ * @param[in] dslash_type Dslash type
+ */
+void stag_matpc_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                      const ColorSpinorField &in, double mass, QudaParity parity, QudaDslashType dslash_type);
+
+/**
  * @brief Apply the two-link Gaussian smearing of performTwoLinkGaussianSmearNStep. Each of the n_steps steps maps
  * the field x to x + f (H x - 2 d x), where f = width^2 / (16 n_steps), H is the two-link hopping term
  * sum_mu [W_mu(x) x(x + 2 mu) + W_mu(x - 2 mu)^dagger x(x - 2 mu)] over the d smeared dimensions, and W is the two-link

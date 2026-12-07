@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <memory>
+#include <vector>
 
 #include <gauge_field.h>
 #include <color_spinor_field.h>
@@ -232,6 +234,200 @@ void stag_matpc(ColorSpinorField &out, const GaugeField &fat_link, const GaugeFi
     axmy(static_cast<float *>(in.data()), static_cast<float>(msq_x4), static_cast<float *>(out.data()),
          Vh * stag_spinor_site_size);
   }
+}
+
+/**
+ * @brief Rank-local staggered operator on the host. The local lattice is embedded in the lattice of the extended
+ * gauge fields, padded by R[d] sites in each partitioned dimension, with the input zero outside the local lattice.
+ * With n_hop = 1 this computes out = a in - d_sign D in, and with n_hop = 2 out = a in - d_sign D D in, which keeps
+ * the out-and-back paths through the padded sites. Hops wrap periodically in the dimensions that are not
+ * partitioned.
+ * @tparam real The data type of the fields (e.g., float or double)
+ */
+template <typename real> struct StaggeredLocalReference {
+  /**
+   * @param[out] out_ Result, on parity parity for a single-parity field
+   * @param[in] fat_ext Extended fat links, or the gauge links for the naive operator
+   * @param[in] long_ext Extended long links, ignored for the naive operator
+   * @param[in] in_ Input, on parity parity for a single-parity field
+   * @param[in] a Coefficient of the identity term
+   * @param[in] d_sign Sign of the D term, -1 for the daggered one-hop operator and 1 otherwise
+   * @param[in] n_hop Number of applications of D
+   * @param[in] parity Parity of single-parity fields
+   * @param[in] dslash_type Dslash type
+   */
+  void operator()(ColorSpinorField &out_, const GaugeField &fat_ext, const GaugeField &long_ext,
+                  const ColorSpinorField &in_, double a, double d_sign, int n_hop, int parity, QudaDslashType dslash_type)
+  {
+    const bool improved = dslash_type == QUDA_ASQTAD_DSLASH;
+    const bool full = in_.SiteSubset() == QUDA_FULL_SITE_SUBSET;
+    constexpr int site = stag_spinor_site_size;
+
+    int R[4], W[4];
+    int R_sum = 0;
+    long V_pad = 1;
+    for (int d = 0; d < 4; d++) {
+      R[d] = fat_ext.R()[d];
+      W[d] = Z[d] + 2 * R[d];
+      R_sum += R[d];
+      V_pad *= W[d];
+    }
+
+    const auto fat_array = fat_ext.data_array<const real *>();
+    const auto long_array = long_ext.data_array<const real *>();
+
+    auto index = [&](const int y[4]) { return ((y[3] * W[2] + y[2]) * W[1] + y[1]) * W[0] + y[0]; };
+    auto coords = [&](long idx, int y[4]) {
+      for (int d = 0; d < 4; d++) {
+        y[d] = idx % W[d];
+        idx /= W[d];
+      }
+    };
+    // number of partitioned dimensions in which the padded site lies outside the local lattice
+    auto depth = [&](const int y[4]) {
+      int n = 0;
+      for (int d = 0; d < 4; d++) n += (y[d] < R[d] || y[d] >= R[d] + Z[d]);
+      return n;
+    };
+    // extended fields label sites by the parity of their local coordinates
+    auto link = [&](const real *const *U, int mu, const int y[4]) {
+      const int y_parity = (y[0] + y[1] + y[2] + y[3] + R_sum) & 1;
+      return U[mu] + (y_parity * (V_pad / 2) + index(y) / 2) * gauge_site_size;
+    };
+    auto shift = [&](const int y[4], int mu, int n, int z[4]) {
+      for (int d = 0; d < 4; d++) z[d] = y[d];
+      z[mu] += n;
+      if (R[mu] == 0) {
+        z[mu] = (z[mu] + W[mu]) % W[mu];
+        return true;
+      }
+      return z[mu] >= 0 && z[mu] < W[mu];
+    };
+
+    // dst = D src on the padded sites of depth at most target_depth, reading src at depth at most source_depth
+    auto apply = [&](std::vector<real> &dst, const std::vector<real> &src, int target_depth, int source_depth) {
+#pragma omp parallel for
+      for (long idx = 0; idx < V_pad; idx++) {
+        int y[4], z[4];
+        coords(idx, y);
+        real *acc = &dst[idx * site];
+        for (int c = 0; c < site; c++) acc[c] = 0.0;
+        if (depth(y) > target_depth) continue;
+
+        real tmp[site];
+        for (int mu = 0; mu < 4; mu++) {
+          for (int hop : {1, 3}) {
+            if (hop == 3 && !improved) continue;
+            const auto U = hop == 1 ? fat_array.data : long_array.data;
+            if (shift(y, mu, +hop, z) && depth(z) <= source_depth) {
+              su3Mul(tmp, link(U, mu, y), &src[index(z) * site]);
+              sum(acc, acc, tmp, site);
+            }
+            if (shift(y, mu, -hop, z) && depth(z) <= source_depth) {
+              su3Tmul(tmp, link(U, mu, z), &src[index(z) * site]);
+              sub(acc, acc, tmp, site);
+            }
+          }
+        }
+      }
+    };
+
+    // local site and its offset in a host field
+    auto local_site = [&](int x_lex, int x[4]) {
+      int rem = x_lex;
+      for (int d = 0; d < 4; d++) {
+        x[d] = rem % Z[d];
+        rem /= Z[d];
+      }
+      const int x_parity = (x[0] + x[1] + x[2] + x[3]) & 1;
+      if (!full && x_parity != parity) return -1;
+      return (full ? x_parity * Vh : 0) + x_lex / 2;
+    };
+
+    const auto in = in_.data<const real *>();
+    const auto out = out_.data<real *>();
+
+    std::vector<real> psi(V_pad * site, 0.0);
+#pragma omp parallel for
+    for (int x_lex = 0; x_lex < V; x_lex++) {
+      int x[4], y[4];
+      const int offset = local_site(x_lex, x);
+      if (offset < 0) continue;
+      for (int d = 0; d < 4; d++) y[d] = x[d] + R[d];
+      for (int c = 0; c < site; c++) psi[index(y) * site + c] = in[offset * site + c];
+    }
+
+    std::vector<real> Dpsi(V_pad * site);
+    if (n_hop == 1) {
+      apply(Dpsi, psi, 0, 0);
+    } else if (n_hop == 2) {
+      std::vector<real> tmp(V_pad * site);
+      apply(tmp, psi, 1, 0);
+      apply(Dpsi, tmp, 0, 1);
+    } else {
+      errorQuda("Unsupported number of hops %d", n_hop);
+    }
+
+#pragma omp parallel for
+    for (int x_lex = 0; x_lex < V; x_lex++) {
+      int x[4], y[4];
+      const int offset = local_site(x_lex, x);
+      if (offset < 0) continue;
+      for (int d = 0; d < 4; d++) y[d] = x[d] + R[d];
+      for (int c = 0; c < site; c++)
+        out[offset * site + c] = a * in[offset * site + c] - d_sign * Dpsi[index(y) * site + c];
+    }
+  }
+};
+
+/**
+ * @brief Apply a rank-local staggered operator on the host, extending the links by the stencil depth in each
+ * partitioned dimension
+ */
+static void stag_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                       const ColorSpinorField &in, double a, double d_sign, int n_hop, QudaParity parity,
+                       QudaDslashType dslash_type)
+{
+  checkPrecision(in, fat_link);
+  if (dslash_type != QUDA_STAGGERED_DSLASH && dslash_type != QUDA_ASQTAD_DSLASH)
+    errorQuda("Unsupported dslash type %d for the local staggered operator", dslash_type);
+
+  const int nFace = dslash_type == QUDA_ASQTAD_DSLASH ? 3 : 1;
+  lat_dim_t R;
+  for (int d = 0; d < 4; d++) R[d] = nFace * quda::comm_dim_partitioned(d);
+
+  std::unique_ptr<GaugeField> fat_ext(createExtendedGauge(fat_link, R));
+  std::unique_ptr<GaugeField> long_ext(dslash_type == QUDA_ASQTAD_DSLASH ? createExtendedGauge(long_link, R) : nullptr);
+
+  instantiate_host<StaggeredLocalReference>(in.Precision(), out, *fat_ext, long_ext ? *long_ext : *fat_ext, in, a,
+                                            d_sign, n_hop, parity, dslash_type);
+}
+
+void stag_mat_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                    const ColorSpinorField &in, double mass, int daggerBit, QudaDslashType dslash_type)
+{
+  if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
+    errorQuda("Unexpected site subsets for stag_mat_local, out %d in %d", out.SiteSubset(), in.SiteSubset());
+  stag_local(out, fat_link, long_link, in, 2 * mass, daggerBit ? -1.0 : 1.0, 1, QUDA_INVALID_PARITY, dslash_type);
+}
+
+void stag_matdag_mat_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                           const ColorSpinorField &in, double mass, QudaDslashType dslash_type)
+{
+  if (out.SiteSubset() != QUDA_FULL_SITE_SUBSET || in.SiteSubset() != QUDA_FULL_SITE_SUBSET)
+    errorQuda("Unexpected site subsets for stag_matdag_mat_local, out %d in %d", out.SiteSubset(), in.SiteSubset());
+  // D D is unchanged by the dagger, so the sign of the D D term is always 1
+  stag_local(out, fat_link, long_link, in, 4 * mass * mass, 1.0, 2, QUDA_INVALID_PARITY, dslash_type);
+}
+
+void stag_matpc_local(ColorSpinorField &out, const GaugeField &fat_link, const GaugeField &long_link,
+                      const ColorSpinorField &in, double mass, QudaParity parity, QudaDslashType dslash_type)
+{
+  if (out.SiteSubset() != QUDA_PARITY_SITE_SUBSET || in.SiteSubset() != QUDA_PARITY_SITE_SUBSET)
+    errorQuda("Unexpected site subsets for stag_matpc_local, out %d in %d", out.SiteSubset(), in.SiteSubset());
+  if (parity != QUDA_EVEN_PARITY && parity != QUDA_ODD_PARITY) errorQuda("Invalid parity %d", parity);
+  // D_eo D_oe is unchanged by the dagger, so the sign of the D D term is always 1
+  stag_local(out, fat_link, long_link, in, 4 * mass * mass, 1.0, 2, parity, dslash_type);
 }
 
 /**
