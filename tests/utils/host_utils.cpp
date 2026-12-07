@@ -21,7 +21,6 @@
 #include <qio_field.h>
 
 // External headers
-#include "llfat_utils.h"
 #include "gauge_utils.h"
 #include "staggered_gauge_utils.h"
 #include "host_utils.h"

@@ -451,6 +451,7 @@ namespace quda {
     bool comms_reset = ghost_field_reset || // FIXME add send buffer check
       (my_face_h[0] != ghost_pinned_send_buffer_h[0]) || (my_face_h[1] != ghost_pinned_send_buffer_h[1])
       || (from_face_h[0] != ghost_pinned_recv_buffer_h[0]) || (from_face_h[1] != ghost_pinned_recv_buffer_h[1])
+      || (from_face_d[0] != ghost_recv_buffer_d[0]) || (from_face_d[1] != ghost_recv_buffer_d[1])
       || ghost_bytes != ghost_bytes_old; // ghost buffer has been resized (e.g., bidir to unidir)
 
     if (!initComms || comms_reset) LatticeField::createComms(no_comms_fill);
@@ -496,8 +497,12 @@ namespace quda {
 
       qudaMemcpyP2PAsync(ghost_dst, my_face_dim_dir_d[bufferIndex][dim][dir], ghost_face_bytes[dim], stream);
 
+#ifndef MNNVL_COMMS
       // record the event
       qudaEventRecord(ipcCopyEvent[bufferIndex][dim][dir], stream);
+#else
+      qudaStreamSynchronize(stream);
+#endif
       // send to the neighboring processor
       comm_start(mh_send_p2p[bufferIndex][dim][dir]);
     }
@@ -509,7 +514,9 @@ namespace quda {
 
     if (comm_peer2peer_enabled(1 - dir, dim)) {
       comm_wait(mh_recv_p2p[bufferIndex][dim][1 - dir]);
+#ifndef MNNVL_COMMS
       qudaEventSynchronize(ipcRemoteCopyEvent[bufferIndex][dim][1 - dir]);
+#endif
     } else if (comm_gdr_enabled()) {
       comm_wait(mh_recv_rdma[bufferIndex][dim][1 - dir]);
     } else {
@@ -518,7 +525,9 @@ namespace quda {
 
     if (comm_peer2peer_enabled(dir, dim)) {
       comm_wait(mh_send_p2p[bufferIndex][dim][dir]);
+#ifndef MNNVL_COMMS
       qudaEventSynchronize(ipcCopyEvent[bufferIndex][dim][dir]);
+#endif
     } else if (comm_gdr_enabled()) {
       comm_wait(mh_send_rdma[bufferIndex][dim][dir]);
     } else {
@@ -1404,12 +1413,12 @@ namespace quda {
     if (order == QUDA_QDP_GAUGE_ORDER) {
       backup_h.resize(geometry);
       for (int d = 0; d < geometry; d++) {
-        backup_h[d] = quda_ptr(QUDA_MEMORY_HOST, bytes / geometry);
+        backup_h[d] = quda_ptr(BackupMemType(), bytes / geometry, BackupMemPool());
         qudaMemcpy(backup_h[d], gauge_array[d], bytes / geometry, qudaMemcpyDefault);
       }
     } else {
       backup_h.resize(1);
-      backup_h[0] = quda_ptr(QUDA_MEMORY_HOST, bytes);
+      backup_h[0] = quda_ptr(BackupMemType(), bytes, BackupMemPool());
       qudaMemcpy(backup_h[0], gauge, bytes, qudaMemcpyDefault);
     }
   }

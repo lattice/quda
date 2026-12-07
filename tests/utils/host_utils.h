@@ -116,14 +116,6 @@ void constructStaggeredHostDeviceGaugeField(void **qdp_inlink, void **qdp_longli
                                             void **qdp_fatlink_cpu, void **qdp_fatlink_gpu, QudaGaugeParam &gauge_param,
                                             int argc, char **argv);
 void loadFatLongGaugeQuda(void *milc_fatlink, void *milc_longlink, QudaGaugeParam &gauge_param);
-void computeLongLinkCPU(void **longlink, void **sitelink, QudaPrecision prec, void *act_path_coeff);
-void computeHISQLinksCPU(void **fatlink, void **longlink, void **fatlink_eps, void **longlink_eps, void **vlink,
-                         void **wlink, void **sitelink, void *qudaGaugeParamPtr,
-                         std::array<std::array<double, 6>, 3> &act_path_coeffs, double eps_naik);
-void computeTwoLinkCPU(void **twolink, void **sitelink, QudaGaugeParam *gauge_param);
-void staggeredTwoLinkGaussianSmear(quda::ColorSpinorField &out, void *qdp_twolnk[], const quda::GaugeField &twolnk,
-                                   quda::ColorSpinorField &in, QudaGaugeParam *qudaGaugeParam, QudaInvertParam *inv_param,
-                                   const int oddBit, const double width, const int t0, QudaPrecision prec);
 
 //------------------------------------------------------
 
@@ -343,18 +335,6 @@ int fullLatticeIndex_5d(int i, int oddBit);
 int fullLatticeIndex_5d_4dpc(int i, int oddBit);
 int process_command_line_option(int argc, char **argv, int *idx);
 int process_options(int argc, char **argv);
-
-// Number of diagonal ghost link buffers: one per (nu, mu) direction pair, indexed as nu * 4 + mu
-constexpr int n_ghost_diag = 16;
-
-// Implemented in face_gauge.cpp
-void exchange_cpu_sitelink(quda::lat_dim_t &X, void **sitelink, void **ghost_sitelink, void **ghost_sitelink_diag,
-                           QudaPrecision gPrecision, QudaGaugeParam *param, int optflag);
-void exchange_cpu_sitelink_ex(quda::lat_dim_t &X, quda::lat_dim_t &R, void **sitelink, QudaGaugeFieldOrder cpu_order,
-                              QudaPrecision gPrecision, int optflag, int geometry);
-void exchange_cpu_staple(quda::lat_dim_t &X, void *staple, void **ghost_staple, QudaPrecision gPrecision);
-void exchange_llfat_init(QudaPrecision prec);
-void exchange_llfat_cleanup(void);
 
 // Implemented in host_blas.cpp
 double norm_2(void *vector, int len, QudaPrecision precision, bool global = true);

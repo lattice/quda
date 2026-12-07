@@ -21,6 +21,8 @@
 #include "hisq_force_reference.h"
 #include "momentum_force_reference.h"
 #include "momentum_utils.h"
+#include "llfat_reference.h"
+#include "unitarize_reference.h"
 
 using namespace quda;
 
@@ -28,6 +30,8 @@ using namespace quda;
 // occasionally make the fattened V nearly singular, and the force reunitarization then amplifies GPU/CPU rounding
 // differences beyond the check's tolerance. A moderately rough Gaussian field avoids this.
 static constexpr GaugeInputMode default_gauge_input = GaugeInputMode::GAUSSIAN_SU3;
+
+static constexpr double hisq_force_filter = 5e-5;
 
 static std::array<std::array<double, 6>, 3> act_paths;
 
@@ -267,8 +271,6 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
     reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
   }
 
-  if constexpr (is_multi_gpu()) exchange_llfat_cleanup();
-
   links_valid = true;
 }
 
@@ -370,7 +372,7 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
   if (cuda_link_recon != QUDA_RECONSTRUCT_NO && cuda_link_recon != QUDA_RECONSTRUCT_13)
     cuda_link_recon = QUDA_RECONSTRUCT_NO;
 
-  fermion_force::setUnitarizeForceConstants(1e-14, 5e-5, 1e-10, true, false, 1e-8, 1e-8);
+  fermion_force::setUnitarizeForceConstants(1e-14, hisq_force_filter, 1e-10, true, false, 1e-8, 1e-8);
 
   QudaGaugeParam forceGaugeParam = newQudaGaugeParam();
   for (int d = 0; d < 4; d++) forceGaugeParam.X[d] = gauge_param.X[d];
@@ -776,7 +778,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   size_t gsize = V * gauge_site_size * host_prec;
   size_t field_bytes_hp = 4 * gsize;
 
-  fermion_force::setUnitarizeForceConstants(1e-14, 5e-5, 1e-10, true, false, 1e-8, 1e-8);
+  fermion_force::setUnitarizeForceConstants(1e-14, hisq_force_filter, 1e-10, true, false, 1e-8, 1e-8);
 
   // ---- 1. Fresh U links (QDP order, host precision) ----
   void *qdp_u[4];
@@ -813,7 +815,6 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   host_free(milc_u_tp);
   host_free(vlink_milc);
   host_free(wlink_milc);
-  if constexpr (is_multi_gpu()) exchange_llfat_cleanup();
 
   // ---- 3. Spinor and outer products ----
   ColorSpinorParam qParam(interfaceQuark);
@@ -968,13 +969,13 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   localOprod_ex.exchangeExtendedGhost(force_R, true);
   copyExtendedGauge(localForce_ex, oneLinkOprodCpuField, QUDA_CPU_FIELD_LOCATION);
   localForce_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, &localForce_ex);
+  hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Long link
   copyExtendedGauge(localOprod_ex, naikOprodCpuField, QUDA_CPU_FIELD_LOCATION);
   localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, &localForce_ex);
+  hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Unitarize
@@ -982,13 +983,13 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   GaugeFieldParam unitResParam(gParam);
   unitResParam.create = QUDA_NULL_FIELD_CREATE;
   GaugeField cpuUnitResult(unitResParam);
-  fermion_force::unitarizeForceCPU(cpuUnitResult, localForce, cpuV);
+  unitarize_force_reference(cpuUnitResult, localForce, cpuV, hisq_force_filter);
 
   // Fat7 staples
   localForce_ex.zero();
   copyExtendedGauge(localOprod_ex, cpuUnitResult, QUDA_CPU_FIELD_LOCATION);
   localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, &localForce_ex);
+  hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, localForce_ex);
   localForce_ex.exchangeExtendedGhost(force_R, true);
 
   // Complete force -> 18-real force field (matching GPU CompleteForce kernel)
@@ -1068,14 +1069,14 @@ TEST_P(HisqEndToEndTest, full_chain)
   // Step 1: Level-2 staples
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, d_act_path_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_staples_level2"); verify_force_result("Level-2 staples force"); }
 
   // Step 2: Long link (accumulates into existing force fields)
   fermion_force::hisqLongLinkForce(*cudaForce_ex, *cudaLongLinkOprod_ex, *cudaGauge_ex, d_act_path_coeff[1]);
   qudaDeviceSynchronize();
-  hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_long_link"); verify_force_result("Long link force"); }
 
@@ -1104,7 +1105,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   GaugeFieldParam cpuResultParam(*cpuForce);
   cpuResultParam.create = QUDA_NULL_FIELD_CREATE;
   GaugeField cpuUnitResult(cpuResultParam);
-  fermion_force::unitarizeForceCPU(cpuUnitResult, *cpuForce, *cpuGauge);
+  unitarize_force_reference(cpuUnitResult, *cpuForce, *cpuGauge, hisq_force_filter);
 
   {
     SCOPED_TRACE("force_unitarize");
@@ -1130,7 +1131,7 @@ TEST_P(HisqEndToEndTest, full_chain)
 
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, fat7_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, cpuForce_ex);
+  hisqStaplesForceCPU(fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
   cpuForce_ex->exchangeExtendedGhost(force_R, true);
   { SCOPED_TRACE("force_staples_fat7"); verify_force_result("Chained fat7 staples force"); }
 
@@ -1139,7 +1140,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   updateMomentum(*cudaMom, 1.0, *cudaForce_ex, "full_chain");
   qudaDeviceSynchronize();
 
-  hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, refMom);
+  hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
   cpuMom->copy(*cudaMom);
 
   {
