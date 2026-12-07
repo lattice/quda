@@ -163,16 +163,13 @@ protected:
   }
 
   /**
-   * @brief Return whether to skip this case once its extension radius is known: if nothing is extended, a radius
-   * exceeds the local dimension, or the radius is odd in x and in total. The extended exchange labels sites by the
-   * parity of their extended coordinates, which differs from the convention of the field when the total radius is
-   * odd, and an odd radius in x then moves halo links into the interior; see the FIXME in createCloverQuda.
+   * @brief Return whether to skip this case once its extension radius is known: if nothing is extended or a radius
+   * exceeds the local dimension.
    *
    * @return Whether to skip the case
    */
   bool skipRadius() const
   {
-    if (R[0] % 2 != 0 && (R[0] + R[1] + R[2] + R[3]) % 2 != 0) return true;
     bool extended = false;
     for (int d = 0; d < 4; d++) {
       if (R[d] > X[d]) return true;
