@@ -70,6 +70,9 @@ namespace quda {
   {
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
     checkPrecision(out, in);
+    // output is unitary, so elements are bounded by unity (only reset
+    // the scale if out-of-place, since in-place the input scale must be preserved)
+    if (out.data() != in.data()) out.setLinkBound(1.0);
     instantiate<UnitarizeLinks, ReconstructNo12>(out, in, fails);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
