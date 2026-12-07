@@ -208,13 +208,13 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
   gauge_param.cuda_prec = test_prec;
   gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  auto cpu_prec_backup = gauge_param.cpu_prec;
-  gauge_param.cpu_prec = gauge_param.cuda_prec;
-
-  size_t field_bytes = 4 * V * gauge_site_size * test_prec;
+  // Host I/O stays at the host (double) precision, so the comparison against the double reference measures the
+  // device result rather than an fp32 round trip through host buffers.
+  const QudaPrecision host_prec = gauge_param.cpu_prec;
+  size_t field_bytes = 4 * V * gauge_site_size * host_prec;
 
   milc_sitelink = safe_malloc(field_bytes);
-  reorderQDPtoMILC(milc_sitelink, qdp_sitelink, V, gauge_site_size, test_prec, cpu_prec_backup);
+  reorderQDPtoMILC(milc_sitelink, qdp_sitelink, V, gauge_site_size, host_prec, host_prec);
 
   vlink = host_pinned_malloc(field_bytes);
   wlink = host_pinned_malloc(field_bytes);
@@ -243,8 +243,8 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
   // GPU link build: Naik correction
   if (cur_n_naiks > 1) {
     computeKSLinkQuda(fatlink, longlink, nullptr, wlink, act_paths[2].data(), &gauge_param);
-    cpu_axy(test_prec, -0.03, fatlink, fatlink_eps, V * 4 * gauge_site_size);
-    cpu_axy(test_prec, -0.03, longlink, longlink_eps, V * 4 * gauge_site_size);
+    cpu_axy(host_prec, -0.03, fatlink, fatlink_eps, V * 4 * gauge_site_size);
+    cpu_axy(host_prec, -0.03, longlink, longlink_eps, V * 4 * gauge_site_size);
   } else {
     memset(fatlink, 0, field_bytes);
     memset(longlink, 0, field_bytes);
@@ -254,21 +254,19 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
   computeKSLinkQuda(fatlink, longlink, nullptr, wlink, act_paths[1].data(), &gauge_param);
 
   if (cur_n_naiks > 1) {
-    cpu_xpy(test_prec, fatlink, fatlink_eps, V * 4 * gauge_site_size);
-    cpu_xpy(test_prec, longlink, longlink_eps, V * 4 * gauge_site_size);
+    cpu_xpy(host_prec, fatlink, fatlink_eps, V * 4 * gauge_site_size);
+    cpu_xpy(host_prec, longlink, longlink_eps, V * 4 * gauge_site_size);
   }
 
-  gauge_param.cpu_prec = cpu_prec_backup;
-
-  // Reorder GPU results from MILC to QDP (with precision conversion)
-  reorderMILCtoQDP(qdp_vlink, vlink, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
-  reorderMILCtoQDP(qdp_wlink, wlink, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
-  reorderMILCtoQDP(qdp_fatlink, fatlink, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
-  reorderMILCtoQDP(qdp_longlink, longlink, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
+  // Reorder GPU results from MILC to QDP
+  reorderMILCtoQDP(qdp_vlink, vlink, V, gauge_site_size, host_prec, host_prec);
+  reorderMILCtoQDP(qdp_wlink, wlink, V, gauge_site_size, host_prec, host_prec);
+  reorderMILCtoQDP(qdp_fatlink, fatlink, V, gauge_site_size, host_prec, host_prec);
+  reorderMILCtoQDP(qdp_longlink, longlink, V, gauge_site_size, host_prec, host_prec);
 
   if (cur_n_naiks > 1) {
-    reorderMILCtoQDP(qdp_fatlink_eps, fatlink_eps, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
-    reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, gauge_param.cpu_prec, test_prec);
+    reorderMILCtoQDP(qdp_fatlink_eps, fatlink_eps, V, gauge_site_size, host_prec, host_prec);
+    reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, host_prec, host_prec);
   }
 
   links_valid = true;
@@ -791,28 +789,24 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   linkParam.cuda_prec = test_prec;
   linkParam.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  auto cpu_prec_backup = linkParam.cpu_prec;
-  linkParam.cpu_prec = test_prec;
+  linkParam.cpu_prec = host_prec;
 
-  size_t field_bytes_tp = 4 * V * gauge_site_size * test_prec;
-  void *milc_u_tp = safe_malloc(field_bytes_tp);
-  reorderQDPtoMILC(milc_u_tp, qdp_u, V, gauge_site_size, test_prec, cpu_prec_backup);
+  void *milc_u_in = safe_malloc(field_bytes_hp);
+  reorderQDPtoMILC(milc_u_in, qdp_u, V, gauge_site_size, host_prec, host_prec);
 
-  void *vlink_milc = host_pinned_malloc(field_bytes_tp);
-  void *wlink_milc = host_pinned_malloc(field_bytes_tp);
-  computeKSLinkQuda(vlink_milc, nullptr, wlink_milc, milc_u_tp, act_paths[0].data(), &linkParam);
-
-  linkParam.cpu_prec = cpu_prec_backup;
+  void *vlink_milc = host_pinned_malloc(field_bytes_hp);
+  void *wlink_milc = host_pinned_malloc(field_bytes_hp);
+  computeKSLinkQuda(vlink_milc, nullptr, wlink_milc, milc_u_in, act_paths[0].data(), &linkParam);
 
   void *qdp_v[4], *qdp_w[4];
   for (int i = 0; i < 4; i++) {
     qdp_v[i] = safe_malloc(gsize);
     qdp_w[i] = safe_malloc(gsize);
   }
-  reorderMILCtoQDP(qdp_v, vlink_milc, V, gauge_site_size, host_prec, test_prec);
-  reorderMILCtoQDP(qdp_w, wlink_milc, V, gauge_site_size, host_prec, test_prec);
+  reorderMILCtoQDP(qdp_v, vlink_milc, V, gauge_site_size, host_prec, host_prec);
+  reorderMILCtoQDP(qdp_w, wlink_milc, V, gauge_site_size, host_prec, host_prec);
 
-  host_free(milc_u_tp);
+  host_free(milc_u_in);
   host_free(vlink_milc);
   host_free(wlink_milc);
 

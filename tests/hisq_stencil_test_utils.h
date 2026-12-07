@@ -240,29 +240,31 @@ struct HisqStencilTestWrapper {
     // reset the reconstruct in gauge param
     gauge_param.reconstruct = link_recon;
 
-    /////////////////////////////////////////////////////////////////
-    // Create a CPU copy of the initial field in the GPU precision //
-    /////////////////////////////////////////////////////////////////
+    //////////////////////////////////////////////////////////////////////////////////////////////
+    // Create a MILC-order copy of the initial field. Host I/O stays at the host precision, so  //
+    // the comparison sees the device result rather than a round trip through GPU-precision    //
+    // host buffers.                                                                            //
+    //////////////////////////////////////////////////////////////////////////////////////////////
 
-    milc_sitelink = (void *)safe_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec);
-    reorderQDPtoMILC(milc_sitelink, qdp_sitelink, V, gauge_site_size, gauge_param.cuda_prec, gauge_param.cpu_prec);
+    milc_sitelink = (void *)safe_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec);
+    reorderQDPtoMILC(milc_sitelink, qdp_sitelink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
 
     ///////////////////////////////////////////////////////
     // Allocate host storage for fields built on the GPU //
     ///////////////////////////////////////////////////////
 
     // Paths for step 1:
-    vlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec); // V links
-    wlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec); // W links
+    vlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec); // V links
+    wlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec); // W links
 
     // Paths for step 2:
-    fatlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec);  // final fat ("X") links
-    longlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec); // final long links
+    fatlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec);  // final fat ("X") links
+    longlink = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec); // final long links
 
     // Place to accumulate Naiks
     if (n_naiks > 1) {
-      fatlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec);  // epsilon fat links
-      longlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cuda_prec); // epsilon long naiks
+      fatlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec);  // epsilon fat links
+      longlink_eps = host_pinned_malloc(4 * V * gauge_site_size * gauge_param.cpu_prec); // epsilon long naiks
     }
   }
 
@@ -320,10 +322,6 @@ struct HisqStencilTestWrapper {
     comm_barrier();
     host_timer.start();
 
-    // manually override precision of input fields
-    auto cpu_param_backup = gauge_param.cpu_prec;
-    gauge_param.cpu_prec = gauge_param.cuda_prec;
-
     for (int i = 0; i < niter; i++) {
       // If we create cudaGaugeField objs, we can do this 100% on the GPU, no copying!
 
@@ -335,11 +333,11 @@ struct HisqStencilTestWrapper {
         computeKSLinkQuda(fatlink, longlink, nullptr, wlink, act_paths[2].data(), &gauge_param);
 
         // Rescale+copy Naiks into Naik field
-        cpu_axy(gauge_param.cuda_prec, eps_naik, fatlink, fatlink_eps, V * 4 * gauge_site_size);
-        cpu_axy(gauge_param.cuda_prec, eps_naik, longlink, longlink_eps, V * 4 * gauge_site_size);
+        cpu_axy(gauge_param.cpu_prec, eps_naik, fatlink, fatlink_eps, V * 4 * gauge_site_size);
+        cpu_axy(gauge_param.cpu_prec, eps_naik, longlink, longlink_eps, V * 4 * gauge_site_size);
       } else {
-        memset(fatlink, 0, V * 4 * gauge_site_size * gauge_param.cuda_prec);
-        memset(longlink, 0, V * 4 * gauge_site_size * gauge_param.cuda_prec);
+        memset(fatlink, 0, V * 4 * gauge_site_size * gauge_param.cpu_prec);
+        memset(longlink, 0, V * 4 * gauge_site_size * gauge_param.cpu_prec);
       }
 
       // Create X and long links, 2nd path table set
@@ -347,12 +345,10 @@ struct HisqStencilTestWrapper {
 
       if (n_naiks > 1) {
         // Add into Naik field
-        cpu_xpy(gauge_param.cuda_prec, fatlink, fatlink_eps, V * 4 * gauge_site_size);
-        cpu_xpy(gauge_param.cuda_prec, longlink, longlink_eps, V * 4 * gauge_site_size);
+        cpu_xpy(gauge_param.cpu_prec, fatlink, fatlink_eps, V * 4 * gauge_site_size);
+        cpu_xpy(gauge_param.cpu_prec, longlink, longlink_eps, V * 4 * gauge_site_size);
       }
     }
-
-    gauge_param.cpu_prec = cpu_param_backup;
 
     host_timer.stop();
 
@@ -411,12 +407,12 @@ struct HisqStencilTestWrapper {
     // Layout change for fatlink, fatlink_eps, longlink, longlink_eps //
     ////////////////////////////////////////////////////////////////////
 
-    reorderMILCtoQDP(qdp_fatlink, fatlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cuda_prec);
-    reorderMILCtoQDP(qdp_longlink, longlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cuda_prec);
+    reorderMILCtoQDP(qdp_fatlink, fatlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
+    reorderMILCtoQDP(qdp_longlink, longlink, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
 
     if (n_naiks > 1) {
-      reorderMILCtoQDP(qdp_fatlink_eps, fatlink_eps, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cuda_prec);
-      reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cuda_prec);
+      reorderMILCtoQDP(qdp_fatlink_eps, fatlink_eps, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
+      reorderMILCtoQDP(qdp_longlink_eps, longlink_eps, V, gauge_site_size, gauge_param.cpu_prec, gauge_param.cpu_prec);
     }
 
     //////////////////////////////
