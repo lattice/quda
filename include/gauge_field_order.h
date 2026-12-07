@@ -1308,8 +1308,16 @@ namespace quda {
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_10, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
         using complex = complex<real>;
+        // bit-packed fp32 momentum fields are stored as 32-bit fixed point, scaled by the link bound
+        static constexpr bool is_fixed = gauge_bitpack() && std::is_same_v<Float, float>;
+        real scale;
+        real scale_inv;
 
-        Reconstruct(const GaugeField &) { ; }
+        Reconstruct(const GaugeField &u) :
+          scale(is_fixed ? static_cast<real>(u.LinkScale()) : static_cast<real>(1.0)),
+          scale_inv(static_cast<real>(1.0) / scale)
+        {
+        }
 
         __device__ __host__ inline void Pack(real out[10], const complex in[9]) const
         {
@@ -1324,6 +1332,10 @@ namespace quda {
           out[7] = in[4].imag();
           out[8] = in[8].imag();
           out[9] = 0.0;
+          if constexpr (is_fixed) {
+#pragma unroll
+            for (int i = 0; i < 9; i++) out[i] *= scale_inv;
+          }
         }
 
         template <bool = false, typename I>
@@ -1881,8 +1893,8 @@ namespace quda {
           phaseOffset(u.PhaseOffset() / sizeof(Float)),
           bytes(u.Bytes()),
           combined_scale([&]() {
-            if constexpr (recon == 18) {
-              // QUDA_RECONSTRUCT_NO: combine fixedInvMaxValue with reconstruct.scale
+            if constexpr (recon == 18 || (recon == 10 && bitpack)) {
+              // QUDA_RECONSTRUCT_NO (and bit-packed momentum): combine fixedInvMaxValue with reconstruct.scale
               return is_fixed ? fixedInvMaxValue<fixed_t, real>::value * reconstruct.scale : real(1.0);
             } else {
               // Other reconstruction types: only need fixedInvMaxValue (reconstruct.scale doesn't exist)

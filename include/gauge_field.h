@@ -406,6 +406,19 @@ namespace quda {
     */
     real_t LinkScale() const { return fat_link_max > 0.0 ? fat_link_max : 1.0; }
 
+    /**
+       @brief Take the fixed-point scale of another field that shares
+       this field's storage (an alias, see create_alias), e.g., after a
+       kernel rescaled the contents through the alias.  Without this the
+       contents would be decoded with a stale scale.
+       @param[in] alias Field sharing this field's storage
+    */
+    void copyBoundState(const GaugeField &alias)
+    {
+      if (alias.gauge.data() != gauge.data()) errorQuda("copyBoundState requires a field sharing this field's storage");
+      fat_link_max = alias.fat_link_max;
+    }
+
     /** Headroom factor applied to a priori link bounds */
     static constexpr double link_bound_headroom = 1.0 + 1.0 / 1024.0;
 

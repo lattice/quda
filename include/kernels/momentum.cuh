@@ -60,14 +60,28 @@ namespace quda {
     static constexpr int nColor = nColor_;
     static constexpr QudaReconstructType recon = recon_;
     typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom;
+    typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom_in; // mom read with its prior fixed-point scale
     typename gauge_mapper<Float, recon>::type force;
     real coeff;
+    bool max_pass; // compute the max element of the updated mom without storing it
     int X[4]; // grid dimensions on mom
     int E[4]; // grid dimensions on force (possibly extended)
     int border[4]; //
 
-    UpdateMomArg(GaugeField &mom, real_t coeff, const GaugeField &force) :
-      ReduceArg<reduce_t>(dim3(mom.VolumeCB(), 2, 1)), mom(mom), force(force), coeff(static_cast<real>(coeff))
+    /**
+       @param[in,out] mom Momentum field written (with its current scale)
+       @param[in] mom_in Alias of mom read (with the scale it was last written with)
+       @param[in] coeff Force coefficient
+       @param[in] force Force field
+       @param[in] max_pass Whether to only compute the largest element of the result
+    */
+    UpdateMomArg(GaugeField &mom, const GaugeField &mom_in, real_t coeff, const GaugeField &force, bool max_pass) :
+      ReduceArg<reduce_t>(dim3(mom.VolumeCB(), 2, 1)),
+      mom(mom),
+      mom_in(mom_in),
+      force(force),
+      coeff(static_cast<real>(coeff)),
+      max_pass(max_pass)
     {
       for (int dir=0; dir<4; ++dir) {
         X[dir] = mom.X()[dir];
@@ -97,15 +111,17 @@ namespace quda {
 
 #pragma unroll
       for (int d=0; d<4; d++) {
-        Matrix<complex<typename Arg::real>, Arg::nColor> m = arg.mom(d, x_cb, parity);
+        Matrix<complex<typename Arg::real>, Arg::nColor> m = arg.mom_in(d, x_cb, parity);
         Matrix<complex<typename Arg::real>, Arg::nColor> f = arg.force(d, e_cb, parity);
 
         // project to traceless anti-hermitian prior to taking norm
         makeAntiHerm(f);
 
-        // compute force norms
-        const reduce_t force_norm {static_cast<reduction_t>(f.L1()), static_cast<reduction_t>(f.L2())};
-        norm = operator()(norm, force_norm);
+        // compute force norms (not needed for the max pass)
+        if (!arg.max_pass) {
+          const reduce_t force_norm {static_cast<reduction_t>(f.L1()), static_cast<reduction_t>(f.L2())};
+          norm = operator()(norm, force_norm);
+        }
 
         m = m + arg.coeff * f;
 
@@ -113,7 +129,17 @@ namespace quda {
         // momentum should already be traceless anti-hermitian but at
         // present the unit test will fail without this
         makeAntiHerm(m);
-        arg.mom(d, x_cb, parity) = m;
+        if (arg.max_pass) {
+          typename Arg::real m_max = 0.0;
+#pragma unroll
+          for (int i = 0; i < Arg::nColor; i++)
+#pragma unroll
+            for (int j = 0; j < Arg::nColor; j++)
+              m_max = max(m_max, max(abs(m(i, j).real()), abs(m(i, j).imag())));
+          norm = operator()(norm, reduce_t {static_cast<reduction_t>(m_max), static_cast<reduction_t>(0)});
+        } else {
+          arg.mom(d, x_cb, parity) = m;
+        }
       }
       return norm;
     }

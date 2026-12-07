@@ -1012,6 +1012,9 @@ namespace quda {
 #else
       if (fat_link_max == 0.0 && (precision < QUDA_SINGLE_PRECISION)) fat_link_max = src.abs_max();
 #endif
+    } else if (link_type == QUDA_ASQTAD_MOM_LINKS) {
+      // inherit the bound of a fixed-point source, else start from unity
+      fat_link_max = src.Precision() <= QUDA_SINGLE_PRECISION ? src.LinkScale() : 1.0;
     } else {
       fat_link_max = 1.0;
     }
