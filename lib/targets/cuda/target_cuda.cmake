@@ -81,6 +81,10 @@ endif()
 # and can attach a different toolkit's headers to that compiler.
 find_package(CUDAToolkit REQUIRED)
 
+if(QUDA_MNNVL AND CUDAToolkit_VERSION VERSION_LESS "12.3")
+  message(FATAL_ERROR "QUDA_MNNVL requires CUDA Toolkit 12.3 or newer (found ${CUDAToolkit_VERSION}).")
+endif()
+
 # ######################################################################################################################
 # CUDA specific QUDA options
 include(CMakeDependentOption)
@@ -685,6 +689,10 @@ endif()
 # Internal build-tree consumers include quda_internal.h / dbldbl.h directly.
 # Do not export CCCL as an installed-package dependency.
 target_link_libraries(quda INTERFACE "$<BUILD_INTERFACE:CCCL::CCCL>")
+
+if(QUDA_MNNVL)
+  target_compile_definitions(quda PUBLIC MNNVL_COMMS)
+endif()
 
 # nvshmem enabled parts need SEPARABLE_COMPILATION ...
 if(QUDA_NVSHMEM)
