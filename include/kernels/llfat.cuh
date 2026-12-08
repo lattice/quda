@@ -214,20 +214,23 @@ namespace quda {
         Link u = arg.u(arg.mu, e, parity);
         Link fat = arg.c1 * u;
         if (arg.c3 != 0 || arg.c5 != 0 || arg.c7 != 0 || arg.cL != 0) {
-#pragma unroll
-          for (int a = 0; a < 3; a++) {
-            const int nu = arg.dir[a];
-            Link s3 = arg.s3(nu, e, parity);
-            fat += arg.c3 * s3;
-            if (arg.cL != 0) fat += arg.cL * fatStaple(arg, arg.s3, nu, x, parity, nu);
-          }
-          if (arg.c5 != 0 || arg.c7 != 0) {
-#pragma unroll
-            for (int j = 0; j < 6; j++) {
-              Link s5 = arg.s5(j, e, parity);
-              fat += arg.c5 * s5;
-              if (arg.c7 != 0) fat += arg.c7 * fatStaple(arg, arg.s5, j, x, parity, arg.pair[j][2]);
-            }
+          // the three stored 3-staples with their Lepage terms, then the six stored 5-staples with their 7-staple
+          // terms
+          const int n = (arg.c5 != 0 || arg.c7 != 0) ? 9 : 3;
+          // Do not unroll: each fatStaple is several fp64 3x3 complex matrix products, and fully unrolling all nine
+          // overflows the instruction cache (on GV100 the Lepage case then stalls on instruction fetch and runs 2x
+          // slower).  Kept explicit so the compiler's heuristics cannot unroll it.
+#pragma unroll 1
+          for (int j = 0; j < n; j++) {
+            const bool three = j < 3;
+            const auto &m = three ? arg.s3 : arg.s5;
+            const int slot = three ? arg.dir[j] : j - 3;
+            const int nu = three ? slot : arg.pair[j - 3][2];
+            const typename Arg::real c = three ? arg.c3 : arg.c5;
+            const typename Arg::real c_staple = three ? arg.cL : arg.c7;
+            Link s = m(slot, e, parity);
+            fat += c * s;
+            if (c_staple != 0) fat += c_staple * fatStaple(arg, m, slot, x, parity, nu);
           }
         }
         arg.fat(arg.mu, x_cb, parity) = fat; // x_cb indexes the local volume
