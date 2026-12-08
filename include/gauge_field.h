@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <quda_internal.h>
 #include <quda.h>
@@ -196,6 +197,7 @@ namespace quda {
     real_t anisotropy = 0.0;
     real_t tadpole = 0.0;
     real_t fat_link_max = 0.0;
+    float *copy_measure = nullptr; // set while copyWithLinkBound measures the source of a copy
 
     mutable std::unique_ptr<GaugeField> shifted
       = nullptr;             // shifted copy of the gauge field, used for double-store enabled dslash
@@ -448,6 +450,37 @@ namespace quda {
       return precision < QUDA_SINGLE_PRECISION;
 #endif
     }
+
+    /**
+       @return Whether this field holds fixed-point values scaled by
+       its link bound: a native device field with fixed-point storage.
+       Host fields are always IEEE, whatever their precision.
+    */
+    bool storesFixedPoint() const { return location == QUDA_CUDA_FIELD_LOCATION && isNative() && fixedPointStorage(); }
+
+    /**
+       @brief Overwrite this field with a copy of src (times scale),
+       first setting the link bound by one rule for every link type:
+       a fixed-point source passes on its link bound; an IEEE source
+       copied into a fixed-point destination is measured, by a first
+       pass of the copy that stores nothing; and between IEEE fields
+       the link bound is only descriptive, so it is carried over.
+       @param[in] src The source field
+       @param[in] scale The scale factor applied by the copy
+       @param[in] location The location where the copy runs
+       @param[in] copy Performs the copy.  While CopyMeasure() is
+       set, it must accumulate the largest |value| it would store
+       there instead of storing.
+    */
+    void copyWithLinkBound(const GaugeField &src, double scale, QudaFieldLocation location,
+                           const std::function<void()> &copy);
+
+    /**
+       @return Where a copy into this field accumulates the largest
+       |value| it would store, in place of storing (see
+       copyWithLinkBound), else nullptr
+    */
+    float *CopyMeasure() const { return copy_measure; }
 
     int Nface() const { return nFace; }
 
@@ -776,9 +809,13 @@ namespace quda {
      @param ghostOut The output ghost buffer (optional)
      @param ghostIn The input ghost buffer (optional)
      @param type The type of copy we doing (0 body and ghost else ghost only)
+     @param set_bound Whether to set the link bound of out first,
+     whenever its body is written (see GaugeField::copyWithLinkBound);
+     false if the caller has set it
   */
   void copyGenericGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale = 1.0,
-                        void *Out = 0, void *In = 0, void **ghostOut = 0, void **ghostIn = 0, int type = 0);
+                        void *Out = 0, void *In = 0, void **ghostOut = 0, void **ghostIn = 0, int type = 0,
+                        bool set_bound = true);
 
   /**
     @brief This function is used for copying from a source gauge field to a destination gauge field
@@ -799,9 +836,11 @@ namespace quda {
      @param scale Arbitrary scale factor applied when copying (default 1.0)
      @param Out The output buffer (optional)
      @param In The input buffer (optional)
+     @param set_bound Whether to set the link bound of out first (see
+     GaugeField::copyWithLinkBound); false if the caller has set it
   */
   void copyExtendedGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale = 1.0,
-                         void *Out = 0, void *In = 0);
+                         void *Out = 0, void *In = 0, bool set_bound = true);
 
   /**
      This function is used for creating an exteneded gauge field from the input,

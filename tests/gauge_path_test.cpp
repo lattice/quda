@@ -466,6 +466,97 @@ TEST_P(GaugeLoopTest, verify)
   gauge_loop_test(param);
 }
 
+// host precision, largest |element| of the momentum
+using mom_upload_test_t = ::testing::tuple<QudaPrecision, double>;
+
+/**
+   Round trip a host momentum through the resident (device) momentum at
+   the device precision.  A fixed-point device field must take its scale
+   from the uploaded values, so the error is relative to their largest
+   magnitude, whether that is below or above one.
+*/
+void mom_upload_test(mom_upload_test_t test_param)
+{
+  QudaGaugeParam gauge_param = newQudaGaugeParam();
+  setGaugeParam(gauge_param);
+  gauge_param.cpu_prec = ::testing::get<0>(test_param);
+  gauge_param.cuda_prec = prec;
+  gauge_param.gauge_order = QUDA_MILC_GAUGE_ORDER;
+  gauge_param.t_boundary = QUDA_PERIODIC_T;
+  setDims(gauge_param.X);
+  const double target = ::testing::get<1>(test_param);
+
+  const size_t n = 4 * V * mom_site_size;
+  std::vector<double> ref(n);
+  {
+    // random momentum, rescaled so that its largest |element| is the target
+    std::vector<char> tmp(n * sizeof(double));
+    createMomCPU(tmp.data(), gauge_param.cpu_prec);
+    for (size_t i = 0; i < n; i++)
+      ref[i] = gauge_param.cpu_prec == QUDA_DOUBLE_PRECISION ? reinterpret_cast<double *>(tmp.data())[i] :
+                                                               reinterpret_cast<float *>(tmp.data())[i];
+    double max = 0.0;
+    for (auto v : ref) max = std::max(max, std::abs(v));
+    for (auto &v : ref) v *= target / max;
+  }
+
+  auto to_host = [&](std::vector<char> &h) {
+    h.resize(n * gauge_param.cpu_prec);
+    for (size_t i = 0; i < n; i++) {
+      if (gauge_param.cpu_prec == QUDA_DOUBLE_PRECISION)
+        reinterpret_cast<double *>(h.data())[i] = ref[i];
+      else
+        reinterpret_cast<float *>(h.data())[i] = ref[i];
+    }
+  };
+  std::vector<char> mom_in, mom_out;
+  to_host(mom_in);
+  mom_out.resize(mom_in.size());
+
+  QudaGaugeParam mom_param = gauge_param;
+  mom_param.make_resident_mom = 1;
+  mom_param.return_result_mom = 0;
+  momResidentQuda(mom_in.data(), &mom_param);
+  mom_param.make_resident_mom = 0;
+  mom_param.return_result_mom = 1;
+  momResidentQuda(mom_out.data(), &mom_param);
+
+  // the host values themselves, which are what was uploaded
+  double max_dev = 0.0;
+  for (size_t i = 0; i < n; i++) {
+    const double in = gauge_param.cpu_prec == QUDA_DOUBLE_PRECISION ? reinterpret_cast<double *>(mom_in.data())[i] :
+                                                                      reinterpret_cast<float *>(mom_in.data())[i];
+    const double out = gauge_param.cpu_prec == QUDA_DOUBLE_PRECISION ? reinterpret_cast<double *>(mom_out.data())[i] :
+                                                                       reinterpret_cast<float *>(mom_out.data())[i];
+    max_dev = std::max(max_dev, std::abs(out - in));
+  }
+
+  // the resolution of the device storage relative to the largest |element|: a 32-bit fixed-point step for a
+  // bit-packed device field, else half an ulp of the storage format, and at least that of the host format
+#ifdef BITPACK_GAUGE
+  const double device_eps = std::ldexp(1.0, -31);
+#else
+  const double device_eps = std::ldexp(1.0, -24);
+#endif
+  const double host_eps = gauge_param.cpu_prec == QUDA_DOUBLE_PRECISION ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
+  const double device_res = gauge_param.cuda_prec == QUDA_DOUBLE_PRECISION ? std::ldexp(1.0, -53) : device_eps;
+  const double tol = 2.0 * std::max(device_res, host_eps) * target;
+  printfQuda("Momentum upload: max |element| %e, max deviation %e (tolerance %e)\n", target, max_dev, tol);
+  ASSERT_LE(max_dev, tol) << "momentum upload and download does not preserve the momentum to the device resolution";
+}
+
+struct MomUploadTest : public ::testing::TestWithParam<mom_upload_test_t>
+{
+  mom_upload_test_t param;
+  MomUploadTest() : param(GetParam()) { }
+};
+
+TEST_P(MomUploadTest, verify)
+{
+  if (!quda::is_enabled(::testing::get<0>(param)) || !quda::is_enabled(prec)) GTEST_SKIP();
+  mom_upload_test(param);
+}
+
 using ::testing::Combine;
 using ::testing::Values;
 
@@ -482,6 +573,13 @@ INSTANTIATE_TEST_SUITE_P(GaugePathTest, GaugePathTest,
 INSTANTIATE_TEST_SUITE_P(GaugeForceResidentTest, GaugePathTest,
                          Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION), Values(true), Values(true)),
                          gauge_path_test_name);
+
+INSTANTIATE_TEST_SUITE_P(MomUploadTest, MomUploadTest,
+                         Combine(Values(QUDA_DOUBLE_PRECISION, QUDA_SINGLE_PRECISION), Values(0.01, 10.0)),
+                         [](testing::TestParamInfo<mom_upload_test_t> param) {
+                           return std::string("host_") + get_prec_str(testing::get<0>(param.param))
+                             + (testing::get<1>(param.param) < 1.0 ? "_small" : "_large");
+                         });
 
 INSTANTIATE_TEST_SUITE_P(GaugeLoopTest, GaugeLoopTest,
                          Combine(Values(QUDA_SINGLE_PRECISION, QUDA_DOUBLE_PRECISION)),

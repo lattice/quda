@@ -141,13 +141,22 @@ namespace quda
 
   // this is the function that is actually called, from here on down we instantiate all required templates
   void copyGenericGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale, void *Out,
-                        void *In, void **ghostOut, void **ghostIn, int type)
+                        void *In, void **ghostOut, void **ghostIn, int type, bool set_bound)
   {
     // do not copy the ghost zone if it does not exist
     if (type == 0 && (in.GhostExchange() != QUDA_GHOST_EXCHANGE_PAD || out.GhostExchange() != QUDA_GHOST_EXCHANGE_PAD))
       type = 2;
 
     if (in.Ncolor() != out.Ncolor()) errorQuda("Colors (%d,%d) do not match", out.Ncolor(), in.Ncolor());
+
+    // set the link bound of the destination when its body is written (not for a ghost-only copy); coarse fields
+    // manage their own scale
+    if (set_bound && in.Ncolor() == 3 && (type == 0 || type == 2)) {
+      out.copyWithLinkBound(in, scale, location, [&]() {
+        copyGenericGauge(out, in, location, scale, Out, In, ghostOut, ghostIn, type, false);
+      });
+      return;
+    }
 
     if (out.Geometry() != in.Geometry())
       errorQuda("Field geometries %d %d do not match", out.Geometry(), in.Geometry());

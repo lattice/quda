@@ -28,6 +28,7 @@ namespace quda
       TunableKernel2D(in, 2, location), out(out), in(in), location(location), Out(Out), In(In), scale(scale_)
     {
       strcat(aux, out.AuxString().c_str());
+      if (out.CopyMeasure()) strcat(aux, ",measure");
       apply(device::get_default_stream());
     }
 

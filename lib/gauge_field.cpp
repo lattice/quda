@@ -993,6 +993,47 @@ namespace quda {
     }
   }
 
+  void GaugeField::copyWithLinkBound(const GaugeField &src, double scale, QudaFieldLocation location,
+                                     const std::function<void()> &copy)
+  {
+    const double s = std::abs(scale);
+
+    if (src.storesFixedPoint()) {
+      // the link bound of a fixed-point source is known, so pass it on
+      fat_link_max = s * src.LinkScale();
+    } else if (!storesFixedPoint()) {
+      // between IEEE fields the link bound is only descriptive (e.g., of fat links), so carry it over
+      fat_link_max = s * src.LinkMax();
+    } else {
+      // an IEEE source has no known bound: measure it with a first pass of the copy that stores nothing
+      float max_h = 0.0f;
+      float *max = &max_h;
+      if (location == QUDA_CUDA_FIELD_LOCATION) {
+        max = static_cast<float *>(pool_device_malloc(sizeof(float)));
+        qudaMemsetAsync(max, 0, sizeof(float), device::get_default_stream());
+      }
+      copy_measure = max;
+      copy();
+      copy_measure = nullptr;
+      if (location == QUDA_CUDA_FIELD_LOCATION) {
+        qudaMemcpy(&max_h, max, sizeof(float), qudaMemcpyDeviceToHost);
+        pool_device_free(max);
+      }
+      double m = max_h;
+      comm_allreduce_max(m); // all ranks must share the scale (ghost zones are exchanged in fixed point)
+      if (m > 0.0)
+        setLinkBound(m); // the float maximum may round down; link_bound_headroom covers that
+      else
+        fat_link_max = 1.0; // all zero
+    }
+
+    // Kernels overwrite SU(3) links (e.g., smearing and flow) without setting the link bound, relying on the field
+    // holding any unitary matrix, so the link bound of an SU(3) field must not fall below one, whatever it holds now
+    if ((link_type == QUDA_SU3_LINKS || link_type == QUDA_SMEARED_LINKS) && fat_link_max < 1.0) fat_link_max = 1.0;
+
+    copy();
+  }
+
   void GaugeField::copy(const GaugeField &src, double scale)
   {
     if (this == &src) return;
@@ -1005,28 +1046,8 @@ namespace quda {
 
     checkField(src);
 
-    if (link_type == QUDA_ASQTAD_FAT_LINKS) {
-      fat_link_max = src.LinkMax();
-#ifdef BITPACK_GAUGE
-      if (fat_link_max == 0.0 && (precision < QUDA_DOUBLE_PRECISION)) fat_link_max = src.abs_max();
-#else
-      if (fat_link_max == 0.0 && (precision < QUDA_SINGLE_PRECISION)) fat_link_max = src.abs_max();
-#endif
-    } else if (link_type == QUDA_ASQTAD_MOM_LINKS) {
-      // Momentum has no a priori bound, so a fixed-point destination takes the scale of a fixed-point source, else
-      // measures the source (e.g., momentum uploaded from the host).  Host fields are never fixed point.
-      auto fixed_point = [](const GaugeField &f) {
-        return f.Location() == QUDA_CUDA_FIELD_LOCATION && f.isNative() && f.fixedPointStorage();
-      };
-      if (!fixed_point(*this))
-        fat_link_max = 1.0;
-      else if (fixed_point(src))
-        fat_link_max = src.LinkScale();
-      else
-        setLinkBound(src.abs_max());
-    } else {
-      fat_link_max = 1.0;
-    }
+    // the copy routines set the link bound (see copyWithLinkBound); coarse fields manage their own scale
+    if (nColor != 3) fat_link_max = 1.0;
 
     if (link_type != QUDA_GENERAL_LINKS && scale != 1.0)
       errorQuda("Can only apply a scale factor to a general link field");

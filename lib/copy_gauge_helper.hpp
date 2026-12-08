@@ -31,6 +31,7 @@ namespace quda
       strcat(aux, ",");
       strcat(aux, out.AuxString().c_str());
       if (Arg::fine_grain) strcat(aux, ",fine-grained");
+      if (arg.max) strcat(aux, ",measure");
     }
 
     void set_ghost(int is_ghost_)
@@ -85,6 +86,7 @@ namespace quda
   {
     using Arg = CopyGaugeArg<FloatOut, FloatIn, length, fine_grain, OutOrder, InOrder>;
     Arg arg(outOrder, inOrder, in, static_cast<typename Arg::real_in_t>(scale));
+    arg.max = out.CopyMeasure();
     CopyGauge<decltype(arg)> gaugeCopier(arg, out, in, location);
 
 #ifdef HOST_DEBUG

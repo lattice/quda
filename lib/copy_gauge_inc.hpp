@@ -291,6 +291,7 @@ namespace quda
 
   template <typename Arg> void copyMom(Arg &arg, GaugeField &out, const GaugeField &in, QudaFieldLocation location)
   {
+    arg.max = out.CopyMeasure();
     CopyGauge<Arg> momCopier(arg, out, in, location);
     momCopier.apply(device::get_default_stream());
   }
