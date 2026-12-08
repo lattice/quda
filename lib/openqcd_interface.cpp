@@ -615,37 +615,38 @@ static bool is_pc_solve(const QudaInvertParam *param)
 
 
 /**
- * @brief      Set mass to replicate openQxD's twisted-mass functionality.
- *  Take parameters directly from qudaState layout dirac params.
+ * @brief      Set algorithmic twistedd mass in the appropriate parameter that
+ * replicates openQxD's twisted-mass functionality.
+ *  Take parameters directly from openQCD dirac_parms through qudaState layout.
  *
- * Decide how to set the twisted mass depending on param's solve_type and eoflg
- * to replicate openQxD's logic. On openQxd, when eoflg=1, only the Dirac
- * operator is:
+ * On openQCD, when eoflg=1, only the Dirac operator is:
  *      Dhat = (A_ee + i*mu*g5) - D_eo * A_oo^-1 * D_oe
  *
- * To replicate this, when requesting and EO + PC solve, the twisted
- * mass is set on the tm_rho variable ("applied like twisted mass to diagonal
- * (but not inverse)") and mu=0.0  Override matpc_type to use the asymmetric
- * preconditioned operator, to enable tm_rho in the diagonal
- * (DiracTwistedCloverPC::M). 
+ * To replicate this, when requesting and EO we make sure to do also a PC solve;
+ * the twisted mass is set on the tm_rho variable ("applied like twisted mass to
+ * diagonal (but not inverse)") and mu is set to 0.0.  
+ * Override matpc_type to use the asymmetric preconditioned operator, to enable
+ * tm_rho in the diagonal (DiracTwistedCloverPC::M). 
  *
- * @param      param  The parameter struct
+ * @param      mu     The twisted mass parameter from openQCD  
+ * @param      param  The invert parameter struct
  */
 static void set_openqcd_twist(double mu, QudaInvertParam *param)
 {
-  openQCD_dirac_parms_t dp = qudaState.layout.dirac_parms();  
+  // Will read tm_parms from openQCD, no need to update in a separate call
+  openQCD_tm_parms_t tp = qudaState.layout.tm_parms();  
   bool is_pc = is_pc_solve(param);
-  if (dp.eoflg && !is_pc) {
-    WITH_COMM(errorQuda("eoflg requires pc-solve: eoflg=%d, is pc:%i", dp.eoflg, is_pc));
+  if (tp.eoflg && !is_pc) {
+    WITH_COMM(errorQuda("eoflg requires pc-solve: eoflg=%d, is pc:%i", tp.eoflg, is_pc));
   }
 
-  param->mu = dp.eoflg ? 0.0 : mu;
-  param->tm_rho = dp.eoflg ? mu : 0.0;
+  param->mu = tp.eoflg ? 0.0 : mu;
+  param->tm_rho = tp.eoflg ? mu : 0.0;
 
   if (std::fabs(mu) > 0.0) {
     param->twist_flavor = QUDA_TWIST_SINGLET;
     param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
-    if (dp.eoflg) { /* Ensure assymetric types */
+    if (tp.eoflg) { /* Ensure assymetric types */
       if (param->matpc_type == QUDA_MATPC_EVEN_EVEN) {
         param->matpc_type = QUDA_MATPC_EVEN_EVEN_ASYMMETRIC;
       } else if (param->matpc_type == QUDA_MATPC_ODD_ODD) {
@@ -664,7 +665,7 @@ static void set_openqcd_twist(double mu, QudaInvertParam *param)
   // }
 
   WITH_COMM(logQuda(QUDA_SUMMARIZE, "Properites openqxd: eoflg=%d, QUDA: mu=%.6e tm_rho=%.6e solve_type=%d)\n",
-      dp.eoflg, param->mu, param->tm_rho, param->solve_type));
+      tp.eoflg, param->mu, param->tm_rho, param->solve_type));
 }
 
 void openQCD_qudaFinalize(void)
@@ -724,7 +725,7 @@ void openQCD_qudaGaugeFree(void)
   qudaState.swd_ad_rev = -1;
 }
 
-void openQCD_qudaCloverLoad(void *clover, double kappa, double csw, double mu)
+void openQCD_qudaCloverLoad(void *clover, double kappa, double csw)
 {
   QudaInvertParam param = newOpenQCDParam();
   param.clover_order = QUDA_OPENQCD_CLOVER_ORDER;
@@ -1276,7 +1277,7 @@ static void openQCD_qudaSolverUpdate(void *param_)
         WITH_COMM(logQuda(QUDA_VERBOSE, "Loading Clover field from openQCD ...\n"));
         void *h_sw = qudaState.layout.h_sw();
         PUSH_RANGE("openQCD_qudaCloverLoad", 3);
-        openQCD_qudaCloverLoad(h_sw, param->kappa, param->clover_csw, param->mu);
+        openQCD_qudaCloverLoad(h_sw, param->kappa, param->clover_csw);
         POP_RANGE;
         clover_field_set_revision();
 

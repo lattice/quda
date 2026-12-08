@@ -73,9 +73,12 @@ typedef struct {
 } openQCD_bc_parms_t;
 
 typedef struct {
+  int eoflg;
+} openQCD_tm_parms_t;
+
+typedef struct {
   int qhat;
   double m0, su3csw, u1csw, cF[2], theta[3];
-  int eoflg;
 } openQCD_dirac_parms_t;
 
 typedef struct {
@@ -123,6 +126,7 @@ typedef struct {
   openQCD_bc_parms_t (*bc_parms)(void);       /** @see bc_parms() */
   openQCD_flds_parms_t (*flds_parms)(void);   /** @see flds_parms() */
   openQCD_dirac_parms_t (*dirac_parms)(void); /** @see dirac_parms() */
+  openQCD_tm_parms_t (*tm_parms)(void);       /** @see tm_parms() */
   void *(*h_gauge)(void);                   /** function to return a pointer to the gauge field */
   void *(*h_sw)(void);                      /** function to return a pointer to the updated Clover field */
   int (*openqcd2quda)(OpenQCDFieldType type, void *in, void *out);        /** spinor gather function */
@@ -549,10 +553,8 @@ void openQCD_qudaGaugeFree(void);
  *                     field multiplied by kappa and we have to reverse this
  *                     when loading ours)
  * @param[in]  csw     The csw coefficient of the clover field
- * 
- * @param[in]  mu      The twisted-mass parameter
  */
-void openQCD_qudaCloverLoad(void *clover, double kappa, double csw, double mu);
+void openQCD_qudaCloverLoad(void *clover, double kappa, double csw);
 
 /**
  * @brief      Free the clover field allocated in quda.
