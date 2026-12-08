@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <cmath>
 #include <quda_internal.h>
 #include <quda.h>
 #include <lattice_field.h>
@@ -723,9 +724,17 @@ namespace quda {
 
     /**
      * @brief Helper function that returns the default tolerance used by SU(3) projection
-     * @return The default tolerance, which is ~10x epsilon
+     * @return The default tolerance, which is 10x the resolution of the storage: epsilon, or 2^-31
+     * for bit-packed fp32
      */
-    double toleranceSU3() const { return 10.0 * compute_epsilon(precision); }
+    double toleranceSU3() const
+    {
+      // fp32 fixed-point storage resolves 2^-31 and its kernels compute in double, so an fp32-level
+      // tolerance would stop SU(3) projection well short of what the field can hold (host and
+      // non-native fields are IEEE float, so they keep the fp32 tolerance)
+      if (precision == QUDA_SINGLE_PRECISION && storesFixedPoint()) return 10.0 * std::ldexp(1.0, -31);
+      return 10.0 * compute_epsilon(precision);
+    }
 
     /**
        @brief Return the shifted gauge field by shift in each
