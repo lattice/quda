@@ -102,6 +102,9 @@ namespace quda {
     per_link_scale = param.per_link_scale && location == QUDA_CUDA_FIELD_LOCATION && order == QUDA_NATIVE_GAUGE_ORDER
       && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_NO && nColor == 3
       && geometry != QUDA_COARSE_GEOMETRY;
+    // bit-packed fp32 momentum always carries per-link scales, in the unused tenth word of each link
+    if (order == QUDA_NATIVE_GAUGE_ORDER && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_10)
+      per_link_scale = true;
 #else
     per_link_scale = false;
 #endif

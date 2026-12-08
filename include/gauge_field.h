@@ -79,7 +79,8 @@ namespace quda {
        sharing the link bound of the field (see
        GaugeField::PerLinkScale).  Honoured only by bit-packed fp32
        native device fields without reconstruction, and ignored
-       otherwise, so it may be requested unconditionally.
+       otherwise, so it may be requested unconditionally.  (Bit-packed
+       fp32 momentum fields always carry per-link scales.)
     */
     bool per_link_scale = false;
 
@@ -420,24 +421,13 @@ namespace quda {
     real_t LinkScale() const { return fat_link_max > 0.0 ? fat_link_max : 1.0; }
 
     /**
-       @brief Take the fixed-point scale of another field that shares
-       this field's storage (an alias, see create_alias), e.g., after a
-       kernel rescaled the contents through the alias.  Without this the
-       contents would be decoded with a stale scale.
-       @param[in] alias Field sharing this field's storage
-    */
-    void copyBoundState(const GaugeField &alias)
-    {
-      if (alias.gauge.data() != gauge.data()) errorQuda("copyBoundState requires a field sharing this field's storage");
-      fat_link_max = alias.fat_link_max;
-    }
-
-    /**
-       @return Whether each link of this field carries its own
-       power-of-two scale, stored in the low bits of its first words,
-       rather than sharing the link bound.  Such a field needs no a
-       priori bound (fixedPointStorage() is false), at the cost of one
-       bit of precision in its first eight words.
+       @return Whether each link of this field carries its own scale
+       rather than sharing the link bound, so that it needs no a priori
+       bound (fixedPointStorage() is false).  A field without
+       reconstruction stores a power-of-two scale in the low bits of
+       the first eight words of each link, at the cost of one bit of
+       precision in those words; a momentum field (bit-packed fp32
+       always) stores the scale in the unused tenth word of each link.
     */
     bool PerLinkScale() const { return per_link_scale; }
 

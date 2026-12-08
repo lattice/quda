@@ -4196,8 +4196,6 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
     delete cudaGauge;
   }
 
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (qudaGaugeParam->use_resident_mom) momResident.copyBoundState(cudaMom);
   if (qudaGaugeParam->make_resident_mom && !qudaGaugeParam->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!qudaGaugeParam->make_resident_mom)
@@ -4232,6 +4230,7 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
   gParamOut.field = &cpuOut;
   gParamOut.reconstruct = QUDA_RECONSTRUCT_NO;
   gParamOut.setPrecision(qudaGaugeParam->cuda_prec, true);
+  gParamOut.per_link_scale = true; // the accumulated paths have no useful a priori bound
   GaugeField cudaOut(gParamOut);
 
   GaugeField *cudaGauge = createExtendedGauge(cudaSiteLink, R, profileGaugePath);
@@ -4495,8 +4494,6 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   // copy the momentum field back to the host
   if (gauge_param->return_result_mom) cpuMom.copy(cudaMom);
 
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (gauge_param->use_resident_mom) momResident.copyBoundState(cudaMom);
   if (gauge_param->make_resident_mom && !gauge_param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!gauge_param->make_resident_mom)
@@ -4783,8 +4780,6 @@ void computeHISQForceQuda(void* const milc_momentum,
   // Close the paths, make anti-hermitian, and store in compressed format
   if (gParam->return_result_mom) cpuMom.copy(mom);
 
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (gParam->use_resident_mom) momResident.copyBoundState(mom);
   if (gParam->make_resident_mom && !gParam->use_resident_mom)
     std::exchange(momResident, mom);
   else if (!gParam->make_resident_mom)
@@ -4859,8 +4854,6 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
 
   // copy the outer product field back to the host
   if (gauge_param->return_result_mom) cpuMom.copy(cudaMom);
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (gauge_param->use_resident_mom) momResident.copyBoundState(cudaMom);
   if (gauge_param->make_resident_mom && gauge_param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!gauge_param->make_resident_mom)
@@ -4943,8 +4936,6 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
                      detratio, trlog, rhmc_flavors, *inv_param);
 
   if (gauge_param->return_result_mom) cpuMom.copy(gpuMom);
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (gauge_param->use_resident_mom) momResident.copyBoundState(gpuMom);
   if (gauge_param->make_resident_mom && gauge_param->use_resident_mom)
     std::exchange(momResident, gpuMom);
   else if (!gauge_param->make_resident_mom)
@@ -4999,8 +4990,6 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
     updateExtendedGaugeResident(true, R, profileGaugeUpdate);
   }
 
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (param->use_resident_mom) momResident.copyBoundState(cudaMom);
   if (param->make_resident_mom && !param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!param->make_resident_mom)
@@ -5110,8 +5099,6 @@ double momActionQuda(void* momentum, QudaGaugeParam* param)
   // perform the update
   double action = computeMomAction(cudaMom);
 
-  // a kernel may have rescaled the fixed-point contents through the alias, so keep its scale
-  if (param->use_resident_mom) momResident.copyBoundState(cudaMom);
   if (param->make_resident_mom && !param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!param->make_resident_mom)

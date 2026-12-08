@@ -1300,7 +1300,9 @@ namespace quda {
          packed elements (really 9 from the Lie algebra, with zero for
          last element).  We label this as 11 to avoid collisions with
          simple load/store of momentum field where we do not seek to
-         unpack/pack.
+         unpack/pack.  For bit-packed fp32 fields the accessor stores
+         the link's scale in the last element (see
+         FloatNOrder::mom_encode), so no scaling is applied here.
          @tparam Float Storage format (e.g., double, float, short)
          @tparam ghostExchange_ optional template the ghostExchange
          type to avoid the run-time overhead
@@ -1309,16 +1311,8 @@ namespace quda {
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_10, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
         using complex = complex<real>;
-        // bit-packed fp32 momentum fields are stored as 32-bit fixed point, scaled by the link bound
-        static constexpr bool is_fixed = gauge_bitpack() && std::is_same_v<Float, float>;
-        real scale;
-        real scale_inv;
 
-        Reconstruct(const GaugeField &u) :
-          scale(is_fixed ? static_cast<real>(u.LinkScale()) : static_cast<real>(1.0)),
-          scale_inv(static_cast<real>(1.0) / scale)
-        {
-        }
+        Reconstruct(const GaugeField &) { }
 
         __device__ __host__ inline void Pack(real out[10], const complex in[9]) const
         {
@@ -1333,10 +1327,6 @@ namespace quda {
           out[7] = in[4].imag();
           out[8] = in[8].imag();
           out[9] = 0.0;
-          if constexpr (is_fixed) {
-#pragma unroll
-            for (int i = 0; i < 9; i++) out[i] *= scale_inv;
-          }
         }
 
         template <bool = false, typename I>
@@ -1795,7 +1785,15 @@ namespace quda {
            flag is ignored and the accessor is the usual one.
         */
         static constexpr bool per_link = per_link_ && bitpack && recon_ == QUDA_RECONSTRUCT_NO && length_ == 18;
-        static_assert(!per_link || std::is_same_v<real, double>,
+        /**
+           Whether this is a bit-packed fp32 momentum field: these always
+           carry a per-link scale, stored in the otherwise unused tenth
+           word of each link (see mom_encode)
+        */
+        static constexpr bool mom_per_link = bitpack && recon_ == QUDA_RECONSTRUCT_10;
+        /** Whether the words are passed through raw on load and store, to be decoded/encoded per link */
+        static constexpr bool raw_words = per_link || mom_per_link;
+        static_assert(!raw_words || std::is_same_v<real, double>,
                       "per-link scaled fields are decoded in double, which holds their 32-bit words exactly");
         Reconstruct<length, Float, recon, ghostExchange_, stag_phase, shifted> reconstruct;
         static constexpr int reconLen = recon;
@@ -1847,9 +1845,9 @@ namespace quda {
          */
         template <int n> __device__ __host__ inline void load_convert_store(real *out, const array<store_t, n> &in) const
         {
-          if constexpr (per_link) {
-            // pass the raw words through (in the low bytes of each slot): per_link_decode converts them once the
-            // whole link, including its exponent, is loaded
+          if constexpr (raw_words) {
+            // pass the raw words through (in the low bytes of each slot): decode converts them once the whole
+            // link, including its scale, is loaded
 #pragma unroll
             for (int j = 0; j < n; j++) memcpy(&out[j], &in[j], sizeof(int32_t));
           } else if constexpr (bitpack) {
@@ -1874,8 +1872,8 @@ namespace quda {
         {
 #pragma unroll
           for (int j = 0; j < n; j++) {
-            if constexpr (per_link) {
-              memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode
+            if constexpr (raw_words) {
+              memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode or mom_encode
             } else if constexpr (bitpack) {
               int32_t i = static_cast<int32_t>(rint(in[j] * fixedMaxValue<int32_t, real>::value));
               memcpy(&out[j], &i, sizeof(int32_t));
@@ -1955,6 +1953,60 @@ namespace quda {
           for (int j = 0; j < reconLen; j++) tmp[j] = static_cast<real>(w[j]) * s;
         }
 
+        /** Number of words of a momentum link that hold its elements; the last word holds its scale */
+        static constexpr int mom_elements = 9;
+
+        /**
+           @brief Encode a packed momentum link into scaled words, in
+           place.  The scale is the largest |element| of the link, rounded
+           up to fp32 and stored as an fp32 in the last word, so the
+           elements keep the full 31-bit fixed-point resolution.
+           @param[in,out] tmp The packed link (the last element unused) on
+           input; on output each slot holds its 32-bit word in its low
+           bytes (see save_convert_store)
+        */
+        __device__ __host__ inline void mom_encode(real tmp[reconLen]) const
+        {
+          real m = 0.0;
+#pragma unroll
+          for (int j = 0; j < mom_elements; j++) m = fmax(m, fabs(tmp[j]));
+          float scale = static_cast<float>(m);
+          if (static_cast<real>(scale) < m) scale = nextafterf(scale, INFINITY); // so that |tmp[j]| <= scale
+          const real s = scale > 0.0f ? fixedMaxValue<int32_t, real>::value / static_cast<real>(scale) : real(0.0);
+#pragma unroll
+          for (int j = 0; j < mom_elements; j++) {
+            const int32_t w = static_cast<int32_t>(rint(tmp[j] * s));
+            memcpy(&tmp[j], &w, sizeof(int32_t));
+          }
+          memcpy(&tmp[mom_elements], &scale, sizeof(float));
+        }
+
+        /**
+           @brief Decode scaled momentum words into a packed link, in place
+           @param[in,out] tmp On input each slot holds its 32-bit word in
+           its low bytes (see load_convert_store); the packed link on output
+        */
+        __device__ __host__ inline void mom_decode(real tmp[reconLen]) const
+        {
+          float scale;
+          memcpy(&scale, &tmp[mom_elements], sizeof(float));
+          const real s = static_cast<real>(scale) * fixedInvMaxValue<int32_t, real>::value;
+#pragma unroll
+          for (int j = 0; j < mom_elements; j++) {
+            int32_t w;
+            memcpy(&w, &tmp[j], sizeof(int32_t));
+            tmp[j] = static_cast<real>(w) * s;
+          }
+          tmp[mom_elements] = 0.0;
+        }
+
+        /** @brief Decode the loaded words of a link whose words are passed through raw (see raw_words) */
+        __device__ __host__ inline void decode(real tmp[reconLen]) const
+        {
+          if constexpr (per_link) per_link_decode(tmp);
+          if constexpr (mom_per_link) mom_decode(tmp);
+        }
+
         /**
            @brief Pack a link for storage: per-link scaled words, or the
            usual reconstruction (normalized by the link bound if fixed point)
@@ -1970,6 +2022,7 @@ namespace quda {
             per_link_encode(tmp);
           } else {
             reconstruct.Pack(tmp, v);
+            if constexpr (mom_per_link) mom_encode(tmp);
           }
         }
 
@@ -1999,8 +2052,8 @@ namespace quda {
           phaseOffset(u.PhaseOffset() / sizeof(Float)),
           bytes(u.Bytes()),
           combined_scale([&]() {
-            if constexpr (recon == 18 || (recon == 10 && bitpack)) {
-              // QUDA_RECONSTRUCT_NO (and bit-packed momentum): combine fixedInvMaxValue with reconstruct.scale
+            if constexpr (recon == 18) {
+              // QUDA_RECONSTRUCT_NO: combine fixedInvMaxValue with reconstruct.scale
               return is_fixed ? fixedInvMaxValue<fixed_t, real>::value * reconstruct.scale : real(1.0);
             } else {
               // Other reconstruction types: only need fixedInvMaxValue (reconstruct.scale doesn't exist)
@@ -2019,9 +2072,9 @@ namespace quda {
           if (geom() == QUDA_COARSE_GEOMETRY)
             errorQuda("This accessor does not support coarse-link fields (lacks support for bidirectional ghost zone");
 
-          if constexpr (bitpack && recon == QUDA_RECONSTRUCT_NO && length == 18) {
-            if (per_link != u.PerLinkScale())
-              errorQuda("Accessor %s per-link scale, but the field %s", per_link ? "has a" : "has no",
+          if constexpr (bitpack && ((recon == QUDA_RECONSTRUCT_NO && length == 18) || recon == QUDA_RECONSTRUCT_10)) {
+            if (raw_words != u.PerLinkScale())
+              errorQuda("Accessor %s per-link scale, but the field %s", raw_words ? "has a" : "has no",
                         u.PerLinkScale() ? "does" : "does not");
           }
 
@@ -2065,7 +2118,7 @@ namespace quda {
           }
         }
 
-        if constexpr (per_link) per_link_decode(tmp);
+        if constexpr (raw_words) decode(tmp);
         reconstruct.Unpack(v, tmp, x, dir, phase, X, R);
       }
 
@@ -2293,7 +2346,7 @@ namespace quda {
             phase *= static_cast<real>(2.0);
           }
         }
-        if constexpr (per_link) per_link_decode(tmp);
+        if constexpr (raw_words) decode(tmp);
         reconstruct.template Unpack<true>(v, tmp, x, dir, phase, X, R);
       }
 
@@ -2401,7 +2454,7 @@ namespace quda {
         }
 
         // use the extended_idx to determine the boundary condition
-        if constexpr (per_link) per_link_decode(tmp);
+        if constexpr (raw_words) decode(tmp);
         reconstruct.Unpack(v, tmp, extended_idx, g, phase, X, R);
       }
 

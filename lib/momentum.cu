@@ -179,79 +179,33 @@ namespace quda {
     using Arg = UpdateMomArg<Float, nColor, recon, per_link>;
     const GaugeField &force;
     GaugeField &mom;
-    const GaugeField &mom_in;
     double coeff;
-    double *max;
     array<reduction_t, 2> force_max;
 
   public:
-    /**
-       @param[in] force Force field
-       @param[in,out] mom Momentum field
-       @param[in] mom_in Alias of mom holding the scale it was last written with
-       @param[in] coeff Force coefficient
-       @param[in] fname Name recorded by the force monitor
-       @param[out] max If set, only compute the largest element of the updated momentum
-    */
-    UpdateMom(const GaugeField &force, GaugeField &mom, const GaugeField &mom_in, double coeff, const char *fname,
-              double *max) :
-      TunableReduction2D(mom),
-      force(force),
-      mom(mom),
-      mom_in(mom_in),
-      coeff(coeff),
-      max(max)
+    UpdateMom(const GaugeField &force, GaugeField &mom, double coeff, const char *fname) :
+      TunableReduction2D(mom), force(force), mom(mom), coeff(coeff)
     {
-      if (max) strcat(aux, ",max_pass");
       apply(device::get_default_stream());
-      if (max)
-        *max = force_max[0];
-      else if (forceMonitor())
-        forceRecord(force_max, coeff, fname);
+      if (forceMonitor()) forceRecord(force_max, coeff, fname);
     }
 
     void apply(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
-      Arg arg(mom, mom_in, coeff, force, max != nullptr);
+      Arg arg(mom, coeff, force);
       launch<MomUpdate>(force_max, tp, stream, arg);
     }
 
-    void preTune()
-    {
-      if (!max) mom.backup();
-    }
-    void postTune()
-    {
-      if (!max) mom.restore();
-    }
+    void preTune() { mom.backup(); }
+    void postTune() { mom.restore(); }
     long long flops() const { return 4 * mom.Volume() * (36+42); }
-    long long bytes() const { return (max ? 1 : 2) * mom.Bytes() + force.Bytes(); }
+    long long bytes() const { return 2 * mom.Bytes() + force.Bytes(); }
   };
 
   /** UpdateMom for a force field whose links carry their own scales (GaugeField::PerLinkScale) */
   template <typename Float, int nColor, QudaReconstructType recon>
   using UpdateMomPerLink = UpdateMom<Float, nColor, recon, true>;
-
-  template <template <typename, int, QudaReconstructType> class Apply, typename Recon>
-  void updateMomentum(GaugeField &mom, double coeff, GaugeField &force, const char *fname)
-  {
-    if (mom.fixedPointStorage()) {
-      // Two passes, so the fixed-point scale tracks the actual momentum rather than an a priori
-      // bound that would grow with every update over a trajectory: the first computes the largest
-      // element of the updated momentum without storing it, the second reads mom with its prior
-      // scale (through an alias) and writes it with the scale set from that maximum.  Since every
-      // site is rewritten no separate re-encode is needed, and the scale may shrink as well as grow.
-      GaugeField mom_in = mom.create_alias();
-      double max = 0.0;
-      instantiate<Apply, Recon>(force, mom, mom_in, coeff, fname, &max);
-      comm_allreduce_max(max);
-      mom.setLinkBound(max > 0.0 ? max : 1.0);
-      instantiate<Apply, Recon>(force, mom, mom_in, coeff, fname, static_cast<double *>(nullptr));
-    } else {
-      instantiate<Apply, Recon>(force, mom, mom, coeff, fname, static_cast<double *>(nullptr));
-    }
-  }
 
   void updateMomentum(GaugeField &mom, double coeff, GaugeField &force, const char *fname)
   {
@@ -260,10 +214,11 @@ namespace quda {
       errorQuda("Momentum field with reconstruct %d not supported", mom.Reconstruct());
 
     checkPrecision(mom, force);
-    if (force.PerLinkScale()) // only fields without reconstruction carry per-link scales
-      updateMomentum<UpdateMomPerLink, ReconstructNone>(mom, coeff, force, fname);
+    // a force without reconstruction may carry per-link scales (a momentum-type force always does, in its own format)
+    if (force.Reconstruct() == QUDA_RECONSTRUCT_NO && force.PerLinkScale())
+      instantiate<UpdateMomPerLink, ReconstructNone>(force, mom, coeff, fname);
     else
-      updateMomentum<UpdateMom, ReconstructMom>(mom, coeff, force, fname);
+      instantiate<UpdateMom, ReconstructMom>(force, mom, coeff, fname);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 
