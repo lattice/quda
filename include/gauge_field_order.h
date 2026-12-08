@@ -737,6 +737,7 @@ namespace quda {
         stride(U.Stride()),
         geometry(U.Geometry())
       {
+        if (U.PerLinkScale()) errorQuda("Element-wise access to a field with per-link scales is not supported");
         resetScale(fixed_point_max(U));
       }
 
@@ -1769,12 +1770,12 @@ namespace quda {
 
       template <typename Float, int length_, QudaReconstructType recon_, QudaStaggeredPhase stag_phase = QUDA_STAGGERED_PHASE_NO,
                 QudaGhostExchange ghostExchange_ = QUDA_GHOST_EXCHANGE_INVALID, bool use_inphase = false,
-                bool shifted = false, QudaFieldGeometry geometry_ = QUDA_INVALID_GEOMETRY>
+                bool shifted = false, QudaFieldGeometry geometry_ = QUDA_INVALID_GEOMETRY, bool per_link_ = false>
       struct FloatNOrder {
         static constexpr bool is_native = true;
         static constexpr bool static_geometry = (geometry_ != QUDA_INVALID_GEOMETRY);
         using Accessor
-          = FloatNOrder<Float, length_, recon_, stag_phase, ghostExchange_, use_inphase, shifted, geometry_>;
+          = FloatNOrder<Float, length_, recon_, stag_phase, ghostExchange_, use_inphase, shifted, geometry_, per_link_>;
 
         using store_t = native_store_t<Float>;
         static constexpr int length = length_;
@@ -1786,6 +1787,16 @@ namespace quda {
         /** Storage type used to derive the fixed-point normalization (int32_t for bit-packed fp32) */
         using fixed_t = std::conditional_t<bitpack, int32_t, Float>;
         static constexpr bool is_fixed = isFixed<Float>::value || bitpack;
+        /**
+           Whether each link carries its own power-of-two scale (see
+           GaugeField::PerLinkScale), rather than sharing the field's
+           link bound.  Only bit-packed fp32 fields without
+           reconstruction have this format, so for any other type the
+           flag is ignored and the accessor is the usual one.
+        */
+        static constexpr bool per_link = per_link_ && bitpack && recon_ == QUDA_RECONSTRUCT_NO && length_ == 18;
+        static_assert(!per_link || std::is_same_v<real, double>,
+                      "per-link scaled fields are decoded in double, which holds their 32-bit words exactly");
         Reconstruct<length, Float, recon, ghostExchange_, stag_phase, shifted> reconstruct;
         static constexpr int reconLen = recon;
         static constexpr int hasPhase = (reconLen == 9 || reconLen == 13) ? 1 : 0;
@@ -1836,7 +1847,12 @@ namespace quda {
          */
         template <int n> __device__ __host__ inline void load_convert_store(real *out, const array<store_t, n> &in) const
         {
-          if constexpr (bitpack) {
+          if constexpr (per_link) {
+            // pass the raw words through (in the low bytes of each slot): per_link_decode converts them once the
+            // whole link, including its exponent, is loaded
+#pragma unroll
+            for (int j = 0; j < n; j++) memcpy(&out[j], &in[j], sizeof(int32_t));
+          } else if constexpr (bitpack) {
 #pragma unroll
             for (int j = 0; j < n; j++) {
               int32_t i;
@@ -1858,12 +1874,102 @@ namespace quda {
         {
 #pragma unroll
           for (int j = 0; j < n; j++) {
-            if constexpr (bitpack) {
+            if constexpr (per_link) {
+              memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode
+            } else if constexpr (bitpack) {
               int32_t i = static_cast<int32_t>(rint(in[j] * fixedMaxValue<int32_t, real>::value));
               memcpy(&out[j], &i, sizeof(int32_t));
             } else {
               copy(out[j], in[j]);
             }
+          }
+        }
+
+        /** Words of a per-link scaled link whose lowest bit holds one bit of the link's exponent */
+        static constexpr int per_link_exponent_bits = 8;
+        /** Bias of the stored exponent: a stored exponent e scales the link by 2^(e - bias) */
+        static constexpr int per_link_exponent_bias = 128;
+        /** Magnitude that a word of a per-link scaled link stores for a value equal to its scale */
+        static constexpr double per_link_word_max = 2147483646.0; // 2^31 - 2, so an exponent bit can be added
+
+        /** @return 2^k as a double, for k within the normal exponent range, by constructing its bits */
+        __device__ __host__ static inline double pow2(int k)
+        {
+          const uint64_t bits = static_cast<uint64_t>(k + 1023) << 52;
+          double d;
+          memcpy(&d, &bits, sizeof(double));
+          return d;
+        }
+
+        /**
+           @brief Encode a link into per-link scaled words, in place.  The
+           scale is the smallest power of two that exceeds every |element|,
+           so each element is stored as a 31-bit fixed-point fraction of
+           it.  The exponent is stored in the lowest bit of the first
+           per_link_exponent_bits words, which are rounded to even.
+           @param[in,out] tmp The link on input; on output each slot holds
+           its 32-bit word in its low bytes (see save_convert_store)
+        */
+        __device__ __host__ inline void per_link_encode(real tmp[reconLen]) const
+        {
+          real m = 0.0;
+#pragma unroll
+          for (int j = 0; j < reconLen; j++) m = fmax(m, fabs(tmp[j]));
+          // m < 2^e with e read from the exponent field of m (subnormal m flush to the smallest scale)
+          uint64_t mbits;
+          memcpy(&mbits, &m, sizeof(double));
+          const int e = static_cast<int>((mbits >> 52) & 0x7ff) - 1022;
+          int code = e + per_link_exponent_bias;
+          code = m == static_cast<real>(0.0) || code < 0 ? 0 : (code > 255 ? 255 : code);
+          // |tmp[j]| * s < per_link_word_max (values beyond 2^127 are not representable)
+          const real s = static_cast<real>(per_link_word_max) * pow2(per_link_exponent_bias - code);
+#pragma unroll
+          for (int j = 0; j < reconLen; j++) {
+            int32_t w;
+            if (j < per_link_exponent_bits)
+              w = (static_cast<int32_t>(rint(tmp[j] * s * static_cast<real>(0.5))) * 2) | ((code >> j) & 1);
+            else
+              w = static_cast<int32_t>(rint(tmp[j] * s));
+            memcpy(&tmp[j], &w, sizeof(int32_t));
+          }
+        }
+
+        /**
+           @brief Decode per-link scaled words into a link, in place
+           @param[in,out] tmp On input each slot holds its 32-bit word in
+           its low bytes (see load_convert_store); the link on output
+        */
+        __device__ __host__ inline void per_link_decode(real tmp[reconLen]) const
+        {
+          int32_t w[reconLen];
+#pragma unroll
+          for (int j = 0; j < reconLen; j++) memcpy(&w[j], &tmp[j], sizeof(int32_t));
+          int code = 0;
+#pragma unroll
+          for (int j = 0; j < per_link_exponent_bits; j++) {
+            code |= (w[j] & 1) << j;
+            w[j] &= ~1;
+          }
+          const real s = pow2(code - per_link_exponent_bias) * static_cast<real>(1.0 / per_link_word_max);
+#pragma unroll
+          for (int j = 0; j < reconLen; j++) tmp[j] = static_cast<real>(w[j]) * s;
+        }
+
+        /**
+           @brief Pack a link for storage: per-link scaled words, or the
+           usual reconstruction (normalized by the link bound if fixed point)
+        */
+        __device__ __host__ inline void pack(real tmp[reconLen], const complex v[length / 2]) const
+        {
+          if constexpr (per_link) {
+#pragma unroll
+            for (int i = 0; i < length / 2; i++) {
+              tmp[2 * i + 0] = v[i].real();
+              tmp[2 * i + 1] = v[i].imag();
+            }
+            per_link_encode(tmp);
+          } else {
+            reconstruct.Pack(tmp, v);
           }
         }
 
@@ -1913,6 +2019,12 @@ namespace quda {
           if (geom() == QUDA_COARSE_GEOMETRY)
             errorQuda("This accessor does not support coarse-link fields (lacks support for bidirectional ghost zone");
 
+          if constexpr (bitpack && recon == QUDA_RECONSTRUCT_NO && length == 18) {
+            if (per_link != u.PerLinkScale())
+              errorQuda("Accessor %s per-link scale, but the field %s", per_link ? "has a" : "has no",
+                        u.PerLinkScale() ? "does" : "does not");
+          }
+
           // static_assert( !(stag_phase!=QUDA_STAGGERED_PHASE_NO && reconLenParam != 18 && reconLenParam != 12),
           // 	       "staggered phase only presently supported for 18 and 12 reconstruct");
           for (int i = 0; i < 4; i++) {
@@ -1953,6 +2065,7 @@ namespace quda {
           }
         }
 
+        if constexpr (per_link) per_link_decode(tmp);
         reconstruct.Unpack(v, tmp, x, dir, phase, X, R);
       }
 
@@ -2044,7 +2157,7 @@ namespace quda {
         complex v[length / 2];
         cast_in(v, in);
         real tmp[reconLen];
-        reconstruct.Pack(tmp, v);
+        pack(tmp, v);
 
 #pragma unroll
         for (int i = 0; i < M; i++) {
@@ -2180,6 +2293,7 @@ namespace quda {
             phase *= static_cast<real>(2.0);
           }
         }
+        if constexpr (per_link) per_link_decode(tmp);
         reconstruct.template Unpack<true>(v, tmp, x, dir, phase, X, R);
       }
 
@@ -2189,7 +2303,7 @@ namespace quda {
         complex v[length / 2];
         cast_in(v, in);
         real tmp[reconLen];
-        reconstruct.Pack(tmp, v);
+        pack(tmp, v);
 
 #pragma unroll
         for (int i = 0; i < M; i++) {
@@ -2287,6 +2401,7 @@ namespace quda {
         }
 
         // use the extended_idx to determine the boundary condition
+        if constexpr (per_link) per_link_decode(tmp);
         reconstruct.Unpack(v, tmp, extended_idx, g, phase, X, R);
       }
 
@@ -2297,7 +2412,7 @@ namespace quda {
         complex v[length / 2];
         cast_in(v, in);
         real tmp[reconLen];
-        reconstruct.Pack(tmp, v);
+        pack(tmp, v);
 
 #pragma unroll
         for (int i = 0; i < M; i++) {
@@ -3028,22 +3143,32 @@ namespace quda {
   template <typename T, QudaReconstructType recon, int N = 18, QudaStaggeredPhase stag = QUDA_STAGGERED_PHASE_NO,
             QudaGhostExchange ghostExchange = QUDA_GHOST_EXCHANGE_INVALID, bool use_inphase = false,
             QudaGaugeFieldOrder order = QUDA_NATIVE_GAUGE_ORDER, bool shifted = false,
-            QudaFieldGeometry geometry_ = QUDA_INVALID_GEOMETRY>
+            QudaFieldGeometry geometry_ = QUDA_INVALID_GEOMETRY, bool per_link = false>
   struct gauge_mapper {
-    typedef gauge::FloatNOrder<T, N, recon, stag, ghostExchange, use_inphase, shifted, geometry_> type;
+    typedef gauge::FloatNOrder<T, N, recon, stag, ghostExchange, use_inphase, shifted, geometry_, per_link> type;
   };
 
   template <typename T, QudaReconstructType recon, int N, QudaStaggeredPhase stag, QudaGhostExchange ghostExchange,
-            bool use_inphase, bool shifted, QudaFieldGeometry geometry_>
-  struct gauge_mapper<T, recon, N, stag, ghostExchange, use_inphase, QUDA_MILC_GAUGE_ORDER, shifted, geometry_> {
+            bool use_inphase, bool shifted, QudaFieldGeometry geometry_, bool per_link>
+  struct gauge_mapper<T, recon, N, stag, ghostExchange, use_inphase, QUDA_MILC_GAUGE_ORDER, shifted, geometry_, per_link> {
     typedef gauge::MILCOrder<T, N> type;
   };
 
   template <typename T, QudaReconstructType recon, int N, QudaStaggeredPhase stag, QudaGhostExchange ghostExchange,
-            bool use_inphase, bool shifted, QudaFieldGeometry geometry_>
-  struct gauge_mapper<T, recon, N, stag, ghostExchange, use_inphase, QUDA_QDP_GAUGE_ORDER, shifted, geometry_> {
+            bool use_inphase, bool shifted, QudaFieldGeometry geometry_, bool per_link>
+  struct gauge_mapper<T, recon, N, stag, ghostExchange, use_inphase, QUDA_QDP_GAUGE_ORDER, shifted, geometry_, per_link> {
     typedef gauge::QDPOrder<T, N> type;
   };
+
+  /**
+     Accessor for a native field without reconstruction whose links may
+     carry their own scale (GaugeField::PerLinkScale): the per-link
+     scaled accessor for bit-packed fp32, else the usual one
+  */
+  template <typename T, int N = 18>
+  using per_link_gauge_t =
+    typename gauge_mapper<T, QUDA_RECONSTRUCT_NO, N, QUDA_STAGGERED_PHASE_NO, QUDA_GHOST_EXCHANGE_INVALID, false,
+                          QUDA_NATIVE_GAUGE_ORDER, false, QUDA_INVALID_GEOMETRY, true>::type;
 
   template<typename T, QudaGaugeFieldOrder order, int Nc> struct gauge_order_mapper { };
   template<typename T, int Nc> struct gauge_order_mapper<T,QUDA_QDP_GAUGE_ORDER,Nc> { typedef gauge::QDPOrder<T, 2*Nc*Nc> type; };

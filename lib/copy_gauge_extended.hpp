@@ -54,6 +54,13 @@ namespace quda
   {
     if (out.isNative()) {
       if (out.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+        if constexpr (std::is_same_v<FloatOut, float> && length == 18) {
+          if (out.PerLinkScale()) {
+            CopyGaugeEx<FloatOut, FloatIn, length, per_link_gauge_t<FloatOut>, InOrder>(out, in, location, scale, Out,
+                                                                                        In);
+            return;
+          }
+        }
         typedef typename gauge_mapper<FloatOut, QUDA_RECONSTRUCT_NO>::type G;
         CopyGaugeEx<FloatOut, FloatIn, length, G, InOrder>(out, in, location, scale, Out, In);
       } else if (out.Reconstruct() == QUDA_RECONSTRUCT_12) {
@@ -134,6 +141,12 @@ namespace quda
   {
     if (in.isNative()) {
       if (in.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+        if constexpr (std::is_same_v<FloatIn, float> && length == 18) {
+          if (in.PerLinkScale()) {
+            copyGaugeEx<FloatOut, FloatIn, length, per_link_gauge_t<FloatIn>>(out, in, location, scale, Out, In);
+            return;
+          }
+        }
         typedef typename gauge_mapper<FloatIn, QUDA_RECONSTRUCT_NO>::type G;
         copyGaugeEx<FloatOut, FloatIn, length, G>(out, in, location, scale, Out, In);
       } else if (in.Reconstruct() == QUDA_RECONSTRUCT_12) {

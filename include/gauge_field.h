@@ -74,6 +74,15 @@ namespace quda {
     // always set to false, requires external override
     bool compute_fat_link_max = false;
 
+    /**
+       Whether each link carries its own power-of-two scale instead of
+       sharing the link bound of the field (see
+       GaugeField::PerLinkScale).  Honoured only by bit-packed fp32
+       native device fields without reconstruction, and ignored
+       otherwise, so it may be requested unconditionally.
+    */
+    bool per_link_scale = false;
+
     /** The staggered phase convention to use */
     QudaStaggeredPhase staggeredPhaseType = QUDA_STAGGERED_PHASE_NO;
 
@@ -198,6 +207,7 @@ namespace quda {
     real_t anisotropy = 0.0;
     real_t tadpole = 0.0;
     real_t fat_link_max = 0.0;
+    bool per_link_scale = false;   // each link carries its own scale (see PerLinkScale)
     float *copy_measure = nullptr; // set while copyWithLinkBound measures the source of a copy
 
     mutable std::unique_ptr<GaugeField> shifted
@@ -422,6 +432,15 @@ namespace quda {
       fat_link_max = alias.fat_link_max;
     }
 
+    /**
+       @return Whether each link of this field carries its own
+       power-of-two scale, stored in the low bits of its first words,
+       rather than sharing the link bound.  Such a field needs no a
+       priori bound (fixedPointStorage() is false), at the cost of one
+       bit of precision in its first eight words.
+    */
+    bool PerLinkScale() const { return per_link_scale; }
+
     /** Headroom factor applied to a priori link bounds */
     static constexpr double link_bound_headroom = 1.0 + 1.0 / 1024.0;
 
@@ -445,6 +464,7 @@ namespace quda {
     */
     bool fixedPointStorage() const
     {
+      if (per_link_scale) return false; // each link carries its own scale, so no link bound is needed
 #ifdef BITPACK_GAUGE
       return precision <= QUDA_SINGLE_PRECISION;
 #else

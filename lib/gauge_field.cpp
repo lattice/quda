@@ -98,6 +98,13 @@ namespace quda {
     anisotropy = param.anisotropy;
     tadpole = param.tadpole;
     fat_link_max = link_type == QUDA_ASQTAD_FAT_LINKS ? 0.0 : 1.0;
+#ifdef BITPACK_GAUGE
+    per_link_scale = param.per_link_scale && location == QUDA_CUDA_FIELD_LOCATION && order == QUDA_NATIVE_GAUGE_ORDER
+      && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_NO && nColor == 3
+      && geometry != QUDA_COARSE_GEOMETRY;
+#else
+    per_link_scale = false;
+#endif
     staggeredPhaseType = param.staggeredPhaseType;
     staggeredPhaseApplied = param.staggeredPhaseApplied;
     i_mu = param.i_mu;
@@ -271,6 +278,7 @@ namespace quda {
     anisotropy = std::exchange(src.anisotropy, 0.0);
     tadpole = std::exchange(src.tadpole, 0.0);
     fat_link_max = std::exchange(src.fat_link_max, 0.0);
+    per_link_scale = std::exchange(src.per_link_scale, false);
     shifted = std::exchange(src.shifted, nullptr);
     is_shifted = std::exchange(src.is_shifted, false);
     for (auto i = 0; i < ghost.size(); i++) ghost[i].exchange(src.ghost[i], {});
@@ -298,6 +306,7 @@ namespace quda {
     param.create = QUDA_NULL_FIELD_CREATE;
     param.geometry = geometry;
     param.compute_fat_link_max = false;
+    param.per_link_scale = per_link_scale;
     param.staggeredPhaseType = staggeredPhaseType;
     param.staggeredPhaseApplied = staggeredPhaseApplied;
     param.i_mu = i_mu;
@@ -314,6 +323,7 @@ namespace quda {
     if (isNative()) aux_ss << ",N=" << gauge::get_vector_order(precision, 128);
     if (precision < QUDA_SINGLE_PRECISION) aux_ss << ",alt_i2f=" << QUDA_ALTERNATIVE_I_TO_F;
     if (ghostExchange == QUDA_GHOST_EXCHANGE_EXTENDED) aux_ss << ",r=" << r[0] << r[1] << r[2] << r[3];
+    if (per_link_scale) aux_ss << ",per_link";
     aux_string = aux_ss.str();
     if (aux_string.size() >= TuneKey::aux_n / 2) errorQuda("Aux string too large %lu", aux_string.size());
   }

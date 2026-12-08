@@ -67,6 +67,12 @@ namespace quda {
 
       if (u.isNative()) {
         if (u.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+          if constexpr (std::is_same_v<Float, float>) {
+            if (u.PerLinkScale()) {
+              ExtractGhostEx<per_link_gauge_t<Float>>(u, dim, R, ghost, extract);
+              return;
+            }
+          }
           using G = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type;
           ExtractGhostEx<G>(u, dim, R, ghost, extract);
         } else if (u.Reconstruct() == QUDA_RECONSTRUCT_12) {
