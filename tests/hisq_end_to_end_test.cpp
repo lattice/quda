@@ -1147,7 +1147,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   }
 }
 
-// computeHISQForceQuda computes at host precision, so the end-to-end check is instantiated in double only
+// end-to-end check of computeHISQForceQuda, which computes at the device precision
 class HisqForceInterfaceTest : public HisqEndToEndTest
 {
 };
@@ -1180,7 +1180,7 @@ INSTANTIATE_TEST_SUITE_P(QUDA, HisqEndToEndTest,
                                             ::testing::Bool(), ::testing::Range(0, n_partitions)),
                          getHisqEndToEndTestName);
 INSTANTIATE_TEST_SUITE_P(QUDA, HisqForceInterfaceTest,
-                         ::testing::Combine(::testing::Values(QUDA_DOUBLE_PRECISION),
+                         ::testing::Combine(::testing::Values(QUDA_DOUBLE_PRECISION, QUDA_SINGLE_PRECISION),
                                             ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
                                             ::testing::Bool(), ::testing::Range(0, n_partitions)),
                          getHisqEndToEndTestName);

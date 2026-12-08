@@ -4564,7 +4564,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   oParam.create = QUDA_ZERO_FIELD_CREATE;
   oParam.link_type = QUDA_GENERAL_LINKS;
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
-  oParam.setPrecision(gParam->cpu_prec, true);
+  oParam.setPrecision(gParam->cuda_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
 
   GaugeField stapleOprod(oParam);
@@ -4595,6 +4595,7 @@ void computeHISQForceQuda(void* const milc_momentum,
     // create the host quark field
     qParam.location = QUDA_CPU_FIELD_LOCATION;
     qParam.create = QUDA_REFERENCE_FIELD_CREATE;
+    qParam.setPrecision(gParam->cpu_prec); // the host quark fields are in the host precision
     qParam.fieldOrder = QUDA_SPACE_COLOR_SPIN_FIELD_ORDER;
     qParam.v = fermion[0];
 
@@ -4661,7 +4662,7 @@ void computeHISQForceQuda(void* const milc_momentum,
 
   param.location = QUDA_CUDA_FIELD_LOCATION;
   param.create = QUDA_ZERO_FIELD_CREATE;
-  param.setPrecision(param.Precision(), true);
+  param.setPrecision(gParam->cuda_prec, true);
   GaugeFieldParam momParam(param);
 
   // Create CPU W, V, and U fields
@@ -4697,7 +4698,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   wParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   wParam.reconstruct = cuda_link_recon;
   wParam.create = QUDA_NULL_FIELD_CREATE;
-  wParam.setPrecision(gParam->cpu_prec, true);
+  wParam.setPrecision(gParam->cuda_prec, true);
 
   GaugeField cudaWLink(wParam);
 
@@ -4733,7 +4734,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   vParam.link_type = QUDA_GENERAL_LINKS;
   vParam.reconstruct = QUDA_RECONSTRUCT_NO;
   vParam.create = QUDA_NULL_FIELD_CREATE;
-  vParam.setPrecision(gParam->cpu_prec, true);
+  vParam.setPrecision(gParam->cuda_prec, true);
   vParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   GaugeField cudaVLink(vParam);
 
@@ -4757,7 +4758,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   uParam.link_type = QUDA_GENERAL_LINKS;
   uParam.reconstruct = cuda_link_recon;
   uParam.create = QUDA_NULL_FIELD_CREATE;
-  uParam.setPrecision(gParam->cpu_prec, true);
+  uParam.setPrecision(gParam->cuda_prec, true);
   uParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   GaugeField cudaULink(uParam);
 
