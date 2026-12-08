@@ -13,33 +13,12 @@ namespace quda
   void applyLongLink(const GaugeField &u, GaugeField &lng, double coeff);
 
   template <typename Float, QudaReconstructType recon>
-  void applyOneLink(const GaugeField &u, GaugeField &fat, double coeff);
-
-  template <typename Float, QudaReconstructType recon>
-  void applyStaple(const GaugeField &u, GaugeField &fat, GaugeField &staple, const GaugeField &mulink, int nu, int dir1,
-                   int dir2, double coeff, bool save_staple);
+  void applyFatLink(const GaugeField &u, GaugeField &fat, GaugeField &s3, GaugeField &s5, const double *coeff);
 
   void computeLongLink(GaugeField &lng, const GaugeField &u, double coeff)
   {
     instantiatePrecReconNo12(u, [&]<typename Float, QudaReconstructType recon>() { // u first so we pick its recon
       applyLongLink<Float, recon>(u, lng, coeff);
-    });
-  }
-
-  void computeOneLink(GaugeField &fat, const GaugeField &u, double coeff)
-  {
-    if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
-      errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
-    instantiatePrecReconNo12(
-      u, [&]<typename Float, QudaReconstructType recon>() { applyOneLink<Float, recon>(u, fat, coeff); });
-  }
-
-  // Compute the staple field for direction nu, excluding the directions dir1 and dir2.
-  void computeStaple(GaugeField &fat, GaugeField &staple, const GaugeField &mulink, const GaugeField &u, int nu,
-                     int dir1, int dir2, double coeff, bool save_staple)
-  {
-    instantiatePrecReconNo12(u, [&]<typename Float, QudaReconstructType recon>() {
-      applyStaple<Float, recon>(u, fat, staple, mulink, nu, dir1, dir2, coeff, save_staple);
     });
   }
 
@@ -61,62 +40,45 @@ namespace quda
     if constexpr (is_enabled<QUDA_STAGGERED_DSLASH>()) {
       getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
 
-      GaugeFieldParam gParam(u);
-      gParam.reconstruct = QUDA_RECONSTRUCT_NO;
-      gParam.setPrecision(gParam.Precision());
-      gParam.create = QUDA_NULL_FIELD_CREATE;
-      GaugeField staple(gParam);
-      GaugeField staple1(gParam);
-
-      // A priori bounds on the fields written below, assuming unitary
-      // input links (scaled by u.LinkMax() if that exceeds one), so a
-      // product of k links has elements bounded by m^k with m >= 1.
-      // Each staple kernel call sums the forward and backward staple,
-      // so the saved 3-link staple is a sum of 2 products, and the
-      // saved 5-link staple a sum of 4.  The fat link bound follows
-      // the order of accumulation (the Lepage term includes 6 retraced
-      // paths, cancelled by the one-link coefficient), so it bounds
-      // all partial sums too.
-      {
-        const double m = std::max(1.0, static_cast<double>(u.LinkMax()));
-        staple.setLinkBound(2 * m * m * m);
-        staple1.setLinkBound(4 * std::pow(m, 5));
-        const double fat_bound = std::abs(coeff[0] - 6.0 * coeff[5]) * m + 6 * std::abs(coeff[2]) * std::pow(m, 3)
-          + 24 * std::abs(coeff[3]) * std::pow(m, 5) + 48 * std::abs(coeff[4]) * std::pow(m, 7)
-          + 12 * std::abs(coeff[5]) * std::pow(m, 5);
-        fat.setLinkBound(fat_bound);
-      }
-
       if (((fat.X()[0] % 2 != 0) || (fat.X()[1] % 2 != 0) || (fat.X()[2] % 2 != 0) || (fat.X()[3] % 2 != 0))
           && (u.Reconstruct() != QUDA_RECONSTRUCT_NO)) {
         errorQuda("Reconstruct %d and odd dimension size is not supported by link fattening code (yet)", u.Reconstruct());
       }
 
-      computeOneLink(fat, u, coeff[0] - 6.0 * coeff[5]);
+      // drop negligible staple coefficients
+      double c[6];
+      for (int i = 0; i < 6; i++) c[i] = coeff[i];
+      if (fabs(c[2]) < MIN_COEFF && fabs(c[3]) < MIN_COEFF && fabs(c[4]) < MIN_COEFF && fabs(c[5]) < MIN_COEFF)
+        c[2] = c[3] = c[4] = c[5] = 0.0;
+      if (fabs(c[4]) <= MIN_COEFF) c[4] = 0.0;
+      c[0] = coeff[0] - 6.0 * coeff[5] + 6.0 * c[5]; // the one-link coefficient is c[0] - 6 c[5] (see FatLinkArg)
 
-      // Check the coefficients. If all of the following are zero, return.
-      if (fabs(coeff[2]) >= MIN_COEFF || fabs(coeff[3]) >= MIN_COEFF || fabs(coeff[4]) >= MIN_COEFF
-          || fabs(coeff[5]) >= MIN_COEFF) {
+      // The 3-staples of one direction (slot nu) and its 5-staples (slot (nu, rho) pair, tensor geometry), over the
+      // extended volume.  A priori bounds assume unitary input links (scaled by u.LinkMax() if that exceeds one), so
+      // a product of k links has elements bounded by m^k with m >= 1; each staple sums a forward and backward path.
+      GaugeFieldParam sParam(u);
+      sParam.reconstruct = QUDA_RECONSTRUCT_NO;
+      sParam.setPrecision(sParam.Precision());
+      sParam.create = QUDA_NULL_FIELD_CREATE;
+      sParam.link_type = QUDA_GENERAL_LINKS;
+      GaugeField s3(sParam);
+      sParam.geometry = QUDA_TENSOR_GEOMETRY;
+      sParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+      for (int d = 0; d < 4; d++) sParam.r[d] = 0;
+      GaugeField s5(sParam);
+      const double m = std::max(1.0, static_cast<double>(u.LinkMax()));
+      s3.setLinkBound(2 * m * m * m);
+      s5.setLinkBound(4 * std::pow(m, 5));
 
-        for (int nu = 0; nu < 4; nu++) {
-          computeStaple(fat, staple, u, u, nu, -1, -1, coeff[2], 1);
+      // Each fat link is summed in registers and stored once, so only the final value needs a bound: the one-link
+      // term (whose coefficient cancels the 6 retraced paths in the Lepage term), and the 6 3-staple, 24 5-staple,
+      // 48 7-staple and 12 Lepage paths
+      fat.setLinkBound(std::abs(c[0] - 6.0 * c[5]) * m + 6 * std::abs(c[2]) * std::pow(m, 3)
+                       + 24 * std::abs(c[3]) * std::pow(m, 5) + 48 * std::abs(c[4]) * std::pow(m, 7)
+                       + 12 * std::abs(c[5]) * std::pow(m, 5));
 
-          if (coeff[5] != 0.0) computeStaple(fat, staple, staple, u, nu, -1, -1, coeff[5], 0);
-
-          for (int rho = 0; rho < 4; rho++) {
-            if (rho != nu) {
-
-              computeStaple(fat, staple1, staple, u, rho, nu, -1, coeff[3], 1);
-
-              if (fabs(coeff[4]) > MIN_COEFF) {
-                for (int sig = 0; sig < 4; sig++) {
-                  if (sig != nu && sig != rho) { computeStaple(fat, staple, staple1, u, sig, nu, rho, coeff[4], 0); }
-                } // sig
-              }   // MIN_COEFF
-            }
-          } // rho
-        }   // nu
-      }
+      instantiatePrecReconNo12(
+        u, [&]<typename Float, QudaReconstructType recon>() { applyFatLink<Float, recon>(u, fat, s3, s5, c); });
 
       getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
     } else {
