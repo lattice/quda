@@ -62,7 +62,9 @@ static void hisq_force_init()
   gParam.setPrecision(gaugeParam.cuda_prec, true);
 
   cudaFatLink = new quda::GaugeField(gParam);
+  gParam.per_link_scale = true; // the input force carries per-link scales (bit-packed fp32)
   cudaOprod = new quda::GaugeField(gParam);
+  gParam.per_link_scale = false; // the unitarized force has a global scale
   cudaResult = new quda::GaugeField(gParam);
 
   gParam.order = QUDA_QDP_GAUGE_ORDER;

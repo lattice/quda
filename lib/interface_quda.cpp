@@ -4646,6 +4646,9 @@ void computeHISQForceQuda(void* const milc_momentum,
   copyExtendedGauge(cudaInForce, stapleOprod, QUDA_CUDA_FIELD_LOCATION);
   stapleOprod = GaugeField();
 
+  // the accumulated force has no useful a priori bound, so in fixed point it carries per-link scales; the
+  // inputs (outer products, and later the unitarized force) keep a global scale
+  oParam.per_link_scale = true;
   GaugeField cudaOutForce(oParam);
   copyExtendedGauge(cudaOutForce, oneLinkOprod, QUDA_CUDA_FIELD_LOCATION);
   oneLinkOprod = GaugeField();

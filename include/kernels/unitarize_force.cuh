@@ -23,10 +23,12 @@ namespace quda {
       using Float = Float_;
       static constexpr int nColor = nColor_;
       static constexpr QudaReconstructType recon = recon_;
+      // the input force carries per-link scales (bit-packed fp32); the output has a global scale
       typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type F;
+      using F_old = per_link_gauge_t<Float, 2 * nColor * nColor>;
       typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type G;
       F force;
-      const F force_old;
+      const F_old force_old;
       const G u;
       int *fails; // failure counter, nullptr to not count (e.g., in the second of two passes)
       float *max; // if set, accumulate the largest |element| of the result here instead of storing it

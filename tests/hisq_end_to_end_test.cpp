@@ -453,7 +453,9 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
   // GPU extended force/oprod fields (always recon NO)
   GaugeFieldParam cudaForceParam_ex(cudaGaugeParam_ex);
   cudaForceParam_ex.reconstruct = QUDA_RECONSTRUCT_NO;
+  cudaForceParam_ex.per_link_scale = true; // the accumulated force carries per-link scales (bit-packed fp32)
   cudaForce_ex = new GaugeField(cudaForceParam_ex);
+  cudaForceParam_ex.per_link_scale = false; // the outer products keep a global scale
   cudaOprod_ex = new GaugeField(cudaForceParam_ex);
   cudaLongLinkOprod_ex = new GaugeField(cudaForceParam_ex);
 

@@ -174,9 +174,9 @@ namespace quda {
     return 0.0;
   }
 
-  template <typename Float, int nColor, QudaReconstructType recon>
+  template <typename Float, int nColor, QudaReconstructType recon, bool per_link = false>
   class UpdateMom : TunableReduction2D {
-    using Arg = UpdateMomArg<Float, nColor, recon>;
+    using Arg = UpdateMomArg<Float, nColor, recon, per_link>;
     const GaugeField &force;
     GaugeField &mom;
     const GaugeField &mom_in;
@@ -229,13 +229,13 @@ namespace quda {
     long long bytes() const { return (max ? 1 : 2) * mom.Bytes() + force.Bytes(); }
   };
 
+  /** UpdateMom for a force field whose links carry their own scales (GaugeField::PerLinkScale) */
+  template <typename Float, int nColor, QudaReconstructType recon>
+  using UpdateMomPerLink = UpdateMom<Float, nColor, recon, true>;
+
+  template <template <typename, int, QudaReconstructType> class Apply, typename Recon>
   void updateMomentum(GaugeField &mom, double coeff, GaugeField &force, const char *fname)
   {
-    getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
-    if (mom.Reconstruct() != QUDA_RECONSTRUCT_10)
-      errorQuda("Momentum field with reconstruct %d not supported", mom.Reconstruct());
-
-    checkPrecision(mom, force);
     if (mom.fixedPointStorage()) {
       // Two passes, so the fixed-point scale tracks the actual momentum rather than an a priori
       // bound that would grow with every update over a trajectory: the first computes the largest
@@ -244,13 +244,26 @@ namespace quda {
       // site is rewritten no separate re-encode is needed, and the scale may shrink as well as grow.
       GaugeField mom_in = mom.create_alias();
       double max = 0.0;
-      instantiate<UpdateMom, ReconstructMom>(force, mom, mom_in, coeff, fname, &max);
+      instantiate<Apply, Recon>(force, mom, mom_in, coeff, fname, &max);
       comm_allreduce_max(max);
       mom.setLinkBound(max > 0.0 ? max : 1.0);
-      instantiate<UpdateMom, ReconstructMom>(force, mom, mom_in, coeff, fname, static_cast<double *>(nullptr));
+      instantiate<Apply, Recon>(force, mom, mom_in, coeff, fname, static_cast<double *>(nullptr));
     } else {
-      instantiate<UpdateMom, ReconstructMom>(force, mom, mom, coeff, fname, static_cast<double *>(nullptr));
+      instantiate<Apply, Recon>(force, mom, mom, coeff, fname, static_cast<double *>(nullptr));
     }
+  }
+
+  void updateMomentum(GaugeField &mom, double coeff, GaugeField &force, const char *fname)
+  {
+    getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
+    if (mom.Reconstruct() != QUDA_RECONSTRUCT_10)
+      errorQuda("Momentum field with reconstruct %d not supported", mom.Reconstruct());
+
+    checkPrecision(mom, force);
+    if (force.PerLinkScale()) // only fields without reconstruction carry per-link scales
+      updateMomentum<UpdateMomPerLink, ReconstructNone>(mom, coeff, force, fname);
+    else
+      updateMomentum<UpdateMom, ReconstructMom>(mom, coeff, force, fname);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

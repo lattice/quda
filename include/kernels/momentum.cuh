@@ -100,7 +100,7 @@ namespace quda {
     }
   };
 
-  template <typename Float_, int nColor_, QudaReconstructType recon_>
+  template <typename Float_, int nColor_, QudaReconstructType recon_, bool per_link = false>
   struct UpdateMomArg : ReduceArg<array<reduction_t, 2>> {
     using Float = Float_;
     using real = typename mapper<Float>::type;
@@ -108,7 +108,8 @@ namespace quda {
     static constexpr QudaReconstructType recon = recon_;
     typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom;
     typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom_in; // mom read with its prior fixed-point scale
-    typename gauge_mapper<Float, recon>::type force;
+    typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_NO, QUDA_GHOST_EXCHANGE_INVALID, false,
+                          QUDA_NATIVE_GAUGE_ORDER, false, QUDA_INVALID_GEOMETRY, per_link>::type force;
     real coeff;
     bool max_pass; // compute the max element of the updated mom without storing it
     int X[4]; // grid dimensions on mom

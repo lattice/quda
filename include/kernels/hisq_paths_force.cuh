@@ -221,11 +221,11 @@ namespace quda {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
       using real = typename mapper<store_t>::type;
       static constexpr int nColor = nColor_;
-      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+      using Link = per_link_gauge_t<store_t>; // force fields carry per-link scales (bit-packed fp32)
 
       Link force;
 
-      const Link oProd;
+      const typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type oProd; // input, global scale
       const real coeff_one;
 
       static constexpr int overlap = 0;
@@ -290,12 +290,12 @@ namespace quda {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
       using real = typename mapper<store_t>::type;
       static constexpr int nColor = nColor_;
-      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+      using Link = per_link_gauge_t<store_t>; // force fields carry per-link scales (bit-packed fp32)
 
       Link force;
       Link p3;
 
-      const Link oProd;
+      const typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type oProd; // input, global scale
       const Link pMu;
       Link pMu_next;
 
@@ -651,7 +651,7 @@ namespace quda {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
       using real = typename mapper<store_t>::type;
       static constexpr int nColor = nColor_;
-      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+      using Link = per_link_gauge_t<store_t>; // force fields carry per-link scales (bit-packed fp32)
 
       Link force;
       Link shortP;
@@ -1031,7 +1031,7 @@ namespace quda {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
       using real = typename mapper<store_t>::type;
       static constexpr int nColor = nColor_;
-      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+      using Link = per_link_gauge_t<store_t>; // force fields carry per-link scales (bit-packed fp32)
 
       Link force;        // force output accessor
       const Link oProd; // force input accessor
@@ -1080,10 +1080,10 @@ namespace quda {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
       using real = typename mapper<store_t>::type;
       static constexpr int nColor = nColor_;
-      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+      using Link = per_link_gauge_t<store_t>; // force fields carry per-link scales (bit-packed fp32)
 
       Link force;
-      const Link oProd;
+      const typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type oProd; // input, global scale
       const real coeff;
 
       static constexpr int overlap = 0;
