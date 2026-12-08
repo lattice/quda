@@ -53,10 +53,11 @@ jobs:
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         -DQUDA_TARGET_TYPE=SYCL
         -DCMAKE_CXX_FLAGS="-Wno-unsupported-floating-point-opt"
-        -DCMAKE_SYCLX_FLAGS="-Wno-unsupported-floating-point-opt -Wno-explicit-specialization-storage-class -fno-fast-math"
+        -DSYCL_FLAGS="-Wno-unsupported-floating-point-opt -Wno-explicit-specialization-storage-class -fno-fast-math"
         -DSYCL_LINK_FLAGS="-fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=4 -flink-huge-device-code"
         -DQUDA_MULTIGRID=ON
         -DQUDA_DIRAC_DISTANCE_PRECONDITIONING=ON
+        -DQUDA_IMPROVED_STAGGERED_EIGENSOLVER_CTEST=ON
         -DQUDA_INTERFACE_ALL=ON
         -DQUDA_OPENMP=ON
         -DQUDA_MPI=ON
