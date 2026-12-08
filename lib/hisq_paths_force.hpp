@@ -639,9 +639,10 @@ namespace quda
       GaugeField_ref Pnumu_next_ref(Pnumu_next);
       GaugeField_ref Qnumu_next_ref(Qnumu_next);
 
-      // The output and intermediates have no useful a priori bound, so in fixed point they carry per-link
-      // scales (the accessors check this), and the input outer product has a global scale.
-      if (newOprod.fixedPointStorage()) errorQuda("The HISQ staples force output must have per-link scales");
+      // The force, intermediates and outer product have no useful a priori bound, so in fixed point they carry
+      // per-link scales (the accessors check this)
+      if (newOprod.fixedPointStorage() || oprod.fixedPointStorage())
+        errorQuda("The HISQ staples force fields must have per-link scales");
       HisqStaplesForce<Float, 3, recon, phase>(link, P3, Pmu_ref, P5_ref, Pnumu_ref, Qnumu_ref, Pmu_next_ref,
                                                Pnumu_next_ref, Qnumu_next_ref, newOprod, oprod, path_coeff_array);
 
@@ -708,7 +709,8 @@ namespace quda
       checkNative(link, oldOprod, newOprod);
       checkLocation(newOprod, oldOprod, link);
       checkPrecision(newOprod, link, oldOprod);
-      if (newOprod.fixedPointStorage()) errorQuda("The HISQ long-link force output must have per-link scales");
+      if (newOprod.fixedPointStorage() || oldOprod.fixedPointStorage())
+        errorQuda("The HISQ long-link force fields must have per-link scales");
       HisqLongLinkForce<Float, 3, recon, phase>(link, newOprod, oldOprod, coeff);
       getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
     }

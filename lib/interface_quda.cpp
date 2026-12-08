@@ -4408,6 +4408,7 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   gParam.reconstruct = QUDA_RECONSTRUCT_NO;
   gParam.link_type = QUDA_GENERAL_LINKS;
   gParam.create = QUDA_ZERO_FIELD_CREATE;
+  gParam.per_link_scale = true; // the outer product has no useful a priori bound
   GaugeField cudaForce(gParam);
   GaugeField *cudaForce_[2] = {&cudaForce};
 
@@ -4563,6 +4564,9 @@ void computeHISQForceQuda(void* const milc_momentum,
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
   oParam.setPrecision(gParam->cuda_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  // the outer products, and the forces computed from them, have no useful a priori bound, so in fixed point
+  // they carry per-link scales
+  oParam.per_link_scale = true;
 
   GaugeField stapleOprod(oParam);
   GaugeField oneLinkOprod(oParam);
@@ -4643,9 +4647,6 @@ void computeHISQForceQuda(void* const milc_momentum,
   copyExtendedGauge(cudaInForce, stapleOprod, QUDA_CUDA_FIELD_LOCATION);
   stapleOprod = GaugeField();
 
-  // the accumulated force has no useful a priori bound, so in fixed point it carries per-link scales; the
-  // inputs (outer products, and later the unitarized force) keep a global scale
-  oParam.per_link_scale = true;
   GaugeField cudaOutForce(oParam);
   copyExtendedGauge(cudaOutForce, oneLinkOprod, QUDA_CUDA_FIELD_LOCATION);
   oneLinkOprod = GaugeField();

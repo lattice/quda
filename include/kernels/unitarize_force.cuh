@@ -23,15 +23,13 @@ namespace quda {
       using Float = Float_;
       static constexpr int nColor = nColor_;
       static constexpr QudaReconstructType recon = recon_;
-      // the input force carries per-link scales (bit-packed fp32); the output has a global scale
-      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type F;
-      using F_old = per_link_gauge_t<Float, 2 * nColor * nColor>;
+      // the forces have no useful a priori bound, so they carry per-link scales (bit-packed fp32)
+      using F = per_link_gauge_t<Float, 2 * nColor * nColor>;
       typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type G;
       F force;
-      const F_old force_old;
+      const F force_old;
       const G u;
-      int *fails; // failure counter, nullptr to not count (e.g., in the second of two passes)
-      float *max; // if set, accumulate the largest |element| of the result here instead of storing it
+      int *fails;
       const double unitarize_eps;
       const double force_filter;
       const double max_det_error;
@@ -40,22 +38,23 @@ namespace quda {
       const double svd_rel_error;
       const double svd_abs_error;
 
-      UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails, float *max,
-			double unitarize_eps, double force_filter, double max_det_error, int allow_svd,
-			int svd_only, double svd_rel_error, double svd_abs_error) :
+      UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails,
+                        double unitarize_eps, double force_filter, double max_det_error, int allow_svd, int svd_only,
+                        double svd_rel_error, double svd_abs_error) :
         kernel_param(dim3(u.VolumeCB(), 2, 1)),
         force(force),
         force_old(force_old),
         u(u),
         fails(fails),
-        max(max),
         unitarize_eps(unitarize_eps),
         force_filter(force_filter),
         max_det_error(max_det_error),
         allow_svd(allow_svd),
         svd_only(svd_only),
         svd_rel_error(svd_rel_error),
-        svd_abs_error(svd_abs_error) { }
+        svd_abs_error(svd_abs_error)
+      {
+      }
     };
 
     template <class Real> class DerivativeCoefficients {
@@ -236,7 +235,7 @@ namespace quda {
             // printf("Warning: Error in determinant computed by SVD : %g > %g\n", abs(gprod-determinant),
             // arg.max_det_error); printLink(q);
 
-            if (arg.fails) atomic_fetch_add(arg.fails, 1);
+            atomic_fetch_add(arg.fails, 1);
           }
         } // perform_svd?
 
@@ -351,7 +350,6 @@ namespace quda {
         Matrix<complex<double>,3> v, result, oprod;
         Matrix<complex<real>,3> v_tmp, result_tmp, oprod_tmp;
 
-        real site_max = 0.0;
         for (int dir=0; dir<4; ++dir) {
           oprod_tmp = arg.force_old(dir, x_cb, parity);
           v_tmp = arg.u(dir, x_cb, parity);
@@ -361,17 +359,8 @@ namespace quda {
           getUnitarizeForceSite<double>(result, v, oprod, arg);
           result_tmp = result;
 
-          if (arg.max) {
-#pragma unroll
-            for (int i = 0; i < Arg::nColor; i++)
-#pragma unroll
-              for (int j = 0; j < Arg::nColor; j++)
-                site_max = fmax(site_max, fmax(fabs(result_tmp(i, j).real()), fabs(result_tmp(i, j).imag())));
-          } else {
-            arg.force(dir, x_cb, parity) = result_tmp;
-          }
+          arg.force(dir, x_cb, parity) = result_tmp;
         } // 4*4528 flops per site
-        if (arg.max) atomic_fetch_abs_max(arg.max, static_cast<float>(site_max));
       } // getUnitarizeForceField
     };
 

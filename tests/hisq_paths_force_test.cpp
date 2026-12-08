@@ -365,9 +365,8 @@ static void hisq_force_startup()
     gParam_ex.r[d] = (comm_dim_partitioned(d)) ? 2 : 0;
     gParam_ex.x[d] = gParam.x[d] + 2 * gParam_ex.r[d];
   } // set halo region
-  gParam_ex.per_link_scale = true; // the accumulated force carries per-link scales (bit-packed fp32)
+  gParam_ex.per_link_scale = true; // the force and outer products carry per-link scales (bit-packed fp32)
   cudaForce_ex = new GaugeField(gParam_ex);
-  gParam_ex.per_link_scale = false; // the outer products keep a global scale
   cudaOprod_ex = new GaugeField(gParam_ex);
   cudaLongLinkOprod_ex = new GaugeField(gParam_ex);
 

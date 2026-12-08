@@ -173,7 +173,7 @@ namespace quda {
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
-    typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type force;
+    per_link_gauge_t<Float> force; // the outer product carries per-link scales (bit-packed fp32)
     const typename gauge_mapper<Float, recon>::type U;
     int X[4]; // grid dimensions
     ApplyUArg(GaugeField &force, const GaugeField &U) :

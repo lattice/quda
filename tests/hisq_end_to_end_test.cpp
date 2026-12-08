@@ -453,9 +453,8 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
   // GPU extended force/oprod fields (always recon NO)
   GaugeFieldParam cudaForceParam_ex(cudaGaugeParam_ex);
   cudaForceParam_ex.reconstruct = QUDA_RECONSTRUCT_NO;
-  cudaForceParam_ex.per_link_scale = true; // the accumulated force carries per-link scales (bit-packed fp32)
+  cudaForceParam_ex.per_link_scale = true; // the force and outer products carry per-link scales (bit-packed fp32)
   cudaForce_ex = new GaugeField(cudaForceParam_ex);
-  cudaForceParam_ex.per_link_scale = false; // the outer products keep a global scale
   cudaOprod_ex = new GaugeField(cudaForceParam_ex);
   cudaLongLinkOprod_ex = new GaugeField(cudaForceParam_ex);
 
@@ -647,6 +646,7 @@ void HisqEndToEndTest::verify_force_oprod()
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
   oParam.setPrecision(host_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  oParam.per_link_scale = true; // the outer products carry per-link scales (bit-packed fp32)
 
   GaugeField gpuStapleOprod(oParam);
   GaugeField gpuNaikOprod(oParam);
@@ -706,6 +706,7 @@ void HisqEndToEndTest::verify_force_naik_oprod()
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
   oParam.setPrecision(host_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  oParam.per_link_scale = true; // the outer products carry per-link scales (bit-packed fp32)
 
   GaugeField stapleOprod(oParam);
   GaugeField oneLinkOprod(oParam);
@@ -858,6 +859,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
   oParam.setPrecision(host_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  oParam.per_link_scale = true; // the outer products carry per-link scales (bit-packed fp32)
 
   GaugeField gpuStapleOprod(oParam);
   GaugeField gpuNaikOprod(oParam);
