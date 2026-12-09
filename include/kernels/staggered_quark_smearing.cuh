@@ -66,7 +66,7 @@ namespace quda
 
       for (int i = 0; i < 4; i++) {
         t0_face_offset[i] = is_t0_kernel ? (int)(this->dc.face_XYZ[i]) / 2 : 0;
-        face_size[i] = 3 * this->dc.ghostFaceCB[i]; // 3=Nface
+        face_size[i] = this->dc.ghostFaceCB[i]; // DslashArg has already multiplied ghostFaceCB by nFace = 3
         t0_face_size[i] = (is_t0_kernel && i < 3) ? face_size[i] / in.X(3) : face_size[i];
       }
 

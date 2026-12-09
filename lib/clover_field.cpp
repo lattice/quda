@@ -200,8 +200,8 @@ namespace quda {
   void CloverField::backup() const
   {
     if (backup_h.size()) errorQuda("Already allocated host backup");
-    backup_h.resize(2);
-    for (auto &b : backup_h) b = quda_ptr(QUDA_MEMORY_HOST, bytes);
+    backup_h.resize(inverse ? 2 : 1);
+    for (auto &b : backup_h) b = quda_ptr(BackupMemType(), bytes, BackupMemPool());
 
     backup(false);
     if (inverse) backup(true);

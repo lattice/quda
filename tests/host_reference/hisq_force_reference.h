@@ -32,26 +32,27 @@ void computeStaggeredOprodCPU(std::array<quda::GaugeField, 2> &out, const quda::
    @param[in] path_coeff Input HISQ coefficients
    @param[in] oprod Input force outer product
    @param[in] link Gauge field links
-   @param[out] newOprod Force accumulated with fat link contributions
+   @param[in,out] newOprod Force, to which the fat link contributions are added
 */
-void hisqStaplesForceCPU(const double *path_coeff, quda::GaugeField &oprod, quda::GaugeField &link,
-                         quda::GaugeField *newOprod);
+void hisqStaplesForceCPU(const double *path_coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                         quda::GaugeField &newOprod);
 
 /**
    @brief Compute the force contribution from the long link, CPU version
    @param[in] coeff Long-link contribution (path_coeff[1])
    @param[in] oprod Input force outer product
    @param[in] link Gauge field links
-   @param[out] newOprod Force accumulated with fat link contributions
+   @param[in,out] newOprod Force, to which the long link contributions are added
 */
-void hisqLongLinkForceCPU(double coeff, quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *newOprod);
+void hisqLongLinkForceCPU(double coeff, const quda::GaugeField &oprod, const quda::GaugeField &link,
+                          quda::GaugeField &newOprod);
 
 /**
-   @brief Accumulate the force contributions into the momentum field, CPU version
+   @brief Convert the force into the momentum field, CPU version
    @param[in] oprod Input force outer product
    @param[in] link Gauge field links
-   @param[out] mom Accumulated momentum
+   @param[out] mom Momentum, overwritten
 */
-void hisqCompleteForceCPU(quda::GaugeField &oprod, quda::GaugeField &link, quda::GaugeField *mom);
+void hisqCompleteForceCPU(const quda::GaugeField &oprod, const quda::GaugeField &link, quda::GaugeField &mom);
 
 #endif

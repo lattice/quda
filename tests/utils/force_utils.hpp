@@ -5,6 +5,8 @@
 
 #include <gauge_field.h>
 
+#include "host_utils.h"
+
 template <typename real_> struct su3_matrix {
   using real = real_;
   using complex = std::complex<real>;
@@ -339,6 +341,44 @@ template <int N, class T> Matrix<N, std::complex<T>> conj(const Matrix<N, std::c
 }
 
 /**
+ * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
+ *
+ * @tparam real Floating-point type of the field.
+ * @param[in] u Host gauge field.
+ * @param[in] i Site index, in [0, u.Volume()).
+ * @param[in] dir Direction of the link, in [0, u.Geometry()).
+ * @return Pointer to the link at site i in direction dir.
+ */
+template <typename real> Matrix<3, std::complex<real>> *get_link(quda::GaugeField &u, size_t i, int dir)
+{
+  switch (u.Order()) {
+  case QUDA_QDP_GAUGE_ORDER: return u.data<Matrix<3, std::complex<real>> *>(dir) + i;
+  case QUDA_MILC_GAUGE_ORDER: return u.data<Matrix<3, std::complex<real>> *>() + u.Geometry() * i + dir;
+  default: errorQuda("Unsupported gauge order %d", u.Order());
+  }
+  return nullptr;
+}
+
+/**
+ * @brief Return a pointer to a link of a MILC- or QDP-ordered host gauge field.
+ *
+ * @tparam real Floating-point type of the field.
+ * @param[in] u Host gauge field.
+ * @param[in] i Site index, in [0, u.Volume()).
+ * @param[in] dir Direction of the link, in [0, u.Geometry()).
+ * @return Pointer to the link at site i in direction dir.
+ */
+template <typename real> const Matrix<3, std::complex<real>> *get_link(const quda::GaugeField &u, size_t i, int dir)
+{
+  switch (u.Order()) {
+  case QUDA_QDP_GAUGE_ORDER: return u.data<const Matrix<3, std::complex<real>> *>(dir) + i;
+  case QUDA_MILC_GAUGE_ORDER: return u.data<const Matrix<3, std::complex<real>> *>() + u.Geometry() * i + dir;
+  default: errorQuda("Unsupported gauge order %d", u.Order());
+  }
+  return nullptr;
+}
+
+/**
  * @brief Replace a matrix with its traceless Hermitian projection.
  *
  * @param[in,out] m Matrix to project.
@@ -483,6 +523,25 @@ bool is_unitary(const Matrix<3, std::complex<real>> &inv, const Matrix<3, std::c
 }
 
 /**
+ * @brief Project a complex 3x3 matrix onto U(3), u -> u (u^dagger u)^{-1/2}, using the Newton iteration for the
+ * unitary factor of its polar decomposition.
+ *
+ * @param[in,out] u Matrix to project, which must be non-singular.
+ * @param[in] tol Unitarity tolerance.
+ * @return Whether the projection reached the tolerance within 100 iterations.
+ */
+template <typename real> bool polar_u3(Matrix<3, std::complex<real>> &u, real tol)
+{
+  auto inv = u.inverse();
+  for (int i = 0; i < 100; i++) {
+    u = static_cast<real>(0.5) * (u + conj(inv));
+    inv = u.inverse();
+    if (is_unitary(inv, u, tol)) return true;
+  }
+  return false;
+}
+
+/**
  * @brief Project a complex 3x3 matrix onto SU(3) using polar decomposition.
  *
  * @param[in,out] u Matrix to project.
@@ -490,17 +549,11 @@ bool is_unitary(const Matrix<3, std::complex<real>> &inv, const Matrix<3, std::c
  */
 template <typename real> void polar_su3(Matrix<3, std::complex<real>> &u, real tol)
 {
-  auto out = u;
-  auto inv = u.inverse();
-  int i = 0;
-  do {
-    out = static_cast<real>(0.5) * (out + conj(inv));
-    inv = out.inverse();
-  } while (!is_unitary(inv, out, tol) && ++i < 100);
+  polar_u3(u, tol);
 
-  const auto det = out.determinant();
+  const auto det = u.determinant();
   const auto mod = std::pow(std::norm(det), static_cast<real>(-1.0 / 6.0));
-  u = std::polar(mod, -std::arg(det) / static_cast<real>(3.0)) * out;
+  u = std::polar(mod, -std::arg(det) / static_cast<real>(3.0)) * u;
 }
 
 template <int N, class T> struct Identity {
@@ -524,4 +577,106 @@ template <int N, class T> std::ostream &operator<<(std::ostream &os, const Matri
     if (i < N - 1) os << std::endl;
   }
   return os;
+}
+
+/**
+ * @brief Load, store and accumulate links of QDP-ordered host gauge fields by parity and half-lattice index.
+ *
+ * In multi-GPU builds the fields must be extended by host_ref_r = 2 (see index_utils.hpp) in every dimension: the
+ * half-lattice offset of the odd sites is then the global Vh_ex, which setDims computes for dimensions extended by 4,
+ * the hard-coded "+ 4" this class shares with Locator. In single-GPU builds the
+ * fields are not extended and the offset is Vh. The momentum field written by storeMatrixToMomentumField is never
+ * extended, with half_volume sites of each parity.
+ *
+ * @tparam real_ Floating-point type of the fields.
+ */
+template <typename real_> class LoadStore
+{
+  using real = real_;
+  using complex = std::complex<real>;
+  using matrix = Matrix<3, complex>;
+
+private:
+  const int volume;
+  const int half_volume;
+
+public:
+  LoadStore(int vol) : volume(vol), half_volume(vol / 2) { }
+
+  void loadMatrixFromField(const matrix *const field, int oddBit, int half_lattice_index, matrix *const mat) const;
+
+  void loadMatrixFromField(const matrix *const *const field, int oddBit, int dir, int half_lattice_index,
+                           matrix *const mat) const;
+
+  void storeMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, matrix *const field) const;
+
+  void addMatrixToField(const matrix &mat, int oddBit, int half_lattice_index, real coeff, matrix *const) const;
+
+  void addMatrixToField(const matrix &mat, int oddBit, int dir, int half_lattice_index, real coeff,
+                        matrix *const *const) const;
+
+  void storeMatrixToMomentumField(const matrix &mat, int oddBit, int dir, int half_lattice_index, real coeff,
+                                  real *const) const;
+};
+
+template <class real>
+void LoadStore<real>::loadMatrixFromField(const typename LoadStore<real>::matrix *const field, int oddBit,
+                                          int half_lattice_index, typename LoadStore<real>::matrix *const mat) const
+{
+  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
+  *mat = field[oddBit * hfv + half_lattice_index];
+}
+
+template <class real>
+void LoadStore<real>::loadMatrixFromField(const typename LoadStore<real>::matrix *const *const field, int oddBit, int dir,
+                                          int half_lattice_index, typename LoadStore<real>::matrix *const mat) const
+{
+  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
+  *mat = field[dir][oddBit * hfv + half_lattice_index];
+}
+
+template <class real>
+void LoadStore<real>::storeMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit,
+                                         int half_lattice_index, typename LoadStore<real>::matrix *const field) const
+{
+  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
+  field[oddBit * hfv + half_lattice_index] = mat;
+}
+
+template <class real>
+void LoadStore<real>::addMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit, int half_lattice_index,
+                                       real coeff, typename LoadStore<real>::matrix *const field) const
+{
+  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
+  field[oddBit * hfv + half_lattice_index] += coeff * mat;
+}
+
+template <class real>
+void LoadStore<real>::addMatrixToField(const typename LoadStore<real>::matrix &mat, int oddBit, int dir,
+                                       int half_lattice_index, real coeff,
+                                       typename LoadStore<real>::matrix *const *const field) const
+{
+  int hfv = (is_multi_gpu()) ? Vh_ex : Vh;
+  field[dir][oddBit * hfv + half_lattice_index] += coeff * mat;
+}
+
+template <class real>
+void LoadStore<real>::storeMatrixToMomentumField(const typename LoadStore<real>::matrix &mat, int oddBit, int dir,
+                                                 int half_lattice_index, real coeff, real *const field) const
+{
+  real *const mom_field = field + ((oddBit * half_volume + half_lattice_index) * 4 + dir) * 10;
+  mom_field[0] = (mat(0, 1).real() - mat(1, 0).real()) * 0.5 * coeff;
+  mom_field[1] = (mat(0, 1).imag() + mat(1, 0).imag()) * 0.5 * coeff;
+
+  mom_field[2] = (mat(0, 2).real() - mat(2, 0).real()) * 0.5 * coeff;
+  mom_field[3] = (mat(0, 2).imag() + mat(2, 0).imag()) * 0.5 * coeff;
+
+  mom_field[4] = (mat(1, 2).real() - mat(2, 1).real()) * 0.5 * coeff;
+  mom_field[5] = (mat(1, 2).imag() + mat(2, 1).imag()) * 0.5 * coeff;
+
+  const real temp = (mat(0, 0).imag() + mat(1, 1).imag() + mat(2, 2).imag()) * 0.3333333333333333333;
+  mom_field[6] = (mat(0, 0).imag() - temp) * coeff;
+  mom_field[7] = (mat(1, 1).imag() - temp) * coeff;
+  mom_field[8] = (mat(2, 2).imag() - temp) * coeff;
+  mom_field[9] = 0.0;
 }

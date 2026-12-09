@@ -12,7 +12,6 @@
 #include "command_line_params.h"
 #include "dslash_reference.h"
 #include "staggered_gauge_utils.h"
-#include "llfat_utils.h"
 #include "test.h"
 
 // Place params above "eigensolve_test_gtest.hpp" so they
