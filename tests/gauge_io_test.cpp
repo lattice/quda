@@ -2820,6 +2820,41 @@ TEST(GaugeConventionLinksTest, long_and_wilson)
   remove_saved_file(plain_file);
 }
 
+// with the conversion on, long links with MILC's phases applied by applyStaggeredPhase on the device, which puts the
+// antiperiodic sign on the last three time slices, save the file of their plain links, and long links marked phased
+// load the plain links with the phases applied as applyStaggeredPhase applies them; each conversion is announced
+TEST(GaugeConventionLinksTest, long_links_device)
+{
+  using namespace quda;
+  if (!is_enabled(QUDA_DOUBLE_PRECISION)) GTEST_SKIP();
+  GaugeField plain(host_param(QUDA_DOUBLE_PRECISION));
+  constructHostGaugeInputField(plain, gauge_param_for(QUDA_DOUBLE_PRECISION), 0, nullptr);
+  const auto param = file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL);
+  const std::string file = "convention_long.lat", plain_file = "convention_long_plain.lat";
+  GaugeIO(plain_file, param).save(plain);
+
+  for (auto t_boundary : {QUDA_PERIODIC_T, QUDA_ANTI_PERIODIC_T}) {
+    SCOPED_TRACE(t_boundary == QUDA_PERIODIC_T ? "periodic" : "antiperiodic");
+    const GaugeField ref = marked_links(plain, QUDA_THREE_LINKS, t_boundary, QUDA_STAGGERED_PHASE_MILC);
+    GaugeField phased(field_param_like(ref, QUDA_CUDA_FIELD_LOCATION, QUDA_DOUBLE_PRECISION, QUDA_RECONSTRUCT_NO));
+    phased.copy(ref);
+    phased.applyStaggeredPhase(QUDA_STAGGERED_PHASE_MILC);
+
+    auto output = quda_output([&] { GaugeIO(file, converting(param)).save(phased); });
+    EXPECT_TRUE(announced(output)) << output;
+    if (comm_rank() == 0) expect_same_saved_file(file, plain_file, false);
+
+    auto loaded_param = field_param_like(ref, QUDA_CUDA_FIELD_LOCATION, QUDA_DOUBLE_PRECISION, QUDA_RECONSTRUCT_NO);
+    loaded_param.staggeredPhaseApplied = true;
+    GaugeField loaded(loaded_param);
+    output = quda_output([&] { GaugeIO(plain_file, converting(param)).load(loaded); });
+    EXPECT_TRUE(announced(output)) << output;
+    EXPECT_TRUE(same_links(loaded, phased));
+    remove_saved_file(file);
+  }
+  remove_saved_file(plain_file);
+}
+
 // the error paths, each of which aborts: run one at a time with --gtest_also_run_disabled_tests
 namespace
 {

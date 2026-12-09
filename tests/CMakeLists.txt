@@ -1781,6 +1781,13 @@ add_test(NAME gauge_io_test
                  --dim 4 6 8 10
                  --gtest_output=xml:gauge_io_test.xml)
 
+# an odd local t extent, on which the staggered phases and the t boundary sign are converted as applyStaggeredPhase
+# applies them
+add_test(NAME gauge_io_test_odd_t
+         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_io_test> ${MPIEXEC_POSTFLAGS}
+                 --dim 4 6 8 9 --gtest_filter=*GaugeConvention*
+                 --gtest_output=xml:gauge_io_test_odd_t.xml)
+
 add_test(NAME vector_io_test
          COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:vector_io_test> ${MPIEXEC_POSTFLAGS}
                  --dim 4 6 8 10
