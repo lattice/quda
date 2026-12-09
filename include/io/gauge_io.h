@@ -143,8 +143,7 @@ namespace quda
        t links of the last global time slice, or of the last three
        for long links.
      It is an error to convert phases with a nonzero iMu(), on long
-     links with phases other than MILC's, with another phase type, or
-     with an odd local extent in a dimension the phases depend on.
+     links with phases other than MILC's, or with another phase type.
      Anisotropy, the tadpole factor and gauge fixing are never
      converted.
    */

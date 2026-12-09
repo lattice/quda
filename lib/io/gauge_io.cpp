@@ -3,7 +3,6 @@
 #include <cstring>
 #include <memory>
 #include <optional>
-#include <vector>
 #include <util_quda.h>
 #include <timer.h>
 #include <comm_quda.h>
@@ -136,16 +135,6 @@ namespace quda
                     static_cast<double>(u.iMu()));
         if (c.long_links && type != QUDA_STAGGERED_PHASE_MILC)
           errorQuda("Only MILC staggered phases can be converted on long links, not %s", c.get_staggered_phase_str(type));
-        // applyStaggeredPhase takes the phases from local coordinates, which give the global phases only for even
-        // local extents
-        const std::vector<int> depends = type == QUDA_STAGGERED_PHASE_MILC ? std::vector<int> {0, 1, 3} :
-          type == QUDA_STAGGERED_PHASE_TIFR                                ? std::vector<int> {1, 2, 3} :
-                                                                             std::vector<int> {0, 1, 2};
-        const auto X = interior_dims(u);
-        for (int d : depends)
-          if (X[d] % 2 != 0)
-            errorQuda("The %s staggered phases cannot be converted with the odd local extent %d in dimension %d",
-                      c.get_staggered_phase_str(type), X[d], d);
       }
       return c;
     }

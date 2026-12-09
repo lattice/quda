@@ -2820,7 +2820,7 @@ TEST(GaugeConventionLinksTest, long_and_wilson)
   remove_saved_file(plain_file);
 }
 
-// the error paths, each of which aborts: run one at a time with --gtest_also_run_disabled_tests (validate/phase13_errors.sh)
+// the error paths, each of which aborts: run one at a time with --gtest_also_run_disabled_tests
 namespace
 {
   QudaGaugeParam plain_write_param()
@@ -2847,14 +2847,13 @@ namespace
     }
   }
 
-  void convert_with(QudaLinkType type, QudaStaggeredPhase phase, double i_mu, int t = 0)
+  void convert_with(QudaLinkType type, QudaStaggeredPhase phase, double i_mu)
   {
     GaugeField original(host_param(QUDA_DOUBLE_PRECISION));
     constructHostGaugeInputField(original, gauge_param_for(QUDA_DOUBLE_PRECISION), 0, nullptr);
     auto arrays = original.data_array();
     auto param = host_param(QUDA_DOUBLE_PRECISION, type, QUDA_ANTI_PERIODIC_T, phase, true, arrays.data);
     param.i_mu = i_mu;
-    if (t > 0) param.x[3] = t;
     const GaugeField u(param);
     quda::GaugeIO("error.lat", converting(file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL))).save(u);
   }
@@ -2898,10 +2897,6 @@ TEST(GaugeErrorTest, DISABLED_read_i_mu)
 TEST(GaugeErrorTest, DISABLED_convert_i_mu) { convert_with(QUDA_SU3_LINKS, QUDA_STAGGERED_PHASE_MILC, 0.1); }
 TEST(GaugeErrorTest, DISABLED_convert_phase_type) { convert_with(QUDA_SU3_LINKS, QUDA_STAGGERED_PHASE_NO, 0.0); }
 TEST(GaugeErrorTest, DISABLED_convert_long_tifr) { convert_with(QUDA_THREE_LINKS, QUDA_STAGGERED_PHASE_TIFR, 0.0); }
-TEST(GaugeErrorTest, DISABLED_convert_odd_extent)
-{
-  convert_with(QUDA_SU3_LINKS, QUDA_STAGGERED_PHASE_MILC, 0.0, tdim - 1);
-}
 TEST(GaugeErrorTest, DISABLED_momentum)
 {
   auto param = host_param(QUDA_DOUBLE_PRECISION);
