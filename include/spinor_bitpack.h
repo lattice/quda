@@ -22,6 +22,17 @@ namespace quda {
     } s;
   };
 
+  /**
+     @return 2^k as a double, for k within the normal exponent range, by constructing its bits
+  */
+  __host__ __device__ inline double pow2_double(int k)
+  {
+    const unsigned long long bits = static_cast<unsigned long long>(k + 1023) << 52;
+    double d;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+  }
+
   template <unsigned int B, typename T> __host__ __device__ T signextend(const T x)
   {
     static_assert(std::is_signed_v<T>, "Cannot sign extend an unsigned type");
@@ -165,7 +176,14 @@ namespace quda {
   };
 
   /**
-     packed 30-bit 3 component complex vector
+     packed 30-bit 3 component complex vector.  The six components are
+     integer multiples of a per-site step (1 + m/16) 2^e, with an 8-bit
+     exponent e and a 4-bit mantissa m held in the two spare bits of each
+     word, so the largest component always uses at least 94% of the 30-bit
+     range (a power-of-two step would leave up to half of it unused).  The
+     power-of-two step (m = 0) is used instead whenever it stores all six
+     components exactly, so fp32 data and data already at this precision
+     round trip exactly.
   */
   template <> struct spinor_packed<30> {
     static constexpr unsigned int bitwidth = 30;
@@ -189,11 +207,14 @@ namespace quda {
 
     // 32 bits
     unsigned int c_re : bitwidth;
-    unsigned int dummy0: 2;
+    unsigned int mantissa0 : 2;
 
     // 32 bits
     unsigned int c_im : bitwidth;
-    unsigned int dummy1: 2;
+    unsigned int mantissa1 : 2;
+
+    /** The number of mantissa bits of the step */
+    static constexpr unsigned int mantissa_bits = 4;
 
     // compiler generated constructor fails to zero-initialize, leading to warnings, so need to make one
     constexpr spinor_packed() :
@@ -206,9 +227,9 @@ namespace quda {
       b_im(0),
       exponent3(0),
       c_re(0),
-      dummy0(0),
+      mantissa0(0),
       c_im(0),
-      dummy1(0)
+      mantissa1(0)
     {
     }
 
@@ -229,30 +250,56 @@ namespace quda {
       }
       max[0] = fmaxf(max[0], max[1]);
 
-      // ensures correct max covers all values if input vector is higher precision
-      if (sizeof(in[0].real()) > sizeof(float)) max[0] += max[0] * std::numeric_limits<float>::epsilon();
-
-      // compute rounded up exponent for rescaling
+      // The step is max / scale rounded up to a float with mantissa_bits mantissa bits.  The 2^-20 margin covers
+      // the rounding of max to float above, of this product and of its conversion to float, so no component can
+      // exceed scale.  Truncating to mantissa_bits and adding one unit in that place rounds up, carrying into the
+      // exponent when the mantissa overflows; the step is kept a normal float.
+      constexpr unsigned int low = 23 - mantissa_bits;
+      constexpr double max_to_step = (1.0 + 0x1p-20) / scale;
       float_structure fs;
-      fs.f = fdivide(max[0], scale);
-      fs.s.exponent++;
-      fs.s.mantissa = 0;
+      fs.f = static_cast<float>(static_cast<double>(max[0]) * max_to_step);
+      unsigned int bits;
+      memcpy(&bits, &fs.f, sizeof(bits));
+      unsigned int bits_pow2 = ((bits >> 23) + 1) << 23; // the power-of-two step
+      bits = ((bits >> low) + 1) << low;
+      if (bits < (1u << 23)) bits = 1u << 23; // keep the step a normal float
+      if (bits_pow2 < (1u << 23)) bits_pow2 = 1u << 23;
 
-      // pack the exponent
+      // A step with a nonzero mantissa contains an odd factor, so data already on a power-of-two grid (fp32 values
+      // within 6 binades of the site max, or narrower bit-packed formats) would no longer be stored exactly.  Use
+      // the power-of-two step whenever it stores every component exactly.
+      {
+        float step_pow2;
+        memcpy(&step_pow2, &bits_pow2, sizeof(bits_pow2));
+        const double s = step_pow2, inv = pow2_double(127 - static_cast<int>(bits_pow2 >> 23)); // exactly 1 / s
+        bool exact = true;
+#pragma unroll
+        for (int i = 0; i < 3; i++) {
+          exact = exact && rint(in[i].real() * inv) * s == in[i].real();
+          exact = exact && rint(in[i].imag() * inv) * s == in[i].imag();
+        }
+        if (exact) bits = bits_pow2;
+      }
+      memcpy(&fs.f, &bits, sizeof(bits));
+
+      // pack the step
       exponent0 = fs.s.exponent >> 0;
       exponent1 = fs.s.exponent >> 2;
       exponent2 = fs.s.exponent >> 4;
       exponent3 = fs.s.exponent >> 6;
+      mantissa0 = fs.s.mantissa >> low;
+      mantissa1 = fs.s.mantissa >> (low + 2);
 
-      // negate the exponent to avoid the division below
-      fs.s.exponent = -(fs.s.exponent - 127) + 127;
-
-      // rescale and convert to integer
+      // rescale and convert to integer: the reciprocal of the step (1 + m/16) 2^(E - 127) is 2^(127 - E), exact,
+      // times the reciprocal of 1 + m/16
+      const unsigned int m = (bits >> low) & ((1u << mantissa_bits) - 1);
+      double inv = pow2_double(127 - static_cast<int>(bits >> 23));
+      if (m) inv *= frcp(1.0 + m * (1.0 / (1u << mantissa_bits)));
       int vs[6];
 #pragma unroll
       for (int i = 0; i < 3; i++) {
-        vs[2 * i + 0] = lrint(in[i].real() * fs.f);
-        vs[2 * i + 1] = lrint(in[i].imag() * fs.f);
+        vs[2 * i + 0] = lrint(in[i].real() * inv);
+        vs[2 * i + 1] = lrint(in[i].imag() * inv);
       }
 
       unsigned int vu[6];
@@ -293,6 +340,7 @@ namespace quda {
       float_structure fs;
       fs.f = 0;
       fs.s.exponent = exponent0 + (exponent1 << 2) + (exponent2 << 4) + (exponent3 << 6);
+      fs.s.mantissa = (mantissa0 + (mantissa1 << 2)) << (23 - mantissa_bits);
 
       using real = decltype(v[0].real());
 #pragma unroll

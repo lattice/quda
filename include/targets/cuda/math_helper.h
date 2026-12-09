@@ -470,6 +470,41 @@ namespace quda
     return a / b;
   }
 
+  template <bool is_device> struct frcp_impl {
+    inline float operator()(float a) { return 1.0f / a; }
+    inline double operator()(double a) { return 1.0 / a; }
+  };
+
+  /**
+     Device reciprocal via PTX rcp.approx: float uses rcp.approx{.ftz}.f32 (same FTZ toggle as fdivide); double
+     refines rcp.approx.ftz.f64 (relative error 2^-20, subnormals flushed) with one Newton step, giving a relative
+     error of about 2^-40 for normal arguments whose reciprocal is also normal.
+  */
+  template <> struct frcp_impl<true> {
+    __device__ inline float operator()(float a)
+    {
+      float r;
+#ifdef FTZ
+      asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(a));
+#else
+      asm("rcp.approx.f32 %0, %1;" : "=f"(r) : "f"(a));
+#endif
+      return r;
+    }
+    __device__ inline double operator()(double a)
+    {
+      double r;
+      asm("rcp.approx.ftz.f64 %0, %1;" : "=d"(r) : "d"(a));
+      return ::fma(r, ::fma(-a, r, 1.0), r);
+    }
+  };
+
+  /**
+   * @brief Fast reciprocal on host/device (approximate on CUDA GPU, see frcp_impl; exact division on host).
+   */
+  __device__ __host__ inline float frcp(float a) { return target::dispatch<frcp_impl>(a); }
+  __device__ __host__ inline double frcp(double a) { return target::dispatch<frcp_impl>(a); }
+
   template <bool is_device> struct ffma2_impl {
     inline float2 operator()(float2 a, float2 b, float2 c)
     {

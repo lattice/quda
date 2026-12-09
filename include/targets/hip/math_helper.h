@@ -216,6 +216,21 @@ namespace quda
   __device__ __host__ inline float fdivide(float a, float b) { return target::dispatch<fdivide_impl>(a, b); }
   __device__ __host__ inline double fdivide(double a, double b) { return target::dispatch<fdivide_impl>(a, b); }
 
+  template <bool is_device> struct frcp_impl {
+    inline float operator()(float a) { return 1.0f / a; }
+    inline double operator()(double a) { return 1.0 / a; }
+  };
+  template <> struct frcp_impl<true> {
+    __device__ inline float operator()(float a) { return __fdividef(1.0f, a); }
+    __device__ inline double operator()(double a) { return 1.0 / a; }
+  };
+
+  /**
+   * @brief Fast reciprocal on host/device (float uses __fdividef on HIP device, double is a plain division).
+   */
+  __device__ __host__ inline float frcp(float a) { return target::dispatch<frcp_impl>(a); }
+  __device__ __host__ inline double frcp(double a) { return target::dispatch<frcp_impl>(a); }
+
   __device__ __host__ inline float2 fma2(float2 a, float2 b, float2 c) { return {a.x * b.x + c.x, a.y * b.y + c.y}; }
   __device__ __host__ inline double2 fma2(double2 a, double2 b, double2 c)
   {
