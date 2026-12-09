@@ -80,4 +80,6 @@ jobs:
         #ctest -E 'invert_test_asqtad_single|invert_test_splitgrid_asqtad_single|unitarize_link_single|hisq_end_to_end'
 
     - name: Failures
-      run: grep -B50 FAILED Testing/Temporary/LastTest.log
+      run: |
+        grep -B50 FAILED Testing/Temporary/LastTest.log
+        grep -B50 -A2 Failed Testing/Temporary/LastTest.log
