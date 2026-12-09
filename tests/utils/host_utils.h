@@ -106,6 +106,13 @@ constexpr bool is_enabled_laplace()
  */
 bool last_node_in_t();
 
+/**
+ * @brief Specify if the local lattice is odd in a partitioned dimension
+ *
+ * @return True if a partitioned dimension of the local lattice is odd, false otherwise
+ */
+bool odd_partitioned_dim();
+
 // Set some basic parameters via command line or use defaults
 // Implemented in set_params.cpp
 void setQudaStaggeredDefaultInvTestParams();
@@ -297,7 +304,8 @@ int strong_check_link(const quda::GaugeField &linkA, const std::string &msgA, co
                       const std::string &msgB);
 
 /**
-   @brief Compare two non-extended QDP-ordered host gauge fields element-wise and by accuracy level
+   @brief Compare two QDP-ordered host gauge fields of the same layout, extended or not, element-wise and by
+   accuracy level
    @param[in] result Field under test
    @param[in] msg_result Label printed for result in verbose output
    @param[in] expected Reference field
