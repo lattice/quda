@@ -356,9 +356,10 @@ void setInvertParam(QudaInvertParam &inv_param)
       warningQuda("the solve inverts the decomposed operator, so --verify cannot validate it unless the selection "
                   "leaves the operator undecomposed: the QUDA residual is measured against the undecomposed source "
                   "norm and the host one applies the full-lattice dslash to a solution that is zero outside the "
-                  "active domain, i.e. it is O(1) by construction (the heavy-quark column is a decomposition constant "
-                  "for the same reason); %s; the decomposition-aware check is invert_test's --verify counterpart "
-                  "tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
+                  "active domain, i.e. it is of the order of the square root of the inactive fraction of the source "
+                  "by construction (and the heavy-quark column is exactly that constant, since its reduction has "
+                  "no domain-decomposition filter); %s; the decomposition-aware check is invert_test's --verify "
+                  "counterpart tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
                   active);
     }
 

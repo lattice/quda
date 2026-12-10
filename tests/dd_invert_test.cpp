@@ -12,8 +12,9 @@
 // public interface (invertQuda) and verify the properties that define a
 // decomposed solve:
 //
-//   * the solution lies in the range of P, i.e. it vanishes on the frozen slices
-//     and in the time regions that are not inverted
+//   * the solution lies in the range of P, i.e. it vanishes on the time slices the
+//     inverted regions do not include (the frozen slices, unless the case is one
+//     of the omega ones, which include them, see DDTimeCase)
 //   * the solution reproduces the reference solution its source was built from:
 //     every check builds its source as b = P M x_ref, so the projected system is
 //     known to have x_ref as its unique solution
@@ -26,11 +27,30 @@
 //                                             solver alternates the regions)
 // TimeDDInverter.AdditiveSchwarzEvenRegions   only the even regions are inverted
 // TimeDDInverter.AdditiveSchwarzOddRegions    only the odd regions are inverted
+// TimeDDInverter.AdditiveSchwarzEvenRegionsLegacy
+//                                             the even regions on the legacy
+//                                             description of the decomposition,
+//                                             which has no frozen width
+// TimeDDInverter.AdditiveSchwarzOmega0Regions omega0: the even regions and the
+//                                             frozen ones on either side of them
+// TimeDDInverter.AdditiveSchwarzOmega1Regions omega1: the odd regions and the
+//                                             frozen ones on either side of them
 // TimeDDInverter.NoDecomposition              the control: a time block size
 //                                             without a Schwarz type does not
 //                                             switch on the decomposition, so the
 //                                             solve is not confined to the time
 //                                             regions
+//
+// The checks pick the pattern they run on: the smallest time block size whose
+// period divides the global time extent, and the width of the frozen regions of
+// --dd-frozen-width if it is positive (one slice otherwise, so that the frozen
+// regions and the omega cases are exercised by default; a lattice that admits no
+// pattern with a frozen region uses a zero width for the default, and skips the
+// checks when a frozen width was requested explicitly).  The region selection of
+// each check is the one of its name, and a zero frozen width switches the checks
+// to the legacy description of the decomposition, which is the one the solvers
+// build while they have no interface request to take it from (see
+// set_solve_params).
 //
 // The checks need a GPU, the time-based DD to be compiled in
 // (QUDA_DOMAIN_DECOMPOSITION & 2) and a gauge field, hence they live in their own
@@ -68,25 +88,27 @@ namespace
 
   using quda::DD;
   using quda::DDParam;
+  using quda::DDTimeCase;
   using quda::DD_TIME_DIM;
 
   /**
-     @brief The smallest time block size whose even-odd pattern (a period of 2*T
-     time slices, the frozen width of the solver-side decomposition being zero,
-     see time_schwarz_dd_param) divides the global time extent.  This is the
-     condition the solvers impose on the time decomposition (see DDParam::check)
-     and using the smallest block gives the largest number of decomposition
-     regions.  A return value of zero means that the lattice admits no time
-     decomposition of this form.
+     @brief The smallest time block size whose even-odd pattern (a period of
+     2*(T + T1) time slices for the frozen width T1, see time_schwarz_dd_param)
+     divides the global time extent.  This is the condition the solvers impose on
+     the time decomposition (see DDParam::check) and using the smallest block
+     gives the largest number of decomposition regions.  A return value of zero
+     means that the lattice admits no time decomposition of this form.
+
+     @param[in] time_frozen_width Width T1 of the frozen regions of the pattern
   */
-  int pick_time_block()
+  int pick_time_block(int time_frozen_width)
   {
     const int global_t = quda::comm_dim(DD_TIME_DIM) * tdim;
 
     // T0 >= 2: a block of a single slice would make the even and the odd regions
     // one slice wide, which the solves below do not exercise
-    for (int t = 2; t <= global_t / 2; t++) {
-      if (global_t % (2 * t) == 0) return t;
+    for (int t = 2; t <= global_t / 2 - time_frozen_width; t++) {
+      if (global_t % (2 * (t + time_frozen_width)) == 0) return t;
     }
     return 0;
   }
@@ -150,6 +172,10 @@ protected:
   /// the time block size the solves use (the smallest valid one, i.e. the one
   /// with the most decomposition regions)
   int time_block = 0;
+  /// the width T1 of the frozen regions of the pattern the solves use: the frozen
+  /// width of the command line if it is positive, otherwise one slice, and zero
+  /// only for a lattice that admits no pattern with a frozen region (see SetUp)
+  int time_frozen_width = 0;
   /// the same block size in the form the solvers take it (one entry per direction)
   int block_dim[QUDA_MAX_DIM] = {};
 
@@ -183,15 +209,29 @@ protected:
       GTEST_SKIP();
     }
 
-    time_block = pick_time_block();
+    // The frozen width of the pattern: the one of the command line if it is
+    // positive, otherwise one slice, so that the checks exercise the frozen
+    // regions - and the omega cases, which need a positive width to differ from
+    // even and odd (see DDTimeCase) - by default.  A lattice that admits no
+    // pattern with a frozen region (a small time extent) falls back to a zero
+    // width for the default (where the omega cases coincide with even and odd),
+    // while an explicit request the lattice cannot host skips the checks.
+    if (dd_frozen_width > 0) {
+      time_frozen_width = dd_frozen_width;
+    } else {
+      time_frozen_width = pick_time_block(1) != 0 ? 1 : 0;
+    }
+    time_block = pick_time_block(time_frozen_width);
     if (time_block == 0) {
-      printfQuda("Skipping: no valid time block size for a time extent of %d\n", tdim);
+      printfQuda("Skipping: no time block size whose pattern (T1 = %d) divides the global time extent of %d\n",
+                 time_frozen_width, quda::comm_dim(DD_TIME_DIM) * tdim);
       GTEST_SKIP();
     }
     block_dim[DD_TIME_DIM] = time_block;
 
-    printfQuda("Time-based DD solves: time block size %d (T0 = %d, T1 = 0, period %d) on a global time extent of %d\n",
-               time_block, time_block, 2 * time_block, quda::comm_dim(DD_TIME_DIM) * tdim);
+    printfQuda("Time-based DD solves: time block size %d (T0 = %d, T1 = %d, period %d) on a global time extent of %d\n",
+               time_block, time_block, time_frozen_width, 2 * (time_block + time_frozen_width),
+               quda::comm_dim(DD_TIME_DIM) * tdim);
   }
 
   /// @brief The device field parameters matching the fields of the solve
@@ -210,8 +250,6 @@ protected:
     return cs_param;
   }
 
-
-
   /// @brief Zero the sites of @a a that lie outside the active domain of @a dd
   void project(quda::ColorSpinorField &a, const DDParam &dd)
   {
@@ -225,8 +263,21 @@ protected:
   {
     quda::ColorSpinorField dev(make_cuda_param());
     dev.copy(a);
-    project(dev, quda::time_schwarz_dd_param(block_dim, regions));
+    project(dev, quda::time_schwarz_dd_param(block_dim, regions, time_frozen_width));
     return double(quda::blas::norm2(dev));
+  }
+
+  /// @brief || a ||^2 restricted to the frozen slices of the pattern: omega0 is
+  /// the even regions together with the frozen ones on either side of them, so
+  /// the difference of the two norms below is the norm over the frozen slices
+  /// (both domains are unions of whole time slices).  It is identically zero
+  /// while the pattern has no frozen region (T1 = 0), where omega0 and even
+  /// select the same slices (see DDTimeCase).  Note that the even_odd domain
+  /// cannot be used for this difference: it holds the odd regions instead of the
+  /// frozen ones, so the two differences differ by both of them.
+  double frozen_norm2(quda::ColorSpinorField &a)
+  {
+    return region_norm2(a, static_cast<int>(DDTimeCase::omega0)) - region_norm2(a, static_cast<int>(DDTimeCase::even));
   }
 
   /// @brief || a - P a ||^2 / || a ||^2: the fraction of @a a lying outside the
@@ -344,13 +395,29 @@ protected:
     inv_param.use_init_guess = QUDA_USE_INIT_GUESS_NO;
     inv_param.dslash_type = QUDA_WILSON_DSLASH;
 
-    // the decomposition: a positive time block size switches on the time-based
-    // DD (see SolverParam::do_time_schwarz), and all the spatial block sizes
-    // stay zero (the spatial directions are not decomposed)
+    // The decomposition: a positive time block size switches on the time-based DD
+    // (see SolverParam::do_time_schwarz) and all the spatial block sizes stay zero
+    // (the spatial directions are not decomposed).  A decomposed solve requests it
+    // through the interface (QudaInvertParam::dd) while the pattern has a frozen
+    // region, since that is the only description that carries the frozen width,
+    // and through the legacy fields (the block size and the region selection)
+    // while it has none: SolverParam prefers the interface over the legacy fields
+    // and rejects a mix of the two descriptions, so exactly one of them is set
+    // (the zero request above clears whatever setInvertParam took from the command
+    // line).  The control is the one case without a decomposition: its block size
+    // alone does not switch one on (see SolverParam::do_block_schwarz).
     inv_param.schwarz_type = schwarz;
     for (int d = 0; d < QUDA_MAX_DIM; d++) inv_param.schwarz_block[d] = 0;
-    inv_param.schwarz_block[DD_TIME_DIM] = time_block;
-    inv_param.schwarz_blocks = regions;
+    inv_param.schwarz_blocks = 0;
+    inv_param.dd = QudaDDParam();
+    if (schwarz != QUDA_ADDITIVE_SCHWARZ && schwarz != QUDA_MULTIPLICATIVE_SCHWARZ) {
+      inv_param.schwarz_block[DD_TIME_DIM] = time_block;
+    } else if (time_frozen_width > 0) {
+      inv_param.dd = quda::block_schwarz_dd_request(QUDA_DD_TIME_EVEN_ODD, block_dim, regions, time_frozen_width);
+    } else {
+      inv_param.schwarz_block[DD_TIME_DIM] = time_block;
+      inv_param.schwarz_blocks = regions;
+    }
 
     inv_param.cpu_prec = QUDA_DOUBLE_PRECISION;
     inv_param.cuda_prec = QUDA_DOUBLE_PRECISION;
@@ -384,10 +451,13 @@ protected:
     EXPECT_GT(x2, 0.0) << "the solution must not vanish";
     EXPECT_LE(outside_domain(x, dd), 1e-20) << "the solution is not confined to the inverted regions";
 
-    // which of the time regions carry a solution (the omega cases include their
-    // active region; the frozen width is zero here, so they have no frozen slices)
+    // which of the time regions carry a solution: the even and the odd ones by
+    // the region selection, and the frozen ones for the omega cases, which
+    // include them in their domain (see DDTimeCase).  With T1 = 0 the pattern has
+    // no frozen slices and the frozen norm below is identically zero.
     const double even2 = region_norm2(x, 1);
     const double odd2 = region_norm2(x, 2);
+    const double frozen2 = frozen_norm2(x);
     const double min_content = 1e-6 * x2;
     if (regions == 0 || regions == 1 || regions == 3) {
       EXPECT_GT(even2, min_content) << "the even time regions must carry a solution";
@@ -398,6 +468,15 @@ protected:
       EXPECT_GT(odd2, min_content) << "the odd time regions must carry a solution";
     } else {
       EXPECT_LE(odd2, 1e-20 * x2) << "the odd time regions must be empty (they are not inverted)";
+    }
+    if (time_frozen_width > 0) {
+      // the frozen slices exist only while the pattern has a frozen region
+      if (regions == 3 || regions == 4) {
+        EXPECT_GT(frozen2, min_content) << "the frozen time regions must carry a solution (the omega case "
+                                           "includes them in its domain)";
+      } else {
+        EXPECT_LE(frozen2, 1e-20 * x2) << "the frozen time regions must be empty (they are not inverted)";
+      }
     }
 
     // the solution of the projected system is the reference solution
@@ -438,7 +517,7 @@ protected:
                  + std::to_string(regions));
 
     // the decomposition the solvers set up for the requested region selection
-    const DDParam dd = quda::time_schwarz_dd_param(block_dim, regions);
+    const DDParam dd = quda::time_schwarz_dd_param(block_dim, regions, time_frozen_width);
 
     set_solve_params(inner, schwarz, regions);
 
@@ -469,6 +548,41 @@ protected:
     const int iters = inv_param.iter;
 
     check_solution(x, b, x_ref, dd, regions, iters);
+  }
+
+  /**
+     @brief Run a check on the pattern with @a frozen_width instead of the one of
+     the fixture, i.e. on the description the solvers use for it (the legacy one
+     for a zero width, the interface one otherwise, see set_solve_params).  A
+     lattice that admits no such pattern is skipped.
+
+     @param[in] inner Inner (Schwarz) solver
+     @param[in] schwarz Schwarz type
+     @param[in] regions The time regions to invert (see run_case)
+     @param[in] frozen_width Width T1 of the frozen regions
+  */
+  void run_case_with_frozen_width(QudaInverterType inner, QudaSchwarzType schwarz, int regions, int frozen_width)
+  {
+    if (frozen_width == time_frozen_width) {
+      run_case(inner, schwarz, regions);
+      return;
+    }
+
+    const int block = pick_time_block(frozen_width);
+    if (block == 0) {
+      printfQuda("Skipping: no time block size whose pattern (T1 = %d) divides the global time extent of %d\n",
+                 frozen_width, quda::comm_dim(DD_TIME_DIM) * tdim);
+      GTEST_SKIP();
+    }
+
+    const int width_saved = time_frozen_width, block_saved = time_block, dim_saved = block_dim[DD_TIME_DIM];
+    time_frozen_width = frozen_width;
+    time_block = block;
+    block_dim[DD_TIME_DIM] = block;
+    run_case(inner, schwarz, regions);
+    time_frozen_width = width_saved;
+    time_block = block_saved;
+    block_dim[DD_TIME_DIM] = dim_saved;
   }
 
   /**
@@ -509,8 +623,12 @@ protected:
     EXPECT_LE(residual, residual_bound) << "the residual of the plain solve is " << residual;
 
     // ... but, unlike a decomposed solve, it is not confined to the time regions:
-    // this is the control for the confinement checks of the tests above
-    const double content = outside_domain(x, quda::time_schwarz_dd_param(block_dim, 0));
+    // this is the control for the confinement checks of the tests above.  The
+    // domain of the check has to be a proper subset of the lattice for every
+    // pattern, which the even regions are (the even_odd domain is the whole
+    // lattice while the frozen width is zero, see DDTimeCase, i.e. it would make
+    // this check vacuous).
+    const double content = outside_domain(x, quda::time_schwarz_dd_param(block_dim, 1, time_frozen_width));
     EXPECT_GT(content, 0.1) << "an undecomposed solve must not be confined to the time regions";
   }
 };
@@ -535,12 +653,23 @@ TEST_F(TimeDDInverterTest, MultiplicativeSchwarzMR) { run_case(QUDA_MR_INVERTER,
 TEST_F(TimeDDInverterTest, AdditiveSchwarzEvenRegions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 1); }
 TEST_F(TimeDDInverterTest, AdditiveSchwarzOddRegions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 2); }
 
+/// the same region selection on the legacy description of the decomposition,
+/// i.e. without a frozen width: that is the description the solvers build while
+/// they have no interface request to take the pattern from (see set_solve_params),
+/// and the one the checks above left behind when they switched to the interface
+/// description to carry a frozen width
+TEST_F(TimeDDInverterTest, AdditiveSchwarzEvenRegionsLegacy)
+{
+  run_case_with_frozen_width(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 1, 0);
+}
+
 /// the omega cases (arXiv:1609.02419): the selected region together with the
-/// frozen regions on either side of it.  The frozen width of the solver-side
-/// decomposition is still zero (the solvers do not request one yet, see
-/// time_schwarz_dd_param), so the omega cases coincide with even and odd here and
-/// the checks are the ones of the two tests above; the omega pattern itself is
-/// covered by the DD-level tests of dd_test.
+/// frozen regions on either side of it.  The frozen width of the pattern is the
+/// one of the checks (see the header): with a positive width the omega domains
+/// are strictly larger than the even/odd ones, so these checks invert a
+/// different system than the two tests above; with a zero one (the fallback of a
+/// lattice that admits no frozen region) the omega cases coincide with even and
+/// odd and the checks are the ones of those tests.
 TEST_F(TimeDDInverterTest, AdditiveSchwarzOmega0Regions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 3); }
 TEST_F(TimeDDInverterTest, AdditiveSchwarzOmega1Regions) { run_case(QUDA_MR_INVERTER, QUDA_ADDITIVE_SCHWARZ, 4); }
 
@@ -576,4 +705,3 @@ int main(int argc, char **argv)
   test.init();
   return test.execute();
 }
-

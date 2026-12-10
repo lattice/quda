@@ -501,7 +501,12 @@
      the system it solves, i.e. with the residual restricted to the decomposed
      domain (the projected residual), the way `dd_invert_test` does, and not with
      the host-side reference of `invert_test`, which solves the undecomposed
-     system.
+     system: its residual is the part of the undecomposed one that lies outside
+     the active domain, i.e. of the order of the square root of the inactive
+     fraction of the source, and its heavy-quark column is exactly that constant
+     (the heavy-quark reduction has no domain-decomposition filter), so a host
+     residual of order one is the expected result of such a run and not a failed
+     solve.
 
      To decompose the operator instead of the solver, use the dslash test, e.g.
      `./dslash_test --dd-red-black 1 --dd-block-size 4 8 8 8 --dim 8 16 16 16`.
