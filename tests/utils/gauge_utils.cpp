@@ -3,7 +3,7 @@
 #include <quda.h>
 #include <comm_quda.h>
 #include <gauge_field.h>
-#include <qio_field.h>
+#include <io/qio_field.h>
 
 #include "command_line_params.h"
 #include "host_utils.h"

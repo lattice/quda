@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <qmp.h>
-#include <layout_hyper.h>
+#include <io/layout_hyper.h>
 #include <util_quda.h>
 
 /* The following globals are required:
@@ -192,8 +192,7 @@ void quda_get_coords_ext(int x[], int node, QIO_Index index, void *arg)
 {
   (void)arg;
 
-  if (index > static_cast<QIO_Index>(std::numeric_limits<int>::max()))
-    errorQuda("Invalid index %lu", index);
+  if (index > static_cast<QIO_Index>(std::numeric_limits<int>::max())) errorQuda("Invalid index %lu", index);
   quda_get_coords_helper(x, node, static_cast<size_t>(index));
 }
 #else
