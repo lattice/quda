@@ -355,7 +355,7 @@ void printQudaEigParam(QudaEigParam *param) {
 #elif defined CHECK_PARAM
   if (param->file_io_param) checkFileIOParam(param->file_io_param);
 #else
-  if (param->file_io_param) printQudaFileIOParam(param->file_io_param);
+    if (param->file_io_param) printQudaFileIOParam(param->file_io_param);
 #endif
 
   // mat_norm is an output, so it is never checked for being undefined

@@ -271,8 +271,14 @@ namespace quda
         warningQuda("QudaFileIOParam::partfile is ignored for eigenvector saves; QudaEigParam::partfile chooses "
                     "partfiles");
       io_param.partfile = eig_param->partfile == QUDA_BOOLEAN_TRUE;
+      // the 3-d solver's eigenvalues belong to time slices, not to the vectors
+      const bool per_vector = eig_param->eig_type != QUDA_EIG_TR_LANCZOS_3D;
+      // a Hermitian operator's eigenvalues are real: their imaginary parts here are rounding errors
+      std::vector<complex_t> saved_evals(evals);
+      if (mat.hermitian())
+        for (auto &e : saved_evals) e = e.real();
       VectorIO io(eig_param->vec_outfile, io_param);
-      io.save(kSpace, save_prec, n_conv);
+      io.save(kSpace, save_prec, n_conv, per_vector ? &saved_evals : nullptr, per_vector ? &residua : nullptr);
     }
 
     logQuda(QUDA_SUMMARIZE, "********************************\n");
@@ -693,7 +699,7 @@ namespace quda
       FileIOParam io_param(eig_param->file_io_param);
       io_param.parity_inflate = eig_param->io_parity_inflate == QUDA_BOOLEAN_TRUE;
       VectorIO io(eig_param->vec_infile, io_param);
-      io.load({kSpace.begin(), kSpace.begin() + n_conv});
+      io.load({kSpace.begin(), kSpace.begin() + n_conv}, &evals);
     }
 
     // Create the device side residual vector by cloning

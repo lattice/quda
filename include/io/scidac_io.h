@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <complex>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -100,7 +101,7 @@ namespace quda
        @brief QUDA's user file XML: <qudaFile> with its version, the git
        version of the QUDA library (if it was built with one) and a
        description of the content
-       @param[in] content What the file holds, e.g. "gauge field"
+       @param[in] content What the file holds, e.g. "gauge field" or "3 vectors"
      */
     std::string quda_file_xml(const std::string &content);
 
@@ -254,19 +255,44 @@ namespace quda
     GaugeRecords gauge_records(QudaPrecision file_prec, const GaugeInfo &info);
 
     /**
+       @brief The datatype that QUDA writes in the private record XML of a set of vectors: USQCD's for 3-color
+       staggered and Wilson vectors, otherwise QUDA's own
+       @param[in] file_prec Precision of the file
+       @param[in] legacy Always QUDA's own, as QUDA wrote them before (FileIOParam::legacy_strings)
+     */
+    std::string vector_datatype(QudaPrecision file_prec, int nSpin, int nColor, bool legacy = false);
+
+    /**
+       @brief The datatype of 3-color vectors without spin, USQCD_[FD]3_ColorVector: that of QUDA's staggered vectors
+     */
+    std::string color_vector_datatype(QudaPrecision file_prec);
+
+    /**
+       @brief Whether a record's spins are those of vectors with nSpin spins.  Records of
+       color_vector_datatype have no spins, as QIO writes them, and hold 1-spin vectors.
+     */
+    bool spins_match(const std::string &datatype, int spins, int nSpin);
+
+    /**
        @brief QUDA's own record XML for a field, written as the user record XML
        @param[in] len Reals per site of each field (18 for gauge fields)
+       @param[in] eval An eigenvalue, written as <eigVal> in the <info> element if given
+       @param[in] eval_imag Its imaginary part, written as <eigValImag> after <eigVal> if given
+       @param[in] resid A residual, written as <resid> in the <info> element if given
      */
-    std::string quda_record_xml(int len, QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin);
+    std::string quda_record_xml(int len, QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin,
+                                std::optional<double> eval = {}, std::optional<double> eval_imag = {},
+                                std::optional<double> resid = {});
 
     /**
        @brief QUDA's record XML as it was written before quda_record_xml
        (FileIOParam::legacy_strings): version BETA, with the datatype as
-       <type>
+       <type>, and without imaginary parts of eigenvalues
        @param[in] datatype The datatype of the private record XML
      */
     std::string legacy_quda_record_xml(int len, const std::string &datatype, QudaSiteSubset subset, QudaParity parity,
-                                       int nColor, int nSpin);
+                                       int nColor, int nSpin, std::optional<double> eval = {},
+                                       std::optional<double> resid = {});
 
     /**
        @brief The USQCD gauge field record XML, usqcdInfo, with the average plaquette and link trace, and "QUDA" as
@@ -307,6 +333,106 @@ namespace quda
      */
     io::Checksum save_gauge(const std::string &filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
                             const lat_dim_t &X, const FileIOParam &param, const GaugeInfo &info);
+
+    /**
+       @brief A vector file, as found on load
+     */
+    struct VectorFile {
+      FieldRecords records;
+      /** The <eigVal> of every record with its <eigValImag> (0 if none), or none if a record has no <eigVal> */
+      std::vector<std::complex<double>> evals;
+    };
+
+    /**
+       @brief Find the vectors of a SciDAC file, with the eigenvalues
+       its records hold.  ILDG files without the SciDAC records are
+       errors.  Collective.
+       @param[in] filename The file
+     */
+    VectorFile find_vectors(const std::string &filename);
+
+    /**
+       @brief The host fields that the first vectors of a file are read
+       into, one per record to read: a record each, or, from a file with
+       all its vectors in one record (QUDA's layout before one record per
+       vector), that record, with the vectors not loaded skipped.
+       Errors if the file holds fewer vectors.
+       @param[in] file The file
+       @param[in] field The host vectors, Ls items each
+       @param[in] n_vectors The number of vectors to load
+     */
+    std::vector<io::HostField> vector_fields(const VectorFile &file, const io::HostField &field, int n_vectors);
+
+    /**
+       @brief Load the first vectors of a file found by find_vectors,
+       from a single file or a partfile saved with any rank layout and
+       partition grid, after checking the records' shapes.  The
+       checksums are verified, and a mismatch is an error unless param
+       allows it.
+       @param[in] file The file
+       @param[out] fields The host fields of vector_fields, each item a 4-d vector (a vector, or a slice of a 5-d
+       one), [spin][color][complex] at the QUDA host index
+       @param[in] X The local lattice dimensions of the file's lattice (half the x extent for single-parity files)
+       @param[in] subset Whether the file's lattice is the full lattice or half of it in x
+       @param[in] parity The parity of a single-parity file
+       @param[in] param File I/O options
+       @return The checksum of each record read
+     */
+    std::vector<FieldChecksum> load_vectors(const VectorFile &file, const std::vector<io::HostField> &fields,
+                                            const int *X, QudaSiteSubset subset, QudaParity parity, int nColor,
+                                            int nSpin, const FileIOParam &param);
+
+    /**
+       @brief What to save with a set of vectors
+     */
+    struct VectorSaveInfo {
+      bool interleaved = false;    /** All vectors in one record, as QUDA saved them before */
+      bool legacy_strings = false; /** QUDA's strings as before (FileIOParam::legacy_strings); implied by interleaved */
+      std::vector<double> evals;   /** One eigenvalue per vector, or none */
+      /** Their imaginary parts, or none; the records hold them in every record if any is nonzero */
+      std::vector<double> evals_imag;
+      std::vector<double> resids; /** One residual per vector, or none */
+    };
+
+    /**
+       @brief The metadata records of a set of vectors: the user file XML, and each record's metadata
+     */
+    struct VectorRecords {
+      std::string user_file_xml;
+      std::vector<FieldMetadata> records;
+    };
+
+    /**
+       @brief The metadata records to save a set of vectors with, one
+       record per vector (or one for them all, if interleaved), for both
+       backends
+       @param[in] prec The file precision
+       @param[in] n_vectors The number of vectors
+       @param[in] Ls Items per vector
+       @param[in] subset Whether the file's lattice is the full lattice or half of it in x
+       @param[in] parity The parity of the vectors, recorded in QUDA's user record XML
+     */
+    VectorRecords vector_records(QudaPrecision prec, int n_vectors, int Ls, QudaSiteSubset subset, QudaParity parity,
+                                 int nColor, int nSpin, const VectorSaveInfo &info);
+
+    /**
+       @brief Save a set of vectors, one record per vector, as a single
+       file or a partfile, in the file precision equal to the host
+       precision
+       @param[in] filename The file
+       @param[in] field The host vectors, Ls items each, every item a 4-d vector (a vector, or a slice of a 5-d one),
+       [spin][color][complex] at the QUDA host index
+       @param[in] n_vectors The number of vectors
+       @param[in] X The local lattice dimensions of the file's lattice (half the x extent for single-parity files)
+       @param[in] subset Whether the file's lattice is the full lattice or half of it in x
+       @param[in] parity The parity of the vectors, recorded in QUDA's user record XML
+       @param[in] info The layout, eigenvalues and residuals
+       @param[in] param File I/O options (the I/O mode, partitions and partfile options)
+       @return The checksums written, one per record
+     */
+    std::vector<io::Checksum> save_vectors(const std::string &filename, const io::HostField &field, int n_vectors,
+                                           const int *X, QudaSiteSubset subset, QudaParity parity, int nColor,
+                                           int nSpin, const VectorSaveInfo &info, const FileIOParam &param);
 
   } // namespace scidac
 

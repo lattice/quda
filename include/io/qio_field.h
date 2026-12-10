@@ -14,9 +14,15 @@ void read_gauge_field(const char *filename, const std::array<void *, 4> &gauge, 
 quda::io::Checksum write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
                                      const quda::lat_dim_t &X, bool partfile, QudaFileIOMode io_mode,
                                      const std::array<int, 4> &io_partition_grid, const quda::scidac::GaugeInfo &info);
-void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
-                       QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode);
-void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,
-                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, bool partfile,
-                        QudaFileIOMode io_mode);
+// reads the first records of a vector file, one per host field
+std::vector<quda::scidac::FieldChecksum> read_spinor_field(const char *filename,
+                                                           const std::vector<quda::io::HostField> &fields, const int *X,
+                                                           QudaSiteSubset subset, int nColor, int nSpin,
+                                                           QudaFileIOMode io_mode,
+                                                           const std::array<int, 4> &io_partition_grid);
+// writes one record per host field, with the metadata of quda::scidac::vector_records
+std::vector<quda::io::Checksum> write_spinor_field(const char *filename, const quda::scidac::VectorRecords &records,
+                                                   const std::vector<quda::io::HostField> &fields, const int *X,
+                                                   QudaSiteSubset subset, bool partfile, QudaFileIOMode io_mode,
+                                                   const std::array<int, 4> &io_partition_grid);
 #endif

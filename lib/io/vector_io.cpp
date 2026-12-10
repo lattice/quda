@@ -1,5 +1,9 @@
+#include <array>
+#include <type_traits>
 #include <color_spinor_field.h>
+#include <comm_quda.h>
 #include <io/qio_field.h>
+#include <io/scidac_io.h>
 #include <io/vector_io.h>
 #include <blas_quda.h>
 #include <timer.h>
@@ -12,45 +16,140 @@ namespace quda
     void check_vector_format(QudaFileFormat format)
     {
       switch (format) {
-      case QUDA_FILE_FORMAT_QIO:
-#ifndef HAVE_QIO
-        errorQuda("Vector I/O in the QIO format needs the external QIO library, which requires building QUDA with "
-                  "QUDA_QIO=ON");
-#endif
-        break;
+      case QUDA_FILE_FORMAT_QIO: break;
       case QUDA_FILE_FORMAT_MILC: errorQuda("MILC vector I/O is not yet supported"); break;
       case QUDA_FILE_FORMAT_ILDG: errorQuda("The ILDG format only supports gauge fields"); break;
       default: errorQuda("Unexpected file format %d", format);
       }
     }
 
-#ifdef HAVE_QIO
-    void load_qio(const std::string &filename, void *V[], QudaPrecision prec, const int *X, QudaSiteSubset subset,
-                  QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode)
+    /**
+       @brief The host field of a set of host vectors in space-spin-color
+       order.  The files hold 4-d fields, so each item is a 4-d vector:
+       a whole vector, or one fifth-dimension slice s of a 5-d vector.
+       Where each item's sites are in memory depends on the field:
+
+       - 4-d vectors (Wilson, clover, twisted mass, staggered, MG
+         near-null vectors), full or single parity: one array per
+         vector.  A full field is stored [parity][4-d checkerboard
+         site], which is the host index, even sites first.
+       - 5-d vectors (domain wall, Mobius), single parity, as the
+         eigenvectors of their even-odd preconditioned operators are:
+         stored [s][4-d checkerboard site], so slice s is one block at s
+         times the 4-d half volume.
+       - 5-d vectors, full: either fields of the unpreconditioned
+         operator, or single-parity ones saved or loaded with parity
+         inflation (through a full temporary).  Stored [parity][s][4-d
+         checkerboard site], so slice s's sites are split between
+         Even() and Odd(), each at s times the 4-d half volume: two
+         arrays per slice.
+
+       Which half holds a slice's 4-d even sites depends on the
+       preconditioning.  With 4-d preconditioning (QUDA_4D_PC: Mobius,
+       4-d domain wall, and every 4-d operator) the parity is that of
+       x + y + z + t, so they are in Even().  With 5-d preconditioning
+       (QUDA_5D_PC, which QUDA uses only for QUDA_DOMAIN_WALL_DSLASH)
+       the parity is that of x + y + z + t + s, so for odd s they are in
+       Odd(), and the two halves are swapped.
+     */
+    template <typename Field> io::HostField host_field(const std::vector<Field *> &vecs)
     {
-      read_spinor_field(filename.c_str(), V, prec, X, subset, parity, nColor, nSpin, Nvec, io_mode);
+      using ptr_t = std::conditional_t<std::is_const_v<Field>, const void *, void *>;
+      using byte_t = std::conditional_t<std::is_const_v<Field>, const char *, char *>;
+      const Field &v0 = *vecs[0];
+      const int Ls = v0.Ndim() == 5 ? v0.X(4) : 1;
+      const int n = vecs.size() * Ls;
+      const int reals = 2 * v0.Nspin() * v0.Ncolor();
+      const size_t site_bytes = reals * v0.Precision();
+
+      if (Ls > 1 && v0.SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+        const size_t half_volume = v0.VolumeCB() / Ls;
+        std::vector<ptr_t> even(n), odd(n);
+        for (auto i = 0u; i < vecs.size(); i++) {
+          for (int s = 0; s < Ls; s++) {
+            const bool swap = v0.PCType() == QUDA_5D_PC && s % 2 == 1;
+            auto &e = swap ? vecs[i]->Odd() : vecs[i]->Even();
+            auto &o = swap ? vecs[i]->Even() : vecs[i]->Odd();
+            even[i * Ls + s] = e.template data<byte_t>() + s * half_volume * site_bytes;
+            odd[i * Ls + s] = o.template data<byte_t>() + s * half_volume * site_bytes;
+          }
+        }
+        return io::HostField(even.data(), odd.data(), n, v0.Precision(), reals, half_volume);
+      }
+
+      const size_t stride = v0.Volume() / Ls * site_bytes;
+      std::vector<ptr_t> arrays(n);
+      for (auto i = 0u; i < vecs.size(); i++)
+        for (int s = 0; s < Ls; s++) arrays[i * Ls + s] = vecs[i]->template data<byte_t>() + s * stride;
+      return io::HostField(arrays.data(), n, v0.Precision(), reals);
     }
 
-    void save_qio(const std::string &filename, const void *V[], QudaPrecision prec, const int *X, QudaSiteSubset subset,
-                  QudaParity parity, int nColor, int nSpin, int Nvec, bool partfile, QudaFileIOMode io_mode)
+    /**
+       @brief The local dimensions of the lattice a file holds a set of vectors on
+       @param[in] v A vector
+     */
+    std::array<int, 4> file_dims(const ColorSpinorField &v) { return {v.X(0), v.X(1), v.X(2), v.X(3)}; }
+
+    // how the vectors were found in a file or saved, for messages
+    const char *layout_str(bool interleaved)
     {
-      write_spinor_field(filename.c_str(), V, prec, X, subset, parity, nColor, nSpin, Nvec, partfile, io_mode);
+      return interleaved ? "in QUDA's format, all in one record" : "in QUDA's format, one record per vector";
+    }
+
+    // the checksums of a set of records, for messages
+    template <typename Sum> std::string checksums_str(const std::vector<Sum> &sums)
+    {
+      if (sums.size() == 1) return io::checksum_str(sums[0]);
+      return "of " + std::to_string(sums.size()) + " records";
+    }
+
+#ifdef HAVE_QIO
+    std::vector<scidac::FieldChecksum> load_qio(const std::string &filename, const std::vector<io::HostField> &fields,
+                                                const int *X, QudaSiteSubset subset, int nColor, int nSpin,
+                                                const FileIOParam &param)
+    {
+      auto sums
+        = read_spinor_field(filename.c_str(), fields, X, subset, nColor, nSpin, param.io_mode, param.io_partition_grid);
+      // QIO does not report the checksums stored in the file
+      for (auto k = 0u; k < sums.size(); k++)
+        if (!sums[k].checksum_matches)
+          io::report_checksum_mismatch("Checksum mismatch in binary record " + std::to_string(k) + " of " + filename
+                                         + ": computed " + io::checksum_str(sums[k].sum),
+                                       param.allow_checksum_mismatch);
+      return sums;
+    }
+
+    std::vector<io::Checksum> save_qio(const std::string &filename, const io::HostField &field, int n_vectors,
+                                       const int *X, QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin,
+                                       const scidac::VectorSaveInfo &info, const FileIOParam &param)
+    {
+      const int Ls = field.items() / n_vectors;
+      const auto records = scidac::vector_records(field.precision(), n_vectors, Ls, subset, parity, nColor, nSpin, info);
+      std::vector<io::HostField> fields;
+      for (int i = 0; i < n_vectors; i++) fields.push_back(field.slice(i * Ls, Ls));
+      return write_spinor_field(filename.c_str(), records, fields, X, subset, param.partfile, param.io_mode,
+                                param.io_partition_grid);
     }
 #else
-    void load_qio(const std::string &, void *[], QudaPrecision, const int *, QudaSiteSubset, QudaParity, int, int, int,
-                  QudaFileIOMode)
+    std::vector<scidac::FieldChecksum> load_qio(const std::string &, const std::vector<io::HostField> &, const int *,
+                                                QudaSiteSubset, int, int, const FileIOParam &)
     {
-      errorQuda("Vector I/O in the QIO format needs the external QIO library, which requires building QUDA with "
-                "QUDA_QIO=ON");
+      errorQuda("The external QIO backend has not been enabled");
+      return {};
     }
 
-    void save_qio(const std::string &, const void *[], QudaPrecision, const int *, QudaSiteSubset, QudaParity, int, int,
-                  int, bool, QudaFileIOMode)
+    std::vector<io::Checksum> save_qio(const std::string &, const io::HostField &, int, const int *, QudaSiteSubset,
+                                       QudaParity, int, int, const scidac::VectorSaveInfo &, const FileIOParam &)
     {
-      errorQuda("Vector I/O in the QIO format needs the external QIO library, which requires building QUDA with "
-                "QUDA_QIO=ON");
+      errorQuda("The external QIO backend has not been enabled");
+      return {};
     }
 #endif
+
+    const char *backend_str(const FileIOParam &param)
+    {
+      return param.external_qio ? " with the external QIO library" : "";
+    }
   } // namespace
 
   VectorIO::VectorIO(const std::string &filename, const FileIOParam &param) : filename(filename), param(param)
@@ -60,24 +159,27 @@ namespace quda
                 param.parity_inflate);
   }
 
-  void VectorIO::load(cvector_ref<ColorSpinorField> &vecs)
+  void VectorIO::load(cvector_ref<ColorSpinorField> &vecs, std::vector<complex_t> *evals)
   {
     check_vector_format(resolve_load_format(filename, param.format));
 
-    const bool parity_inflate = param.parity_inflate;
     const ColorSpinorField &v0 = vecs[0];
     const int Nvec = vecs.size();
     const QudaPrecision load_prec = v0.Precision() < QUDA_SINGLE_PRECISION ? QUDA_SINGLE_PRECISION : v0.Precision();
-
-    auto spinor_parity = v0.SuggestedParity();
-    if (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate && spinor_parity != QUDA_EVEN_PARITY
-        && spinor_parity != QUDA_ODD_PARITY)
-      errorQuda("When loading single parity vectors, the suggested parity must be set.");
+    if (v0.Ndim() != 4 && v0.Ndim() != 5) errorQuda("Unexpected field dimension %d", v0.Ndim());
+    const bool single_parity = v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET;
     if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Start loading %04d vectors from %s\n", Nvec, filename.c_str());
 
+    const auto file = scidac::find_vectors(filename);
+    // QUDA's files hold single-parity fields inflated, or on half the lattice
+    const bool inflate = param.parity_inflate && single_parity;
+
+    auto spinor_parity = v0.SuggestedParity();
+    if (inflate && spinor_parity != QUDA_EVEN_PARITY && spinor_parity != QUDA_ODD_PARITY)
+      errorQuda("When loading single parity vectors, the suggested parity must be set.");
+
     std::vector<ColorSpinorField> tmp(Nvec);
-    bool create_tmp = load_prec != v0.Precision() || (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate)
-      || v0.Location() == QUDA_CUDA_FIELD_LOCATION;
+    bool create_tmp = load_prec != v0.Precision() || inflate || v0.Location() == QUDA_CUDA_FIELD_LOCATION;
 
     if (create_tmp) {
       ColorSpinorParam csParam(vecs[0]);
@@ -85,44 +187,53 @@ namespace quda
       csParam.setPrecision(load_prec);
       csParam.location = QUDA_CPU_FIELD_LOCATION;
       csParam.create = QUDA_NULL_FIELD_CREATE;
-      if (csParam.siteSubset == QUDA_PARITY_SITE_SUBSET && parity_inflate) {
+      if (inflate) {
         csParam.x[0] *= 2;
         csParam.siteSubset = QUDA_FULL_SITE_SUBSET;
       }
       for (int i = 0; i < Nvec; i++) tmp[i] = ColorSpinorField(csParam);
     }
 
-    if (v0.Ndim() == 4 || v0.Ndim() == 5) {
-      // since QIO routines presently assume we have 4-d fields, we need to convert to array of 4-d fields
-      auto Ls = v0.Ndim() == 5 ? v0.X(4) : 1;
-      auto V4 = v0.Volume() / Ls;
-      if (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate) V4 *= 2;
-      auto stride = V4 * v0.Ncolor() * v0.Nspin() * 2 * load_prec;
-      std::vector<void *> V(Nvec * Ls);
-      for (int i = 0; i < Nvec; i++) {
-        auto &v = create_tmp ? tmp[i] : vecs[i];
-        for (int j = 0; j < Ls; j++) { V[i * Ls + j] = v.data<char *>() + j * stride; }
-      }
+    // the file formats hold 4-d fields, so 5-d vectors are split into their 4-d slices
+    const int Ls = v0.Ndim() == 5 ? v0.X(4) : 1;
+    std::vector<ColorSpinorField *> V(Nvec);
+    for (int i = 0; i < Nvec; i++) V[i] = create_tmp ? &tmp[i] : &vecs[i];
+    const auto field = host_field(V);
+    const auto fields = scidac::vector_fields(file, field, Nvec);
 
-      // if we're loading inflated vectors, we need to grab the spinor size from `tmp` instead of `v0`.
-      auto spinor_X = (create_tmp && parity_inflate) ? tmp[0].X() : v0.X();
-      auto spinor_site_subset = (create_tmp && parity_inflate) ? tmp[0].SiteSubset() : v0.SiteSubset();
+    // the lattice of the file: that of the inflated temporaries
+    const auto X = file_dims(*V[0]);
+    const auto subset = inflate ? QUDA_FULL_SITE_SUBSET : v0.SiteSubset();
 
-      // time loading
-      quda::host_timer_t host_timer;
-      host_timer.start(); // start the timer
+    quda::host_timer_t host_timer;
+    host_timer.start();
 
-      load_qio(filename, V.data(), v0.Precision(), spinor_X, spinor_site_subset, spinor_parity, v0.Ncolor(), v0.Nspin(),
-               Nvec * Ls, param.io_mode);
+    auto sums = param.external_qio ?
+      load_qio(filename, fields, X.data(), subset, v0.Ncolor(), v0.Nspin(), param) :
+      scidac::load_vectors(file, fields, X.data(), subset, spinor_parity, v0.Ncolor(), v0.Nspin(), param);
 
-      host_timer.stop(); // stop the timer
-      logQuda(QUDA_SUMMARIZE, "Time spent loading vectors from %s = %g secs\n", filename.c_str(), host_timer.last());
-    } else {
-      errorQuda("Unexpected field dimension %d", v0.Ndim());
+    host_timer.stop();
+    bool verified = true;
+    for (auto &s : sums) verified = verified && s.checksum_matches;
+    std::vector<io::Checksum> checksums;
+    for (auto &s : sums) checksums.push_back(s.sum);
+    const auto &first = file.records.fields[0].metadata;
+    const bool interleaved = file.records.fields.size() == 1 && first.datacount > Ls;
+    logQuda(QUDA_VERBOSE, "Loaded %d %s precision vector fields from %s%s, %s; checksums %s %s\n", Nvec * Ls,
+            first.prec == QUDA_DOUBLE_PRECISION ? "double" : "single", filename.c_str(), backend_str(param),
+            layout_str(interleaved), checksums_str(checksums).c_str(), verified ? "verified" : "NOT verified");
+    for (auto k = 0u; checksums.size() > 1 && k < checksums.size(); k++)
+      logQuda(QUDA_DEBUG_VERBOSE, "Checksums of binary record %u: %s\n", k, io::checksum_str(checksums[k]).c_str());
+    logQuda(QUDA_SUMMARIZE, "Time spent loading vectors from %s = %g secs\n", filename.c_str(), host_timer.last());
+
+    if (evals && file.evals.size() >= static_cast<size_t>(Nvec)) {
+      if (evals->size() < static_cast<size_t>(Nvec)) evals->resize(Nvec);
+      for (int i = 0; i < Nvec; i++) (*evals)[i] = complex_t(file.evals[i].real(), file.evals[i].imag());
+      logQuda(QUDA_VERBOSE, "Loaded %d eigenvalues from %s\n", Nvec, filename.c_str());
     }
 
     if (create_tmp) {
-      if (v0.SiteSubset() == QUDA_FULL_SITE_SUBSET || !parity_inflate) {
+      if (!inflate) {
         for (int i = 0; i < Nvec; i++) vecs[i] = tmp[i];
       } else {
         for (int i = 0; i < Nvec; i++) vecs[i] = spinor_parity == QUDA_EVEN_PARITY ? tmp[i].Even() : tmp[i].Odd();
@@ -132,25 +243,33 @@ namespace quda
     if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Done loading vectors\n");
   }
 
-  void VectorIO::save(cvector_ref<const ColorSpinorField> &vecs, QudaPrecision prec, uint32_t size)
+  void VectorIO::save(cvector_ref<const ColorSpinorField> &vecs, QudaPrecision prec, uint32_t size,
+                      const std::vector<complex_t> *evals, const std::vector<real_t> *resids)
   {
     check_vector_format(resolve_save_format(param.format));
 
-    const bool parity_inflate = param.parity_inflate;
-    const bool partfile = param.partfile;
     const ColorSpinorField &v0 = vecs[0];
     const int Nvec = (size != 0 && size < vecs.size()) ? size : vecs.size();
+    if (v0.Ndim() != 4 && v0.Ndim() != 5) errorQuda("Unexpected field dimension %d", v0.Ndim());
+    if (param.interleaved_vectors && param.external_qio)
+      errorQuda("Only the native backend saves vectors interleaved in one record");
+    if (evals && evals->size() < static_cast<size_t>(Nvec))
+      errorQuda("%lu eigenvalues for %d vectors", evals->size(), Nvec);
+    if (resids && resids->size() < static_cast<size_t>(Nvec))
+      errorQuda("%lu residuals for %d vectors", resids->size(), Nvec);
+
     if (prec < QUDA_SINGLE_PRECISION && prec != QUDA_INVALID_PRECISION) errorQuda("Unsupported precision %d", prec);
     const QudaPrecision save_prec = prec != QUDA_INVALID_PRECISION ? prec :
       v0.Precision() < QUDA_SINGLE_PRECISION                       ? QUDA_SINGLE_PRECISION :
                                                                      v0.Precision();
 
-    bool create_tmp = save_prec != v0.Precision() || (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate)
-      || v0.Location() == QUDA_CUDA_FIELD_LOCATION;
+    // QUDA's files hold single-parity fields inflated, or on half the lattice
+    const bool single_parity = v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET;
+    const bool inflate = param.parity_inflate && single_parity;
+    bool create_tmp = save_prec != v0.Precision() || inflate || v0.Location() == QUDA_CUDA_FIELD_LOCATION;
     auto spinor_parity = v0.SuggestedParity();
-    if (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate && spinor_parity != QUDA_EVEN_PARITY
-        && spinor_parity != QUDA_ODD_PARITY)
-      errorQuda("When loading single parity vectors, the suggested parity must be set.");
+    if (inflate && spinor_parity != QUDA_EVEN_PARITY && spinor_parity != QUDA_ODD_PARITY)
+      errorQuda("When saving single parity vectors, the suggested parity must be set.");
     std::vector<ColorSpinorField> tmp(Nvec);
 
     if (create_tmp) {
@@ -159,7 +278,7 @@ namespace quda
       csParam.setPrecision(save_prec);
       csParam.location = QUDA_CPU_FIELD_LOCATION;
 
-      if (csParam.siteSubset == QUDA_FULL_SITE_SUBSET || !parity_inflate) {
+      if (!inflate) {
         // We're good, copy as is.
         csParam.create = QUDA_NULL_FIELD_CREATE;
         for (int i = 0; i < Nvec; i++) {
@@ -180,40 +299,49 @@ namespace quda
     }
 
     if (getVerbosity() >= QUDA_SUMMARIZE) {
-      if (partfile)
+      if (param.partfile)
         printfQuda("Start saving %d vectors to %s in PARTFILE format\n", Nvec, filename.c_str());
       else
         printfQuda("Start saving %d vectors to %s in SINGLEFILE format\n", Nvec, filename.c_str());
     }
 
-    if (v0.Ndim() == 4 || v0.Ndim() == 5) {
-      // since QIO routines presently assume we have 4-d fields, we need to convert to array of 4-d fields
-      auto Ls = v0.Ndim() == 5 ? v0.X(4) : 1;
-      auto V4 = v0.Volume() / Ls;
-      if (v0.SiteSubset() == QUDA_PARITY_SITE_SUBSET && parity_inflate) V4 *= 2;
-      auto stride = V4 * v0.Ncolor() * v0.Nspin() * 2 * save_prec;
-      std::vector<const void *> V(Nvec * Ls);
-      for (int i = 0; i < Nvec; i++) {
-        auto &v = create_tmp ? tmp[i] : vecs[i];
-        for (int j = 0; j < Ls; j++) { V[i * Ls + j] = v.data<const char *>() + j * stride; }
-      }
+    // the file formats hold 4-d fields, so 5-d vectors are split into their 4-d slices
+    const int Ls = v0.Ndim() == 5 ? v0.X(4) : 1;
+    std::vector<const ColorSpinorField *> V(Nvec);
+    for (int i = 0; i < Nvec; i++) V[i] = create_tmp ? &tmp[i] : &vecs[i];
+    const auto field = host_field(V);
 
-      // if we performed parity inflation, we need to grab the spinor size from `tmp` instead of `v0`.
-      auto spinor_X = (create_tmp && parity_inflate) ? tmp[0].X() : v0.X();
-      auto spinor_site_subset = (create_tmp && parity_inflate) ? tmp[0].SiteSubset() : v0.SiteSubset();
+    // the lattice of the file: that of the inflated temporaries
+    const auto X = file_dims(*V[0]);
+    const auto subset = inflate ? QUDA_FULL_SITE_SUBSET : v0.SiteSubset();
 
-      // time saving
-      quda::host_timer_t host_timer;
-      host_timer.start(); // start the timer
-
-      save_qio(filename, V.data(), save_prec, spinor_X, spinor_site_subset, spinor_parity, v0.Ncolor(), v0.Nspin(),
-               Nvec * Ls, partfile, param.io_mode);
-
-      host_timer.stop(); // stop the timer
-      logQuda(QUDA_SUMMARIZE, "Time spent saving vectors to %s = %g secs\n", filename.c_str(), host_timer.last());
-    } else {
-      errorQuda("Unexpected field dimension %d", v0.Ndim());
+    scidac::VectorSaveInfo info;
+    info.interleaved = param.interleaved_vectors;
+    info.legacy_strings = param.legacy_strings;
+    for (int i = 0; evals && i < Nvec; i++) {
+      info.evals.push_back(static_cast<double>((*evals)[i].real()));
+      info.evals_imag.push_back(static_cast<double>((*evals)[i].imag()));
     }
+    for (int i = 0; resids && i < Nvec; i++) info.resids.push_back(static_cast<double>((*resids)[i]));
+
+    quda::host_timer_t host_timer;
+    host_timer.start();
+
+    auto sums = param.external_qio ?
+      save_qio(filename, field, Nvec, X.data(), subset, spinor_parity, v0.Ncolor(), v0.Nspin(), info, param) :
+      scidac::save_vectors(filename, field, Nvec, X.data(), subset, spinor_parity, v0.Ncolor(), v0.Nspin(), info, param);
+    // rank 0 appends the checksum record after the other ranks are done
+    comm_barrier();
+
+    host_timer.stop();
+    logQuda(QUDA_SUMMARIZE, "Saved %d vectors to %s %s (%lu records)%s\n", Nvec, filename.c_str(),
+            layout_str(info.interleaved), sums.size(), backend_str(param));
+    logQuda(QUDA_VERBOSE, "Saved %d %s precision vector fields to %s%s; checksums %s\n", Nvec * Ls,
+            save_prec == QUDA_DOUBLE_PRECISION ? "double" : "single", filename.c_str(), backend_str(param),
+            checksums_str(sums).c_str());
+    for (auto k = 0u; sums.size() > 1 && k < sums.size(); k++)
+      logQuda(QUDA_DEBUG_VERBOSE, "Checksums of binary record %u: %s\n", k, io::checksum_str(sums[k]).c_str());
+    logQuda(QUDA_SUMMARIZE, "Time spent saving vectors to %s = %g secs\n", filename.c_str(), host_timer.last());
 
     if (getVerbosity() >= QUDA_SUMMARIZE) printfQuda("Done saving vectors\n");
   }

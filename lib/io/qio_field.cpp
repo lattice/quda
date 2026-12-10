@@ -40,40 +40,6 @@ std::ostream &operator<<(std::ostream &out, const QIO_Layout &layout)
   return out;
 }
 
-static int vlen;
-
-// for matrix fields this order implies [color][color][complex]
-// for vector fields this order implies [spin][color][complex]
-// templatized version to allow for precision conversion
-template <typename oFloat, typename iFloat> void vput(char *s1, size_t index, int count, void *s2)
-{
-  oFloat **field = (oFloat **)s2;
-  iFloat *src = (iFloat *)s1;
-
-  // For the site specified by "index", move an array of "count" data
-  // from the read buffer to an array of fields
-
-  for (int i = 0; i < count; i++) {
-    oFloat *dest = field[i] + vlen * index;
-    for (int j = 0; j < vlen; j++) dest[j] = src[i * vlen + j];
-  }
-}
-
-// for vector fields this order implies [spin][color][complex]
-// templatized version of vget_M to allow for precision conversion
-template <typename oFloat, typename iFloat> void vget(char *s1, size_t index, int count, void *s2)
-{
-  iFloat **field = (iFloat **)s2;
-  oFloat *dest = (oFloat *)s1;
-
-  /* For the site specified by "index", move an array of "count" data
-     from the array of fields to the write buffer */
-  for (int i = 0; i < count; i++, dest += vlen) {
-    iFloat *src = field[i] + vlen * index;
-    for (int j = 0; j < vlen; j++) dest[j] = src[j];
-  }
-}
-
 // QIO calls the I/O node map with only a node number, so the grid of the open file lives here
 static std::array<int, 4> partition_grid;
 
@@ -202,80 +168,6 @@ QIO_Writer *open_test_output(const char *filename, const char *xml_write_file, i
   return outfile;
 }
 
-int read_field(QIO_Reader *infile, int count, void *const field_in[], QudaPrecision cpu_prec, QudaSiteSubset,
-               QudaParity, int nSpin, int nColor, int len)
-{
-  // Get the QIO record and string
-  char dummy[100] = "";
-  QIO_RecordInfo *rec_info = QIO_create_record_info(0, NULL, NULL, 0, dummy, dummy, 0, 0, 0, 0);
-  QIO_String *xml_record_in = QIO_string_create();
-
-  int status = QIO_read_record_info(infile, rec_info, xml_record_in);
-  int prec = *QIO_get_precision(rec_info);
-
-  // Check if the read was successful or not.
-  printfQuda("%s: QIO_read_record_data returns status %d\n", __func__, status);
-  if (status != QIO_SUCCESS) { errorQuda("get_prec failed\n"); }
-
-  // Query components of record
-  int in_nSpin = QIO_get_spins(rec_info);
-  int in_nColor = QIO_get_colors(rec_info);
-  int in_count = QIO_get_datacount(rec_info);   // 4 for gauge fields, nVec for packs of vectors
-  int in_typesize = QIO_get_typesize(rec_info); // size of data at each site in bytes
-  QudaPrecision file_prec = (prec == 70) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION;
-
-  // Various checks
-  // Note: we exclude gauge fields from this b/c QUDA originally saved gauge fields as
-  // nSpin == 1, nColor == 9, while it's supposed to be (0,3).
-  // Further, even if the nSpin and nColor don't agree, what really matters is the
-  // total typesize check.
-  if (len != 18) {
-    if (in_nSpin != nSpin) warningQuda("QIO_get_spins %d does not match expected number of colors %d", in_nSpin, nSpin);
-
-    if (in_nColor != nColor)
-      warningQuda("QIO_get_colors %d does not match expected number of spins %d", in_nColor, nColor);
-  }
-
-  if (in_count != count) errorQuda("QIO_get_datacount %d does not match expected number of fields %d", in_count, count);
-
-  if (in_typesize != file_prec * len)
-    errorQuda("QIO_get_typesize %d does not match expected datasize %d", in_typesize, file_prec * len);
-
-  // Print the XML string.
-  // The len != 18 is a WAR for this line segfaulting on some Chroma configs.
-  // Tracked on github via #936
-  if (len != 18 && QIO_string_length(xml_record_in) > 0) printfQuda("QIO string: %s\n", QIO_string_ptr(xml_record_in));
-
-  // Get total size. Could probably check the filesize better, but tbd.
-  size_t rec_size = file_prec * count * len;
-
-  vlen = len;
-
-  // QIO passes its callback argument as a non-const void *
-  void *arg = const_cast<void **>(field_in);
-
-  /* Read the field record and convert to cpu precision*/
-  if (cpu_prec == QUDA_DOUBLE_PRECISION) {
-    if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<double, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
-    } else {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<double, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
-    }
-  } else {
-    if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<float, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
-    } else {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<float, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
-    }
-  }
-
-  QIO_string_destroy(xml_record_in);
-  QIO_destroy_record_info(rec_info);
-  printfQuda("%s: QIO_read_record_data returns status %d\n", __func__, status);
-  if (status != QIO_SUCCESS) return 1;
-  return 0;
-}
-
 // reads the next record into a host field
 int read_field(QIO_Reader *infile, const quda::io::HostField &field, int nSpin, int nColor, int len,
                QudaPrecision *file_prec_out = nullptr, std::string *record_xml_out = nullptr)
@@ -306,7 +198,8 @@ int read_field(QIO_Reader *infile, const quda::io::HostField &field, int nSpin, 
   // Further, even if the nSpin and nColor don't agree, what really matters is the
   // total typesize check.
   if (len != 18) {
-    if (in_nSpin != nSpin) warningQuda("QIO_get_spins %d does not match expected number of spins %d", in_nSpin, nSpin);
+    if (!quda::scidac::spins_match(QIO_get_datatype(rec_info), in_nSpin, nSpin))
+      warningQuda("QIO_get_spins %d does not match expected number of spins %d", in_nSpin, nSpin);
 
     if (in_nColor != nColor)
       warningQuda("QIO_get_colors %d does not match expected number of colors %d", in_nColor, nColor);
@@ -473,118 +366,43 @@ void read_gauge_field(const char *filename, const std::array<void *, 4> &gauge, 
   printfQuda("%s: Closed file for reading\n", __func__);
 }
 
-void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
-                       QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode)
+std::vector<quda::scidac::FieldChecksum> read_spinor_field(const char *filename,
+                                                           const std::vector<quda::io::HostField> &fields, const int *X,
+                                                           QudaSiteSubset subset, int nColor, int nSpin,
+                                                           QudaFileIOMode io_mode,
+                                                           const std::array<int, 4> &io_partition_grid)
 {
   quda_this_node = QMP_get_node_number();
 
   set_layout(X, subset);
+  PartitionFilesystem fs(io_mode, io_partition_grid, partfile_name(filename));
 
   /* Open the test file for reading */
-  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, qio_serpar(io_mode));
+  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, qio_serpar(io_mode), fs.get());
   if (infile == NULL) { errorQuda("Open file failed\n"); }
 
-  /* Read the spinor field record */
-  printfQuda("%s: reading %d vector fields\n", __func__, Nvec);
+  /* Read the spinor field records */
+  printfQuda("%s: reading %lu records\n", __func__, fields.size());
   fflush(stdout);
-  int status = read_field(infile, Nvec, V, precision, subset, parity, nSpin, nColor, 2 * nSpin * nColor);
-  if (status) { errorQuda("read_spinor_fields failed %d\n", status); }
+  const int len = 2 * nSpin * nColor;
+  std::vector<quda::scidac::FieldChecksum> sums;
+  for (auto &field : fields) {
+    int status = read_field(infile, field, nSpin, nColor, len);
+    // on a checksum mismatch QIO has read the whole record, including the checksum, so the vectors are complete
+    if (status != QIO_SUCCESS && status != QIO_CHECKSUM_MISMATCH) {
+      errorQuda("read_spinor_fields failed %d\n", status);
+    }
+    quda::scidac::FieldChecksum sum;
+    sum.sum = {QIO_get_reader_last_checksuma(infile), QIO_get_reader_last_checksumb(infile)};
+    sum.has_checksum = true;
+    sum.checksum_matches = status == QIO_SUCCESS;
+    sums.push_back(sum);
+  }
 
   /* Close the file */
   QIO_close_read(infile);
   printfQuda("%s: Closed file for reading\n", __func__);
-}
-
-int write_field(QIO_Writer *outfile, int count, const void *const field_out[], QudaPrecision file_prec,
-                QudaPrecision cpu_prec, QudaSiteSubset subset, QudaParity parity, int nSpin, int nColor, int len,
-                const char *type)
-{
-  // Prepare a string.
-  std::string xml_record = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><quda";
-  switch (len) {
-  case 6: xml_record += "StaggeredColorSpinorField>"; break; // SU(3) staggered
-  case 18: xml_record += "GaugeFieldFile>"; break;           // SU(3) gauge field
-  case 24: xml_record += "WilsonColorSpinorField>"; break;   // SU(3) Wilson
-  default: xml_record += "MGColorSpinorField>"; break;       // MG color spinor vector
-  }
-  xml_record += "<version>BETA</version>";
-  xml_record += "<type>" + std::string(type) + "</type><info>";
-
-  // if parity+even, it's a half-x-dim even only vector
-  // if parity+odd, it's a half-x-dim odd only vector
-  // if full+even, it's a full vector with only even sites filled, odd are zero
-  // if full+odd, it's a full vector with only odd sites filled, even are zero
-  // if full+full, it's a full vector with all sites filled (either a full ColorSpinorField or a GaugeField)
-
-  if (subset == QUDA_PARITY_SITE_SUBSET) {
-    xml_record += "<subset>parity</subset>";
-  } else {
-    xml_record += "<subset>full</subset>";
-  }
-  if (parity == QUDA_EVEN_PARITY) {
-    xml_record += "<parity>even</parity>";
-  } else if (parity == QUDA_ODD_PARITY) {
-    xml_record += "<parity>odd</parity>";
-  } else {
-    xml_record += "<parity>full</parity>";
-  } // abuse/hack
-
-  // A lot of this is redundant of the record info, but eh.
-  xml_record += "<nColor>" + std::to_string(nColor) + "</nColor>";
-  xml_record += "<nSpin>" + std::to_string(nSpin) + "</nSpin>";
-  xml_record += "</info></quda";
-  switch (len) {
-  case 6: xml_record += "StaggeredColorSpinorField>"; break; // SU(3) staggered
-  case 18: xml_record += "GaugeFieldFile>"; break;           // SU(3) gauge field
-  case 24: xml_record += "WilsonColorSpinorField>"; break;   // SU(3) Wilson
-  default: xml_record += "MGColorSpinorField>";              // MG color spinor vector
-  }
-
-  int status;
-
-  // Create the record info for the field
-  if (file_prec != QUDA_DOUBLE_PRECISION && file_prec != QUDA_SINGLE_PRECISION)
-    errorQuda("Error, file_prec=%d not supported", file_prec);
-
-  const char *precision = (file_prec == QUDA_DOUBLE_PRECISION) ? "D" : "F";
-
-  // presently assumes 4-d
-  const int nDim = 4;
-  int lower[nDim] = {0, 0, 0, 0};
-  int upper[nDim] = {lattice_size[0], lattice_size[1], lattice_size[2], lattice_size[3]};
-
-  QIO_RecordInfo *rec_info = QIO_create_record_info(QIO_FIELD, lower, upper, nDim, const_cast<char *>(type),
-                                                    const_cast<char *>(precision), nColor, nSpin, file_prec * len, count);
-
-  // Create the record XML for the field
-  QIO_String *xml_record_out = QIO_string_create();
-  QIO_string_set(xml_record_out, xml_record.c_str());
-
-  /* Write the field record converting to desired file precision*/
-  vlen = len;
-  // QIO passes its callback argument as a non-const void *
-  void *arg = const_cast<const void **>(field_out);
-  size_t rec_size = file_prec * count * len;
-  if (cpu_prec == QUDA_DOUBLE_PRECISION) {
-    if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_write(outfile, rec_info, xml_record_out, vget<double, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
-    } else {
-      status = QIO_write(outfile, rec_info, xml_record_out, vget<double, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
-    }
-  } else {
-    if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_write(outfile, rec_info, xml_record_out, vget<float, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
-    } else {
-      status = QIO_write(outfile, rec_info, xml_record_out, vget<float, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
-    }
-  }
-
-  printfQuda("%s: QIO_write_record_data returns status %d\n", __func__, status);
-  QIO_destroy_record_info(rec_info);
-  QIO_string_destroy(xml_record_out);
-
-  if (status != QIO_SUCCESS) return 1;
-  return 0;
+  return sums;
 }
 
 // Write a record with the given metadata, converting to its precision
@@ -661,33 +479,33 @@ quda::io::Checksum write_gauge_field(const char *filename, const std::array<cons
   return sum;
 }
 
-void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,
-                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, bool partfile,
-                        QudaFileIOMode io_mode)
+std::vector<quda::io::Checksum> write_spinor_field(const char *filename, const quda::scidac::VectorRecords &records,
+                                                   const std::vector<quda::io::HostField> &fields, const int *X,
+                                                   QudaSiteSubset subset, bool partfile, QudaFileIOMode io_mode,
+                                                   const std::array<int, 4> &io_partition_grid)
 {
   quda_this_node = QMP_get_node_number();
 
   set_layout(X, subset);
+  PartitionFilesystem fs(io_mode, io_partition_grid, partfile);
 
-  QudaPrecision file_prec = precision;
-
-  char type[128];
-  sprintf(type, "QUDA_%sNs%dNc%d_ColorSpinorField", (file_prec == QUDA_DOUBLE_PRECISION) ? "D" : "F", nSpin, nColor);
-
-  /* Open the test file for reading */
+  /* Open the test file for writing */
   QIO_Writer *outfile
-    = open_test_output(filename, quda::scidac::legacy_file_xml, (partfile ? QIO_PARTFILE : QIO_SINGLEFILE),
-                       qio_serpar(io_mode), QIO_ILDGNO, nullptr, nullptr);
+    = open_test_output(filename, records.user_file_xml.c_str(), partfile ? QIO_PARTFILE : QIO_SINGLEFILE,
+                       qio_serpar(io_mode), QIO_ILDGNO, nullptr, fs.get());
   if (outfile == NULL) { errorQuda("Open file failed\n"); }
 
-  /* Read the spinor field record */
-  printfQuda("%s: writing %d vector fields\n", __func__, Nvec);
+  /* Write the spinor field records */
+  printfQuda("%s: writing %lu records\n", __func__, fields.size());
   fflush(stdout);
-  int status
-    = write_field(outfile, Nvec, V, precision, precision, subset, parity, nSpin, nColor, 2 * nSpin * nColor, type);
-  if (status) { errorQuda("write_spinor_fields failed %d\n", status); }
+  std::vector<quda::io::Checksum> sums;
+  for (auto k = 0u; k < fields.size(); k++) {
+    if (write_record(outfile, fields[k], records.records[k])) { errorQuda("write_spinor_fields failed\n"); }
+    sums.push_back({QIO_get_writer_last_checksuma(outfile), QIO_get_writer_last_checksumb(outfile)});
+  }
 
   /* Close the file */
   QIO_close_write(outfile);
   printfQuda("%s: Closed file for writing\n", __func__);
+  return sums;
 }

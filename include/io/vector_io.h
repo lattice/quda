@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <color_spinor_field.h>
 #include <reference_wrapper_helper.h>
 #include <io/field_io.h>
@@ -28,18 +29,22 @@ namespace quda
     VectorIO(const std::string &filename, const FileIOParam &param = {});
 
     /**
-       @brief Load vectors from filename
+       @brief Load vectors from filename: the first vecs.size() of the file
        @param[in] vecs The set of vectors to load
+       @param[out] evals Optional eigenvalues, filled if the file has one for each vector
     */
-    void load(cvector_ref<ColorSpinorField> &vecs);
+    void load(cvector_ref<ColorSpinorField> &vecs, std::vector<complex_t> *evals = nullptr);
 
     /**
-       @brief Save vectors to filename
+       @brief Save vectors to filename, one record per vector
        @param[in] vecs The set of vectors to save
        @param[in] prec Optional change of precision when saving
        @param[in] size Optional cap to number of vectors saved
+       @param[in] evals Optional eigenvalues, one per vector
+       @param[in] resids Optional residuals, one per vector
     */
-    void save(cvector_ref<const ColorSpinorField> &vecs, QudaPrecision prec = QUDA_INVALID_PRECISION, uint32_t size = 0);
+    void save(cvector_ref<const ColorSpinorField> &vecs, QudaPrecision prec = QUDA_INVALID_PRECISION, uint32_t size = 0,
+              const std::vector<complex_t> *evals = nullptr, const std::vector<real_t> *resids = nullptr);
   };
 
 } // namespace quda

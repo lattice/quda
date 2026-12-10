@@ -11,7 +11,7 @@ namespace
   QudaFileIOParam mg_file_io_param;
 
   QudaFileIOParam *setFileIOParam(QudaFileIOParam &param, QudaFileFormat format, QudaFileIOMode io_mode,
-                                  const std::array<int, 4> &io_partitions = {})
+                                  const std::array<int, 4> &io_partitions)
   {
     param = newQudaFileIOParam();
     param.format = format;
@@ -382,7 +382,7 @@ void setEigParam(QudaEigParam &eig_param)
   eig_param.save_prec = eig_save_prec;
   eig_param.io_parity_inflate = eig_io_parity_inflate ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   eig_param.partfile = eig_partfile ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
-  eig_param.file_io_param = setFileIOParam(eig_file_io_param, eig_file_format, eig_file_io_mode);
+  eig_param.file_io_param = setFileIOParam(eig_file_io_param, eig_file_format, eig_file_io_mode, eig_file_io_partitions);
 
   eig_param.struct_size = sizeof(eig_param);
 }
@@ -650,7 +650,8 @@ void setMultigridParam(QudaMultigridParam &mg_param)
     if (mg_vec_outfile[i].size() > 0) mg_param.vec_store[i] = QUDA_BOOLEAN_TRUE;
     mg_param.mg_vec_partfile[i] = mg_vec_partfile[i] ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   }
-  mg_param.file_io_param = setFileIOParam(mg_file_io_param, QUDA_FILE_FORMAT_AUTO, mg_file_io_mode);
+  mg_param.file_io_param
+    = setFileIOParam(mg_file_io_param, QUDA_FILE_FORMAT_AUTO, mg_file_io_mode, mg_file_io_partitions);
 
   mg_param.coarse_guess = mg_eig_coarse_guess ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
 
@@ -1260,7 +1261,8 @@ void setStaggeredMultigridParam(QudaMultigridParam &mg_param)
     if (mg_vec_outfile[i].size() > 0) mg_param.vec_store[i] = QUDA_BOOLEAN_TRUE;
     mg_param.mg_vec_partfile[i] = mg_vec_partfile[i] ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   }
-  mg_param.file_io_param = setFileIOParam(mg_file_io_param, QUDA_FILE_FORMAT_AUTO, mg_file_io_mode);
+  mg_param.file_io_param
+    = setFileIOParam(mg_file_io_param, QUDA_FILE_FORMAT_AUTO, mg_file_io_mode, mg_file_io_partitions);
 
   mg_param.coarse_guess = mg_eig_coarse_guess ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
 
@@ -1427,7 +1429,7 @@ void setDeflationParam(QudaEigParam &df_param)
   safe_strcpy(df_param.vec_outfile, eig_vec_outfile, 256, "eig_vec_outfile");
   df_param.io_parity_inflate = eig_io_parity_inflate ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   df_param.partfile = eig_partfile ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
-  df_param.file_io_param = setFileIOParam(eig_file_io_param, eig_file_format, eig_file_io_mode);
+  df_param.file_io_param = setFileIOParam(eig_file_io_param, eig_file_format, eig_file_io_mode, eig_file_io_partitions);
 }
 
 /**********/

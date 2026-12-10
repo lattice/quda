@@ -44,10 +44,10 @@ typedef struct QudaFileIOParam_s {
                                grouped into blocks, and only the rank at each block's lowest corner opens the file,
                                handling the data of every rank in its block.  Each value must divide the number of
                                ranks in that dimension; all zeros (the default) means one partition per rank.
-                               Applies to gauge fields: for single files in parallel mode only (serial mode goes
-                               through rank 0 alone); a partfile is saved as one file per partition, whatever the
-                               mode.  The native backend loads partfiles saved with any rank layout and grid; the
-                               external QIO backend only those saved with its own layout and grid */
+                               Applies to gauge fields and vectors: for single files in parallel mode only (serial
+                               mode goes through rank 0 alone); a partfile is saved as one file per partition,
+                               whatever the mode.  The native backend loads partfiles saved with any rank layout and
+                               grid; the external QIO backend only those saved with its own layout and grid */
   QudaBoolean partfile;     /**< Whether to save a gauge field as a SciDAC (QIO) partfile (default false): one file per
                                I/O partition (see io_partition_grid) named <file>.volNNNN after the partition's leader,
                                as QIO does; on one rank a single file.  Applies to gauge saves only.  Vector saves are
@@ -665,11 +665,13 @@ typedef struct QudaFileIOParam_s {
     QudaPrecision save_prec;
 
     /** Whether to inflate single-parity eigen-vector I/O to a full
-        field (e.g., enabling this is required for compatability with
-        MILC I/O) */
+        field, with the other parity zero; otherwise single-parity
+        vectors are saved on a lattice of half the x extent */
     QudaBoolean io_parity_inflate;
 
-    /** Whether to save eigenvectors in QIO singlefile or partfile format */
+    /** Whether to save eigenvectors in QIO singlefile or partfile
+        format.  Either way each eigenvector is a record of its own,
+        with its eigenvalue and residual */
     QudaBoolean partfile;
 
     /** How eigenvectors are loaded from and saved to files (null for defaults) */
@@ -852,13 +854,13 @@ typedef struct QudaFileIOParam_s {
     /** Whether to run null vector oblique checks once set up is complete */
     QudaBoolean run_oblique_proj_check;
 
-    /** Whether to load the null-space vectors to disk (requires QIO) */
+    /** Whether to load the null-space vectors from disk */
     QudaBoolean vec_load[QUDA_MAX_MG_LEVEL];
 
     /** Filename prefix where to load the null-space vectors */
     char vec_infile[QUDA_MAX_MG_LEVEL][256];
 
-    /** Whether to store the null-space vectors to disk (requires QIO) */
+    /** Whether to store the null-space vectors to disk */
     QudaBoolean vec_store[QUDA_MAX_MG_LEVEL];
 
     /** Filename prefix for where to save the null-space vectors */

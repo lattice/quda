@@ -30,6 +30,13 @@ namespace quda
 
       std::string element(const std::string &tag, int value) { return element(tag, std::to_string(value)); }
 
+      std::string format(const char *fmt, double value)
+      {
+        char buf[64];
+        snprintf(buf, sizeof(buf), fmt, value);
+        return buf;
+      }
+
       std::string hex(uint32_t value)
       {
         char buf[16];
@@ -162,6 +169,27 @@ namespace quda
       return xml_declaration + element("qudaFile", tags + element("content", content));
     }
 
+    std::string vector_datatype(QudaPrecision file_prec, int nSpin, int nColor, bool legacy)
+    {
+      const std::string p = file_prec == QUDA_DOUBLE_PRECISION ? "D" : "F";
+      if (!legacy && nColor == 3 && nSpin == 1) return color_vector_datatype(file_prec);
+      if (!legacy && nColor == 3 && nSpin == 4) return "USQCD_" + p + "3_DiracFermion";
+      return "QUDA_" + p + "Ns" + std::to_string(nSpin) + "Nc" + std::to_string(nColor) + "_ColorSpinorField";
+    }
+
+    std::string color_vector_datatype(QudaPrecision file_prec)
+    {
+      return std::string("USQCD_") + (file_prec == QUDA_DOUBLE_PRECISION ? "D" : "F") + "3_ColorVector";
+    }
+
+    bool spins_match(const std::string &datatype, int spins, int nSpin)
+    {
+      if (spins == nSpin) return true;
+      return spins == 0 && nSpin == 1
+        && (datatype == color_vector_datatype(QUDA_SINGLE_PRECISION)
+            || datatype == color_vector_datatype(QUDA_DOUBLE_PRECISION));
+    }
+
     namespace
     {
       // the element name of QUDA's record XML
@@ -176,7 +204,9 @@ namespace quda
       }
 
       // the content of the <info> element of QUDA's record XML
-      std::string quda_record_info(QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin)
+      std::string quda_record_info(QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin,
+                                   std::optional<double> eval, std::optional<double> eval_imag,
+                                   std::optional<double> resid)
       {
         // if parity+even, it's a half-x-dim even only vector
         // if parity+odd, it's a half-x-dim odd only vector
@@ -186,20 +216,24 @@ namespace quda
         std::string info = element("subset", subset == QUDA_PARITY_SITE_SUBSET ? "parity" : "full");
         info += element("parity", parity == QUDA_EVEN_PARITY ? "even" : parity == QUDA_ODD_PARITY ? "odd" : "full");
         info += element("nColor", nColor) + element("nSpin", nSpin);
+        if (eval) info += element("eigVal", format("%.18e", *eval));
+        if (eval_imag) info += element("eigValImag", format("%.18e", *eval_imag));
+        if (resid) info += element("resid", format("%e", *resid));
         return info;
       }
     } // namespace
 
-    std::string quda_record_xml(int len, QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin)
+    std::string quda_record_xml(int len, QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin,
+                                std::optional<double> eval, std::optional<double> eval_imag, std::optional<double> resid)
     {
-      const auto info = quda_record_info(subset, parity, nColor, nSpin);
+      const auto info = quda_record_info(subset, parity, nColor, nSpin, eval, eval_imag, resid);
       return xml_declaration + element(quda_record_name(len), element("version", "1.0") + element("info", info));
     }
 
     std::string legacy_quda_record_xml(int len, const std::string &datatype, QudaSiteSubset subset, QudaParity parity,
-                                       int nColor, int nSpin)
+                                       int nColor, int nSpin, std::optional<double> eval, std::optional<double> resid)
     {
-      const auto info = quda_record_info(subset, parity, nColor, nSpin);
+      const auto info = quda_record_info(subset, parity, nColor, nSpin, eval, {}, resid);
       return xml_declaration
         + element(quda_record_name(len), element("version", "BETA") + element("type", datatype) + element("info", info));
     }

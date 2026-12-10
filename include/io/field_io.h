@@ -38,10 +38,18 @@ namespace quda
     std::array<int, 4> partfile_grid {};
 
     /**
-       SciDAC gauge saves, for tests: the strings QUDA saved its files
-       with before they had a file XML, USQCD datatypes and record XML
-       of version 1.0 (the user file XML "Dummy user file XML", QUDA's
-       own datatypes, and record XML of version BETA with a <type>).
+       Native vector saves, for tests: all the vectors in one record,
+       interleaved at each site, as QUDA saved them before it saved one
+       record per vector
+    */
+    bool interleaved_vectors = false;
+
+    /**
+       SciDAC saves, for tests: the strings QUDA saved its files with
+       before they had a file XML, USQCD datatypes and record XML of
+       version 1.0 (the user file XML "Dummy user file XML", QUDA's own
+       datatypes, and record XML of version BETA with a <type>).
+       Implied by interleaved_vectors.
     */
     bool legacy_strings = false;
 
