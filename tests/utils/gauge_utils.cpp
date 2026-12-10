@@ -3,7 +3,7 @@
 #include <quda.h>
 #include <comm_quda.h>
 #include <gauge_field.h>
-#include <io/qio_field.h>
+#include <io/gauge_io.h>
 
 #include "command_line_params.h"
 #include "host_utils.h"
@@ -596,7 +596,41 @@ GaugeInputMode resolveGaugeInputMode(GaugeInputMode default_mode)
   return default_mode;
 }
 
-void constructHostGaugeInputField(void *const *gauge, const QudaGaugeParam &gauge_param, int argc, char **argv,
+quda::GaugeField plainHostGaugeFieldReference(const std::array<void *, 4> &gauge, QudaPrecision precision,
+                                              const int (&X)[4])
+{
+  QudaGaugeParam gauge_param = newQudaGaugeParam();
+  for (int d = 0; d < 4; d++) gauge_param.X[d] = X[d];
+  gauge_param.type = QUDA_GENERAL_LINKS;
+  gauge_param.gauge_order = QUDA_QDP_GAUGE_ORDER;
+  gauge_param.cpu_prec = precision;
+  gauge_param.t_boundary = QUDA_PERIODIC_T;
+  gauge_param.anisotropy = 1.0;
+  gauge_param.gauge_fix = QUDA_GAUGE_FIXED_NO;
+  GaugeFieldParam param(gauge_param, const_cast<void **>(gauge.data()));
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  return GaugeField(param);
+}
+
+quda::GaugeField plainHostGaugeFieldReference(const quda::GaugeField &host)
+{
+  if (host.Location() != QUDA_CPU_FIELD_LOCATION || host.Order() != QUDA_QDP_GAUGE_ORDER
+      || host.Geometry() != QUDA_VECTOR_GEOMETRY)
+    errorQuda("Expected a host gauge field in QDP order of vector geometry, not location %d, order %d and geometry %d",
+              host.Location(), host.Order(), host.Geometry());
+  auto arrays = host.data_array();
+  const auto &x = host.X();
+  const int X[4] = {x[0], x[1], x[2], x[3]};
+  return plainHostGaugeFieldReference({arrays[0], arrays[1], arrays[2], arrays[3]}, host.Precision(), X);
+}
+
+void loadPlainHostGaugeField(const std::string &file, void *const *gauge, const QudaGaugeParam &gauge_param)
+{
+  auto u = plainHostGaugeFieldReference({gauge[0], gauge[1], gauge[2], gauge[3]}, gauge_param.cpu_prec, gauge_param.X);
+  quda::GaugeIO(file, quda::FileIOParam(gauge_param.file_io_param)).load(u);
+}
+
+void constructHostGaugeInputField(void *const *gauge, const QudaGaugeParam &gauge_param, int, char **,
                                   GaugeInputMode default_mode, QudaStaggeredPhase phase)
 {
   // the tests' gauge input takes MILC's phases or none
@@ -611,7 +645,7 @@ void constructHostGaugeInputField(void *const *gauge, const QudaGaugeParam &gaug
     break;
   case GaugeInputMode::LOAD:
     logQuda(QUDA_VERBOSE, "Loading the gauge field in %s\n", latfile.c_str());
-    read_gauge_field(latfile.c_str(), (void **)gauge, gauge_param.cpu_prec, gauge_param.X, argc, argv);
+    loadPlainHostGaugeField(latfile, gauge, gauge_param);
     break;
   }
 

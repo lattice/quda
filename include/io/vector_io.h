@@ -3,29 +3,29 @@
 #include <string>
 #include <color_spinor_field.h>
 #include <reference_wrapper_helper.h>
+#include <io/field_io.h>
 
 namespace quda
 {
 
   /**
      @brief VectorIO is a simple wrapper class for loading and saving
-     sets of vector fields using QIO.
+     sets of vector fields.
    */
   class VectorIO
   {
     const std::string filename;
-    bool parity_inflate;
-    bool partfile;
+    const FileIOParam param;
 
   public:
     /**
        Constructor for VectorIO class
        @param[in] filename The filename associated with this IO object
-       @param[in] parity_inflate Whether to inflate single_parity
-       field to dual parity fields for I/O
-       @param[in] partfile Whether or not to save in partfiles (ignored on load)
+       @param[in] param File format and I/O options, including whether
+       to inflate single-parity fields to dual-parity fields for I/O and
+       whether to save in partfiles (ignored on load)
     */
-    VectorIO(const std::string &filename, bool parity_inflate = false, bool partfile = false);
+    VectorIO(const std::string &filename, const FileIOParam &param = {});
 
     /**
        @brief Load vectors from filename

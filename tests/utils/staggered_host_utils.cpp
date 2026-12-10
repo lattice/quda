@@ -6,8 +6,6 @@
 
 // QUDA headers
 #include <gauge_field.h>
-#include <io/qio_field.h>
-
 // External headers
 #include "gauge_utils.h"
 #include "staggered_gauge_utils.h"

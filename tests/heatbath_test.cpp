@@ -12,7 +12,7 @@
 #include <random_quda.h>
 #include <unitarization_links.h>
 
-#include <io/qio_field.h>
+#include <io/gauge_io.h>
 
 #include "host_utils.h"
 #include "command_line_params.h"
@@ -118,7 +118,7 @@ void init_gauge(int argc, char **argv)
 
   if (heatbath_initialize_on_host) {
     // Load or fill the gauge fields from the host
-    constructHostGaugeInputField(reinterpret_cast<void **>(cpuGauge.raw_pointer()), gauge_param, argc, argv);
+    constructHostGaugeInputField(cpuGauge, gauge_param, argc, argv);
 
     // copy in the host field
     gauge = cpuGauge;
@@ -147,8 +147,7 @@ void teardown_gauge()
     copyExtendedGauge(gauge, gaugeEx, QUDA_CUDA_FIELD_LOCATION);
     cpuGauge = gauge;
 
-    write_gauge_field(gauge_outfile.c_str(), reinterpret_cast<void **>(cpuGauge.raw_pointer()), gauge_param.cpu_prec,
-                      gauge_param.X, 0, (char **)0);
+    quda::GaugeIO(gauge_outfile, quda::FileIOParam(gauge_param.file_io_param)).save(plainHostGaugeFieldReference(cpuGauge));
   } else {
     printfQuda("No output file specified.\n");
   }

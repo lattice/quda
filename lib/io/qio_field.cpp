@@ -4,12 +4,15 @@
 #include <quda.h>
 #include <util_quda.h>
 #include <io/layout_hyper.h>
+#include <io/qio_field.h>
 
 #include <string>
 
 using namespace quda;
 
 static QIO_Layout layout;
+
+static int qio_serpar(QudaFileIOMode io_mode) { return io_mode == QUDA_FILE_IO_SERIAL ? QIO_SERIAL : QIO_PARALLEL; }
 static int lattice_size[4];
 int quda_this_node;
 
@@ -126,8 +129,8 @@ QIO_Writer *open_test_output(const char *filename, int volfmt, int serpar, int i
   return outfile;
 }
 
-int read_field(QIO_Reader *infile, int count, void *field_in[], QudaPrecision cpu_prec, QudaSiteSubset, QudaParity,
-               int nSpin, int nColor, int len)
+int read_field(QIO_Reader *infile, int count, void *const field_in[], QudaPrecision cpu_prec, QudaSiteSubset,
+               QudaParity, int nSpin, int nColor, int len)
 {
   // Get the QIO record and string
   char dummy[100] = "";
@@ -175,18 +178,21 @@ int read_field(QIO_Reader *infile, int count, void *field_in[], QudaPrecision cp
 
   vlen = len;
 
+  // QIO passes its callback argument as a non-const void *
+  void *arg = const_cast<void **>(field_in);
+
   /* Read the field record and convert to cpu precision*/
   if (cpu_prec == QUDA_DOUBLE_PRECISION) {
     if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<double, double>, rec_size, QUDA_DOUBLE_PRECISION, field_in);
+      status = QIO_read(infile, rec_info, xml_record_in, vput<double, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
     } else {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<double, float>, rec_size, QUDA_SINGLE_PRECISION, field_in);
+      status = QIO_read(infile, rec_info, xml_record_in, vput<double, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
     }
   } else {
     if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<float, double>, rec_size, QUDA_DOUBLE_PRECISION, field_in);
+      status = QIO_read(infile, rec_info, xml_record_in, vput<float, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
     } else {
-      status = QIO_read(infile, rec_info, xml_record_in, vput<float, float>, rec_size, QUDA_SINGLE_PRECISION, field_in);
+      status = QIO_read(infile, rec_info, xml_record_in, vput<float, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
     }
   }
 
@@ -197,7 +203,7 @@ int read_field(QIO_Reader *infile, int count, void *field_in[], QudaPrecision cp
   return 0;
 }
 
-int read_su3_field(QIO_Reader *infile, int count, void *field_in[], QudaPrecision cpu_prec)
+int read_su3_field(QIO_Reader *infile, int count, void *const field_in[], QudaPrecision cpu_prec)
 {
   return read_field(infile, count, field_in, cpu_prec, QUDA_FULL_SITE_SUBSET, QUDA_INVALID_PARITY, 1, 9, 18);
 }
@@ -247,20 +253,21 @@ void set_layout(const int *X, QudaSiteSubset subset = QUDA_FULL_SITE_SUBSET)
   layout.number_of_nodes = QMP_get_number_of_nodes();
 }
 
-void read_gauge_field(const char *filename, void *gauge[], QudaPrecision precision, const int *X, int, char *[])
+void read_gauge_field(const char *filename, const std::array<void *, 4> &gauge, QudaPrecision precision,
+                      const lat_dim_t &X, QudaFileIOMode io_mode)
 {
   quda_this_node = QMP_get_node_number();
 
-  set_layout(X);
+  set_layout(X.data);
 
   /* Open the test file for reading */
-  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, QIO_PARALLEL);
+  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, qio_serpar(io_mode));
   if (infile == NULL) { errorQuda("Open file failed\n"); }
 
   /* Read the su3 field record */
   printfQuda("%s: reading su3 field\n", __func__);
   fflush(stdout);
-  int status = read_su3_field(infile, 4, gauge, precision);
+  int status = read_su3_field(infile, gauge.size(), gauge.data(), precision);
   if (status) { errorQuda("read_su3_field failed %d\n", status); }
 
   /* Close the file */
@@ -269,14 +276,14 @@ void read_gauge_field(const char *filename, void *gauge[], QudaPrecision precisi
 }
 
 void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
-                       QudaParity parity, int nColor, int nSpin, int Nvec, int, char *[])
+                       QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode)
 {
   quda_this_node = QMP_get_node_number();
 
   set_layout(X, subset);
 
   /* Open the test file for reading */
-  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, QIO_PARALLEL);
+  QIO_Reader *infile = open_test_input(filename, QIO_UNKNOWN, qio_serpar(io_mode));
   if (infile == NULL) { errorQuda("Open file failed\n"); }
 
   /* Read the spinor field record */
@@ -290,8 +297,9 @@ void read_spinor_field(const char *filename, void *V[], QudaPrecision precision,
   printfQuda("%s: Closed file for reading\n", __func__);
 }
 
-int write_field(QIO_Writer *outfile, int count, const void *field_out[], QudaPrecision file_prec, QudaPrecision cpu_prec,
-                QudaSiteSubset subset, QudaParity parity, int nSpin, int nColor, int len, const char *type)
+int write_field(QIO_Writer *outfile, int count, const void *const field_out[], QudaPrecision file_prec,
+                QudaPrecision cpu_prec, QudaSiteSubset subset, QudaParity parity, int nSpin, int nColor, int len,
+                const char *type)
 {
   // Prepare a string.
   std::string xml_record = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><quda";
@@ -356,22 +364,20 @@ int write_field(QIO_Writer *outfile, int count, const void *field_out[], QudaPre
 
   /* Write the field record converting to desired file precision*/
   vlen = len;
+  // QIO passes its callback argument as a non-const void *
+  void *arg = const_cast<const void **>(field_out);
   size_t rec_size = file_prec * count * len;
   if (cpu_prec == QUDA_DOUBLE_PRECISION) {
     if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status
-        = QIO_write(outfile, rec_info, xml_record_out, vget<double, double>, rec_size, QUDA_DOUBLE_PRECISION, field_out);
+      status = QIO_write(outfile, rec_info, xml_record_out, vget<double, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
     } else {
-      status
-        = QIO_write(outfile, rec_info, xml_record_out, vget<double, float>, rec_size, QUDA_SINGLE_PRECISION, field_out);
+      status = QIO_write(outfile, rec_info, xml_record_out, vget<double, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
     }
   } else {
     if (file_prec == QUDA_DOUBLE_PRECISION) {
-      status
-        = QIO_write(outfile, rec_info, xml_record_out, vget<float, double>, rec_size, QUDA_DOUBLE_PRECISION, field_out);
+      status = QIO_write(outfile, rec_info, xml_record_out, vget<float, double>, rec_size, QUDA_DOUBLE_PRECISION, arg);
     } else {
-      status
-        = QIO_write(outfile, rec_info, xml_record_out, vget<float, float>, rec_size, QUDA_SINGLE_PRECISION, field_out);
+      status = QIO_write(outfile, rec_info, xml_record_out, vget<float, float>, rec_size, QUDA_SINGLE_PRECISION, arg);
     }
   }
 
@@ -383,18 +389,19 @@ int write_field(QIO_Writer *outfile, int count, const void *field_out[], QudaPre
   return 0;
 }
 
-int write_su3_field(QIO_Writer *outfile, int count, const void *field_out[], QudaPrecision file_prec,
+int write_su3_field(QIO_Writer *outfile, int count, const void *const field_out[], QudaPrecision file_prec,
                     QudaPrecision cpu_prec, const char *type)
 {
   return write_field(outfile, count, field_out, file_prec, cpu_prec, QUDA_FULL_SITE_SUBSET, QUDA_INVALID_PARITY, 0, 3,
                      18, type);
 }
 
-void write_gauge_field(const char *filename, void *gauge[], QudaPrecision precision, const int *X, int, char *[])
+void write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge, QudaPrecision precision,
+                       const lat_dim_t &X, QudaFileIOMode io_mode)
 {
   quda_this_node = QMP_get_node_number();
 
-  set_layout(X);
+  set_layout(X.data);
 
   QudaPrecision file_prec = precision;
 
@@ -402,13 +409,13 @@ void write_gauge_field(const char *filename, void *gauge[], QudaPrecision precis
   sprintf(type, "QUDA_%sNc%d_GaugeField", (file_prec == QUDA_DOUBLE_PRECISION) ? "D" : "F", 3);
 
   /* Open the test file for writing */
-  QIO_Writer *outfile = open_test_output(filename, QIO_SINGLEFILE, QIO_PARALLEL, QIO_ILDGNO);
+  QIO_Writer *outfile = open_test_output(filename, QIO_SINGLEFILE, qio_serpar(io_mode), QIO_ILDGNO);
   if (outfile == NULL) { errorQuda("Open file failed\n"); }
 
   /* Write the gauge field record */
   printfQuda("%s: writing the gauge field\n", __func__);
   fflush(stdout);
-  int status = write_su3_field(outfile, 4, (const void **)gauge, precision, precision, type);
+  int status = write_su3_field(outfile, gauge.size(), gauge.data(), precision, precision, type);
   if (status) { errorQuda("write_gauge_field failed %d\n", status); }
 
   /* Close the file */
@@ -417,8 +424,8 @@ void write_gauge_field(const char *filename, void *gauge[], QudaPrecision precis
 }
 
 void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,
-                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, int, char *[],
-                        bool partfile)
+                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, bool partfile,
+                        QudaFileIOMode io_mode)
 {
   quda_this_node = QMP_get_node_number();
 
@@ -430,7 +437,8 @@ void write_spinor_field(const char *filename, const void *V[], QudaPrecision pre
   sprintf(type, "QUDA_%sNs%dNc%d_ColorSpinorField", (file_prec == QUDA_DOUBLE_PRECISION) ? "D" : "F", nSpin, nColor);
 
   /* Open the test file for reading */
-  QIO_Writer *outfile = open_test_output(filename, (partfile ? QIO_PARTFILE : QIO_SINGLEFILE), QIO_PARALLEL, QIO_ILDGNO);
+  QIO_Writer *outfile
+    = open_test_output(filename, (partfile ? QIO_PARTFILE : QIO_SINGLEFILE), qio_serpar(io_mode), QIO_ILDGNO);
   if (outfile == NULL) { errorQuda("Open file failed\n"); }
 
   /* Read the spinor field record */

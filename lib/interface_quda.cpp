@@ -43,6 +43,7 @@
 
 #include <gauge_path_quda.h>
 #include <gauge_update_quda.h>
+#include <io/gauge_io.h>
 
 #define MAX(a,b) ((a)>(b)? (a):(b))
 #define TDIFF(a,b) (b.tv_sec - a.tv_sec + 0.000001*(b.tv_usec - a.tv_usec))
@@ -57,6 +58,7 @@
 #include "check_params.h"
 #undef CHECK_PARAM
 void checkBLASParam(QudaBLASParam &param) { checkBLASParam(&param); }
+void checkFileIOParam(QudaFileIOParam &param) { checkFileIOParam(&param); }
 
 // define printQudaGaugeParam() and printQudaInvertParam()
 #define PRINT_PARAM
@@ -900,56 +902,33 @@ void saveGaugeQuda(void *h_gauge, QudaGaugeParam *param)
   if (param->type == QUDA_SMEARED_LINKS) { delete cudaGauge; }
 }
 
+// the resident links of a type, which must be loaded
+static const GaugeField &resident_links(QudaLinkType type)
+{
+  switch (type) {
+  case QUDA_WILSON_LINKS:
+    if (gaugePrecise == nullptr) errorQuda("gaugePrecise is not loaded");
+    return *gaugePrecise;
+  case QUDA_ASQTAD_FAT_LINKS:
+    if (gaugeFatPrecise == nullptr) errorQuda("gaugeFatPrecise is not loaded");
+    return *gaugeFatPrecise;
+  case QUDA_ASQTAD_LONG_LINKS:
+    if (gaugeLongPrecise == nullptr) errorQuda("gaugeLongPrecise is not loaded");
+    return *gaugeLongPrecise;
+  case QUDA_SMEARED_LINKS:
+    if (gaugeSmeared == nullptr) errorQuda("gaugeSmeared is not loaded");
+    return *gaugeSmeared;
+  default: errorQuda("Invalid gauge type");
+  }
+}
+
 /** Write gauge field to disk **/
 void writeGaugeQuda(const char *file, QudaGaugeParam *param)
 {
 
   if (!initialized) errorQuda("QUDA not initialized");
 
-  // Create CPU field
-  GaugeFieldParam cpu_param(*param);
-  cpu_param.pad = 0;
-  cpu_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-  cpu_param.location = QUDA_CPU_FIELD_LOCATION;
-  cpu_param.order = QUDA_QDP_GAUGE_ORDER;
-  cpu_param.create = QUDA_NULL_FIELD_CREATE;
-  cpu_param.setPrecision(param->cpu_prec);
-  GaugeField cpuGauge(cpu_param);
-
-  // Select source and copy into cpuGauge
-  switch (param->type) {
-  case QUDA_WILSON_LINKS:
-    if (gaugePrecise == nullptr) errorQuda("gaugePrecise is not loaded");
-    cpuGauge.copy(*gaugePrecise);
-    break;
-  case QUDA_ASQTAD_FAT_LINKS:
-    if (gaugeFatPrecise == nullptr) errorQuda("gaugeFatPrecise is not loaded");
-    cpuGauge.copy(*gaugeFatPrecise);
-    break;
-  case QUDA_ASQTAD_LONG_LINKS:
-    if (gaugeLongPrecise == nullptr) errorQuda("gaugeLongPrecise is not loaded");
-    cpuGauge.copy(*gaugeLongPrecise);
-    break;
-  case QUDA_SMEARED_LINKS: {
-    if (gaugeSmeared == nullptr) errorQuda("gaugeSmeared is not loaded");
-    // Copy to intermediate non-extended field before copying to cpuGauge
-    GaugeFieldParam cuda_param(*param);
-    cuda_param.location = QUDA_CUDA_FIELD_LOCATION;
-    cuda_param.create = QUDA_NULL_FIELD_CREATE;
-    cuda_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-    cuda_param.pad = 0;
-    cuda_param.setPrecision(param->cuda_prec);
-    GaugeField cudaGauge(cuda_param);
-    copyExtendedGauge(cudaGauge, *gaugeSmeared, QUDA_CUDA_FIELD_LOCATION);
-    cpuGauge.copy(cudaGauge);
-  } break;
-  default: errorQuda("Invalid gauge type");
-  }
-
-  // Write to disk using QIO writer
-  write_gauge_field(file, reinterpret_cast<void **>(cpuGauge.raw_pointer()), cpuGauge.Precision(), param->X, 0,
-                    (char **)0);
-
+  GaugeIO(file, FileIOParam(param->file_io_param)).save(resident_links(param->type), param->cpu_prec);
 } // writeGaugeQuda
 
 void loadSloppyCloverQuda(const QudaPrecision prec[]);

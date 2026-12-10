@@ -1,35 +1,19 @@
 #pragma once
 
-#ifdef HAVE_QIO
-void read_gauge_field(const char *filename, void *gauge[], QudaPrecision prec, const int *X, int argc, char *argv[]);
-void write_gauge_field(const char *filename, void *gauge[], QudaPrecision prec, const int *X, int argc, char *argv[]);
-void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
-                       QudaParity parity, int nColor, int nSpin, int Nvec, int argc, char *argv[]);
-void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,
-                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, int argc,
-                        char *argv[], bool partfile = false);
-#else
-inline void read_gauge_field(const char *, void *[], QudaPrecision, const int *, int, char *[])
-{
-  printf("QIO support has not been enabled\n");
-  exit(-1);
-}
-inline void write_gauge_field(const char *, void *[], QudaPrecision, const int *, int, char *[])
-{
-  printf("QIO support has not been enabled\n");
-  exit(-1);
-}
-inline void read_spinor_field(const char *, void *[], QudaPrecision, const int *, QudaSiteSubset, QudaParity, int, int,
-                              int, int, char *[])
-{
-  printf("QIO support has not been enabled\n");
-  exit(-1);
-}
-inline void write_spinor_field(const char *, const void *[], QudaPrecision, const int *, QudaSiteSubset, QudaParity,
-                               int, int, int, int, char *[], bool)
-{
-  printf("QIO support has not been enabled\n");
-  exit(-1);
-}
+// Low-level routines of the external QIO backend, used only by the GaugeIO and VectorIO front-ends
 
+#include <array>
+#include <enum_quda.h>
+#include <quda_internal.h>
+
+#ifdef HAVE_QIO
+void read_gauge_field(const char *filename, const std::array<void *, 4> &gauge, QudaPrecision prec,
+                      const quda::lat_dim_t &X, QudaFileIOMode io_mode);
+void write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
+                       const quda::lat_dim_t &X, QudaFileIOMode io_mode);
+void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
+                       QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode);
+void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,
+                        QudaSiteSubset subset, QudaParity parity, int nColor, int nSpin, int Nvec, bool partfile,
+                        QudaFileIOMode io_mode);
 #endif

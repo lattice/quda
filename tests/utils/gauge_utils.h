@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <complex>
 #include <quda.h>
 #include <gauge_field.h>
@@ -29,8 +30,8 @@ public:
    * @brief Construct an immutable QDP-ordered host gauge field for test cases.
    *
    * @param[in] gauge_param Parameters that define the host field.
-   * @param[in] argc Command-line argument count used to resolve the input mode.
-   * @param[in] argv Command-line arguments used to resolve or load the input field.
+   * @param[in] argc Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
+   * @param[in] argv Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
    * @param[in] default_mode Input mode used when no explicit mode is requested.
    * @param[in] phase Staggered phase convention to apply (NO or MILC).
    */
@@ -51,6 +52,36 @@ GaugeInputMode resolveGaugeInputMode(GaugeInputMode default_mode = GaugeInputMod
  * @param[in] mode Gauge-input mode.
  */
 const char *getGaugeInputStr(GaugeInputMode mode);
+
+/**
+ * @brief A host gauge field referencing QDP-ordered arrays of plain links: general links, periodic t, no
+ * staggered phases, no ghost zone.  For GaugeIO, which then never converts the links.
+ *
+ * @param[in] gauge The arrays, one per direction
+ * @param[in] precision Floating-point precision of the arrays
+ * @param[in] X The local lattice dimensions
+ * @return The reference field
+ */
+quda::GaugeField plainHostGaugeFieldReference(const std::array<void *, 4> &gauge, QudaPrecision precision,
+                                              const int (&X)[4]);
+
+/**
+ * @brief A plain-link reference field, as above, on the arrays of a host gauge field in QDP order
+ *
+ * @param[in] host The host field, of vector geometry
+ * @return The reference field
+ */
+quda::GaugeField plainHostGaugeFieldReference(const quda::GaugeField &host);
+
+/**
+ * @brief Load a gauge field file into QDP-ordered host arrays as the plain links it holds, with the format and
+ * options of gauge_param.file_io_param; the caller applies any boundary conditions and phases
+ *
+ * @param[in] file The file
+ * @param[out] gauge The arrays, one per direction
+ * @param[in] gauge_param The precision (cpu_prec), local lattice (X) and file options of the arrays
+ */
+void loadPlainHostGaugeField(const std::string &file, void *const *gauge, const QudaGaugeParam &gauge_param);
 
 /**
  * @brief Constructs a gauge field based on a construction type
@@ -212,8 +243,8 @@ void constructGaussianSU3GaugeField(void *const *gauge, QudaPrecision precision,
  *
  * @param[out] gauge Generated QDP-ordered gauge field.
  * @param[in] gauge_param Information about the desired gauge field.
- * @param[in] argc Input command-line argument count.
- * @param[in] argv Input command-line arguments used when loading a file.
+ * @param[in] argc Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
+ * @param[in] argv Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
  * @param[in] default_mode Input mode used when no explicit mode is requested.
  * @param[in] phase Staggered phase convention to apply (NO or MILC).
  */
@@ -226,8 +257,8 @@ void constructHostGaugeInputField(void *const *gauge, const QudaGaugeParam &gaug
  *
  * @param[out] gauge Generated gauge field.
  * @param[in] gauge_param Information about the desired gauge field.
- * @param[in] argc Input command-line argument count.
- * @param[in] argv Input command-line arguments used when loading a file.
+ * @param[in] argc Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
+ * @param[in] argv Unused; kept for the API (a loaded field goes through GaugeIO with gauge_param.file_io_param).
  * @param[in] default_mode Input mode used when no explicit mode is requested.
  * @param[in] phase Staggered phase convention to apply (NO or MILC).
  */
