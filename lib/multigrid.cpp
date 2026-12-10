@@ -1152,6 +1152,12 @@ namespace quda
 
     // are we collapsing the MRHS system to a single super system?
     auto collapse = param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
+    // a collapsed system is a single packed field, so the batch must fit within the largest instantiated MRHS size
+    // FIXME this limitation will be lifted when we add support for batching with multiple packed (super) vectors
+    if (collapse && static_cast<int>(b.size_actual()) > instantiated_nVec_to_use(b.size_actual()))
+      errorQuda("collapse_mrhs[%d] is enabled but the batch size %lu exceeds the largest instantiated MRHS size %d "
+                "(QUDA_MULTIGRID_MRHS_LIST); reduce the batch size or disable collapse_mrhs",
+                param.level + 1, static_cast<size_t>(b.size_actual()), instantiated_nVec_to_use(b.size_actual()));
     auto csParam_mma = ColorSpinorParam(r_coarse[0]);
     csParam_mma.nVec = instantiated_nVec_to_use(b.size_actual());
     csParam_mma.nColor = r_coarse[0].Ncolor() * csParam_mma.nVec;
