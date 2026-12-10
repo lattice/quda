@@ -1,9 +1,15 @@
 // QUDA header (for HeavyQuarkResidualNorm)
 #include <blas_quda.h>
 
+// QUDA header (for SolverParam::do_block_schwarz and ::block_schwarz_dd, which
+// decide whether a solve is decomposed)
+#include <invert_quda.h>
+
 // External headers
+#include <cstring>
 #include <misc.h>
 #include <host_utils.h>
+#include <dd_utils.h>
 #include <dslash_reference.h>
 #include <wilson_dslash_reference.h>
 #include <domain_wall_dslash_reference.h>
@@ -172,6 +178,40 @@ std::array<double, 2> verifyDomainWallTypeInversion(void *spinorOut, void **, vo
   ;
 }
 
+/**
+   @brief The MILC heavy-quark residual of a field pair on the host, i.e. the
+   average over the sites of ||r||^2/||x||^2 with 1.0 at a site whose x is zero:
+   exactly what the reduction of the solvers forms (HeavyQuarkResidualNorm_ in
+   kernels/reduce_core.cuh, which the heavy-quark column of the solvers reports).
+   It is not the ratio of the norms of the two fields: the ratio is formed per
+   site, so the sites have to be walked over.
+
+   @tparam real The floating-point type of the host fields
+   @param[in] x_ The solution, a host field of @a real
+   @param[in] r_ The residual of that solution, a host field of @a real
+   @param[in] n_site The number of sites of the fields
+   @param[in] site_size The number of real values of one site
+   @return The (squared) heavy-quark residual
+ */
+template <typename real> static double hq_residual(const void *x_, const void *r_, int n_site, int site_size)
+{
+  const auto *x = static_cast<const real *>(x_);
+  const auto *r = static_cast<const real *>(r_);
+
+  double hq2 = 0.0;
+  for (int s = 0; s < n_site; s++) {
+    double x2 = 0.0, r2 = 0.0;
+    for (int i = 0; i < site_size; i++) {
+      const double x_i = x[s * site_size + i], r_i = r[s * site_size + i];
+      x2 += x_i * x_i;
+      r2 += r_i * r_i;
+    }
+    hq2 += x2 > 0.0 ? r2 / x2 : 1.0; // a site with no solution counts 1.0, as in the reduction
+  }
+
+  return hq2 / n_site; // the average over the sites the reduction forms
+}
+
 std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOutMulti, void *spinorIn, void *spinorCheck,
                                                 QudaGaugeParam &gauge_param, QudaInvertParam &inv_param, void **gauge,
                                                 void *clover, void *clover_inv, int src_idx)
@@ -180,6 +220,12 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     = (inv_param.solution_type == QUDA_MAT_SOLUTION || inv_param.solution_type == QUDA_MATDAG_MAT_SOLUTION ? V : Vh);
 
   double l2r_max = 0.0;
+  // The residual of the system the solve inverts and its heavy-quark residual (the
+  // check at the end of the non-multishift workflow below): the values of the host
+  // reference itself unless the solve inverts a system other than the one the
+  // solution_type describes, or acts on the active domain of a decomposition, where
+  // the host reference is not the one of the system the solve inverted.
+  double l2r_solve = 0.0, hq_solve = inv_param.tol_hq;
   if (multishift > 1) {
 
     // ONLY WILSON/CLOVER/TWISTED TYPES
@@ -410,12 +456,363 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     auto l2r = sqrt(nrm2 / src2);
     l2r_max = l2r;
 
-    printfQuda(
-      "Residuals: (L2 relative) tol %9.6e, QUDA = %9.6e, host = %9.6e; (heavy-quark) tol %9.6e, QUDA = %9.6e\n",
-      inv_param.tol, inv_param.true_res[src_idx], l2r, inv_param.tol_hq, inv_param.true_res_hq[src_idx]);
+    // The host residual above is the one of the system the solution_type describes,
+    // over the whole lattice, which is what the host reference of the branches above
+    // checks.  A solve does not always invert that system, and never over the whole
+    // lattice when it is decomposed:
+    //
+    //   * a normop solve of a system A x = b inverts the normal system
+    //     A^dag A x = A^dag b instead (the source is transformed first, see
+    //     lib/solve.cpp), and the residual QUDA reports (QudaInvertParam::true_res,
+    //     the value the host one is compared to) is the one of that system: it is not
+    //     the residual of A x = b, which the inverse of A^dag amplifies in the worst
+    //     case, and
+    //   * a decomposed solve inverts the operator restricted to the active domain of
+    //     its decomposition, where the two systems differ as well: the solution of the
+    //     restricted system is zero outside of the domain, so the whole-lattice
+    //     residual of a decomposed solve is of the order of the inactive fraction of
+    //     the source by construction (see set_params for the warning).
+    //
+    // Measure the residual of the system the solve did invert, on the domain it acted
+    // on, with the operator of the solve: the host reference of the branches above is
+    // that operator, since it drops no hop (see wil_dslash and the other host dslash
+    // routines of the tests) while the operator of a decomposed solve drops the hops
+    // that leave the active domain (see DDTime::doHopping and DDRedBlack::doHopping,
+    // which the device kernels apply).  The two agree on the active domain when they
+    // are applied to a field that is projected onto it, i.e. one that holds zero
+    // outside: the hops the reference keeps that the solve drops then lead into zero.
+    // This is what the projection of the fields of the check below is for, and it is
+    // also how the operator of the solve reads its input: the hops it drops make the
+    // inactive sites irrelevant.  A normop solve of a system A x = b therefore takes
+    // the two applies of its operator, A^dag (A x) against A^dag b, with the
+    // intermediate projected: the two applies of the solve form the restricted
+    // composition by keeping their intermediate zero outside of the domain as well
+    // (see lib/solve.cpp).
+    //
+    // The host reference is the operator of the solve there for every decomposition
+    // the block-Schwarz solvers request except the red-black one whose two block
+    // colours are active: its operator is block diagonal (it drops the hops between
+    // the blocks, and they couple active sites there), which no host reference of the
+    // coupled operator forms (see host_operator).  tests/dd_invert_test measures the
+    // residual of its solves with the operator of the solve itself instead (MatQuda
+    // with the decomposition attached).
+    //
+    // The fields of the check are restricted to the active domain with the projector
+    // of the decomposition, applied on the host (projectDDHost, see dd_utils.h): it
+    // zeroes the sites the solve holds no solution on (see lib/solve.cpp) with the
+    // site test of the decomposition itself, i.e. the predicate the solvers and the
+    // operators of a decomposed solve use (see DDTime::isZero and DDRedBlack::isZero
+    // in domain_decomposition_helper.cuh), evaluated at the global coordinates of the
+    // site.  The host source and the host residual are therefore restricted exactly
+    // where the device projection of the solve restricts them, and the check needs no
+    // device apply of the projector (projectDDQuda) to describe the system.
+    const bool single_solve = inv_param.num_offset <= 1;
+    const bool mat_solution
+      = (inv_param.solution_type == QUDA_MAT_SOLUTION || inv_param.solution_type == QUDA_MATPC_SOLUTION);
+    const bool normal_solve
+      = (inv_param.solve_type == QUDA_NORMOP_SOLVE || inv_param.solve_type == QUDA_NORMOP_PC_SOLVE);
+    // The decomposition the solve acts on, if it is a block-Schwarz solve: the
+    // block-Schwarz cycles are implemented by the GCR, CA-GCR and MR solvers only
+    // and act on a Schwarz-type decomposition only (see solve() in lib/solve.cpp,
+    // which the three lines below mirror), whose fields - and therefore whose
+    // operator and whose source - carry that decomposition.  Every other solve is
+    // undecomposed, whatever the block sizes request (a preconditioner that is one
+    // of the three decomposes itself, not the solve around it).  This is the
+    // decomposition the solver projects its own fields with (see
+    // SolverParam::block_schwarz_dd), i.e. the one the host projection below has to
+    // reproduce and the one whose operator the check below forms: through the host
+    // reference of the branches above wherever that is the operator of the solve on
+    // the active domain (see host_operator), and through the interface otherwise,
+    // which acts on the equivalent request of the solve (QudaInvertParam::dd, from
+    // which the solver derives this decomposition, see SolverParam).
+    const quda::SolverParam dparam(inv_param);
+    const bool block_schwarz = (inv_param.inv_type == QUDA_GCR_INVERTER || inv_param.inv_type == QUDA_CA_GCR_INVERTER
+                                || inv_param.inv_type == QUDA_MR_INVERTER)
+      && dparam.do_block_schwarz();
+    const quda::DDParam solve_dd = block_schwarz ? dparam.block_schwarz_dd() : quda::DDParam();
+    // The operator of such a solve is the restricted one iff its decomposition drops
+    // a hop: a decomposition that keeps every hop (e.g. the time-based one whose
+    // regions are all active, see --dd-regions 0 without a frozen region) leaves the
+    // operator undecomposed, so the host reference above is the one of the system the
+    // solve inverted and taking it out would only replace it by the same value.
+    const bool decomposed = solve_dd.drops_hopping();
+    // Whether the fields of the solve are zero outside of the active domain, i.e.
+    // whether the source and the residual have to be projected: a decomposition can
+    // drop hops while every site stays active (the red-black one whose two block
+    // colours are active, whose blocks are independent of each other), in which case
+    // there is no site to take out.
+    const bool restricted = solve_dd.active_fraction() < 1.0;
+    // The two systems the check below describes, i.e. the ones the host reference of
+    // the branches above is not the one of: the normal system a normop solve inverts
+    // (the source transform of solve()) and the system a decomposed solve inverts on
+    // the active domain of its decomposition.  Every other solve inverts the
+    // solution_type system over the whole lattice, which is what the branches above
+    // reference, so the check would only replace their value by the same one.
+    const bool solve_check = single_solve && (decomposed || (normal_solve && mat_solution));
+
+    // Whether the host reference of the branches above is the operator of the solve on
+    // the active domain of its decomposition, i.e. whether the check below can form
+    // the residual of the solve with it (see the comment above): the reference drops
+    // no hop, so it is the operator of the solve wherever the hops it keeps that the
+    // solve drops lead into the inactive sites, which hold zero (the fields of the
+    // check are projected onto the domain, see projectDDHost below).  A decomposition
+    // drops hops in three ways:
+    //
+    //   * a time-based one drops the hop into an inactive (frozen) slice and nothing
+    //     else (see DDTime::doHopping: its spatial hops are kept and a time hop is
+    //     dropped iff the slice it leads into is inactive): the reference is the
+    //     operator of the solve
+    //   * the red-black one with a single active block colour drops the hops between
+    //     its blocks as well (no_block_hopping, which the block-Schwarz solvers
+    //     request), but a hop changes the block index of one direction by one and the
+    //     block colours alternate, so the block a hop from an active block leads into
+    //     has the other colour, i.e. is inactive (see DDRedBlack::block_parity): the
+    //     reference is the operator of the solve there as well
+    //   * the red-black one with both block colours active drops the hops between its
+    //     blocks too, i.e. between two active sites, and its operator is block
+    //     diagonal: no apply of the coupled operator forms it
+    //
+    // The same holds for a decomposition that drops the spatial hopping (see
+    // DD::no_spatial_hopping, which the block-Schwarz solvers do not request) and for
+    // an operator the host reference does not implement (the distance
+    // preconditioning, see useDistancePC, which enters the operator through the
+    // distance weights the host dslash of the tests does not apply).
+    //
+    // The check applies the operator through the interface in those cases (MatQuda,
+    // which attaches the decomposition of the solve to both of its fields, see
+    // QudaInvertParam::dd, and forms one step of the operator of the solution type).
+    // The operator is then the one of the solve, but it is formed on the device: the
+    // check compares the solve against a residual the solve itself forms, i.e. it is
+    // not independent of it (which is what the host reference is for).
+    const bool block_decoupled
+      = solve_dd.type == QUDA_DD_RED_BLACK && solve_dd.is(quda::DD::red_active) && solve_dd.is(quda::DD::black_active);
+    const bool distance_pc = inv_param.distance_pc_alpha0 != 0.0 && inv_param.distance_pc_t0 >= 0;
+    const bool host_operator = !block_decoupled && !solve_dd.is(quda::DD::no_spatial_hopping) && !distance_pc;
+
+    if (solve_check) {
+      // the parameters of the applies below: the ones of the solve, in place
+      QudaInvertParam solve_param = inv_param;
+      solve_param.num_offset = 0;
+      solve_param.input_location = QUDA_CPU_FIELD_LOCATION;
+      solve_param.output_location = QUDA_CPU_FIELD_LOCATION;
+      // The decomposition the interface attaches to the fields of the applies that go
+      // through it (see apply_A): the one of the parameters, unless the solve was
+      // described by the legacy block sizes only.  set_params sets
+      // QudaInvertParam::dd when the decomposition is requested through the interface
+      // and leaves it unset otherwise, while the decomposition of the solve is the one
+      // the legacy fields describe in that case as well (SolverParam derives the two
+      // descriptions from each other, see its constructor): the equivalent request has
+      // to be built from the decomposition of the solve then, otherwise the operator of
+      // the interface would act on the undecomposed lattice (QudaInvertParam::dd is
+      // turned into the site test of the operator, see dd_param and MatQuda).
+      if (!host_operator && solve_param.dd.type == QUDA_DD_NO && solve_dd.type != QUDA_DD_NO) {
+        int block_dim[QUDA_MAX_DIM];
+        for (int i = 0; i < QUDA_MAX_DIM; i++) block_dim[i] = solve_dd.block_dim[i];
+        if (solve_dd.type == QUDA_DD_RED_BLACK) {
+          // the region selection of the red-black DD: which of the two block colours
+          // are active (see block_schwarz_dd_request); its blocks are independent
+          const int regions = solve_dd.is(quda::DD::red_active) && solve_dd.is(quda::DD::black_active) ? 0
+            : (solve_dd.is(quda::DD::red_active) ? 1 : 2);
+          solve_param.dd = quda::block_schwarz_dd_request(
+            QUDA_DD_RED_BLACK, block_dim, regions, 0, 0,
+            solve_dd.is(quda::DD::no_block_hopping) ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE);
+        } else {
+          // the region selection of the time-based DD is its case (see DDTimeCase); the
+          // basic variant has every time slice active, i.e. no region to select, and
+          // the even-odd case describes the same decomposition then (its frozen width
+          // is zero for the basic variant)
+          const int regions = solve_dd.type == QUDA_DD_TIME_BASIC ? static_cast<int>(quda::DDTimeCase::even_odd)
+            : static_cast<int>(solve_dd.time_case);
+          solve_param.dd = quda::block_schwarz_dd_request(QUDA_DD_TIME_EVEN_ODD, block_dim, regions,
+                                                          solve_dd.time_frozen_width, solve_dd.time_offset);
+        }
+      }
+      // the operator of the solve, A, and its adjoint, of which the normal system is
+      // formed
+      const QudaDagType dagger = inv_param.dagger;
+      const QudaDagType dagger_adj = dagger == QUDA_DAG_NO ? QUDA_DAG_YES : QUDA_DAG_NO;
+      // The operator of a preconditioned system is the preconditioned one, and that of
+      // a MATDAG_MAT or MATPCDAG_MATPC system is the composition of two applies of it
+      // (see apply_system).  These are the two things the interface reads from the
+      // solution type as well (see setDiracParam and MatQuda), so the fallback of
+      // apply_A describes the same operator.
+      const bool pc = inv_param.solution_type == QUDA_MATPC_SOLUTION
+        || inv_param.solution_type == QUDA_MATPCDAG_MATPC_SOLUTION;
+      const bool composed = inv_param.solution_type == QUDA_MATDAG_MAT_SOLUTION
+        || inv_param.solution_type == QUDA_MATPCDAG_MATPC_SOLUTION;
+
+      // the fields of the check, in the layout of the fields of the solve
+      quda::ColorSpinorParam cs_param;
+      constructWilsonTestSpinorParam(&cs_param, &inv_param, &gauge_param);
+      // the parity the sites of a preconditioned field have: a single-parity field
+      // of a solve holds the sites of the parity its matpc_type implies (see
+      // impliedParityFromMatPC, which the device fields the interface creates carry
+      // as well), and the projection below classifies the sites with it
+      cs_param.suggested_parity = quda::impliedParityFromMatPC(solve_param.matpc_type);
+      // A x, the source of the system, a projected copy of either of the two (the
+      // applies below take a projected field, see there) and the intermediate of the
+      // two applies a composed system is formed of
+      quda::ColorSpinorField spinorAx(cs_param), spinorSrc(cs_param), spinorProj(cs_param), spinorTmp(cs_param);
+      const int len = vol * spinor_site_size * inv_param.Ls;
+
+      // One step of the operator of the solve, A for a MAT system and A_pc for a MATPC
+      // one, applied to a host field in the normal (QUDA_DAG_NO) and the daggered
+      // (QUDA_DAG_YES) form, with the mass normalization of the system applied.  The
+      // host reference of the branches above forms it wherever that is the operator of
+      // the solve on the active domain of its decomposition (see host_operator) and the
+      // interface forms it otherwise: MatQuda applies one step of the operator of the
+      // solution type as well (see setDiracParam, which turns the two solution types
+      // into whether the fields are preconditioned) and scales its output by the same
+      // factor (see MatQuda), so the two describe the same operator.
+      auto apply_A = [&](void *out, const void *in, QudaDagType dag, bool pc_step) {
+        if (!host_operator) {
+          QudaInvertParam param = solve_param;
+          param.solution_type = pc_step ? QUDA_MATPC_SOLUTION : QUDA_MAT_SOLUTION;
+          param.dagger = dag;
+          // the interface reads its input, so the constness of the host fields of the
+          // check is not part of its interface
+          MatQuda(out, const_cast<void *>(in), &param);
+          return;
+        }
+
+        const int d = dag == QUDA_DAG_YES ? 1 : 0;
+        if (dslash_type == QUDA_TWISTED_MASS_DSLASH) {
+          if (inv_param.twist_flavor == QUDA_TWIST_SINGLET) {
+            if (pc_step)
+              tm_matpc(out, gauge, in, inv_param.kappa, inv_param.mu, inv_param.twist_flavor, inv_param.matpc_type, d,
+                       inv_param.cpu_prec, gauge_param);
+            else
+              tm_mat(out, gauge, in, inv_param.kappa, inv_param.mu, inv_param.twist_flavor, d, inv_param.cpu_prec,
+                     gauge_param);
+          } else if (pc_step) {
+            tm_ndeg_matpc(out, gauge, in, inv_param.kappa, inv_param.mu, inv_param.epsilon, inv_param.matpc_type, d,
+                          inv_param.cpu_prec, gauge_param);
+          } else {
+            tm_ndeg_mat(out, gauge, in, inv_param.kappa, inv_param.mu, inv_param.epsilon, d, inv_param.cpu_prec,
+                        gauge_param);
+          }
+        } else if (dslash_type == QUDA_TWISTED_CLOVER_DSLASH) {
+          if (inv_param.twist_flavor == QUDA_TWIST_SINGLET) {
+            if (pc_step)
+              tmc_matpc(out, gauge, clover, clover_inv, in, inv_param.kappa, inv_param.mu, inv_param.twist_flavor,
+                        inv_param.matpc_type, d, inv_param.cpu_prec, gauge_param);
+            else
+              tmc_mat(out, gauge, clover, in, inv_param.kappa, inv_param.mu, inv_param.twist_flavor, d,
+                      inv_param.cpu_prec, gauge_param);
+          } else if (pc_step) {
+            tmc_ndeg_matpc(out, gauge, clover, clover_inv, in, inv_param.kappa, inv_param.mu, inv_param.epsilon,
+                           inv_param.matpc_type, d, inv_param.cpu_prec, gauge_param);
+          } else {
+            tmc_ndeg_mat(out, gauge, clover, in, inv_param.kappa, inv_param.mu, inv_param.epsilon, d,
+                         inv_param.cpu_prec, gauge_param);
+          }
+        } else if (dslash_type == QUDA_WILSON_DSLASH) {
+          if (pc_step)
+            wil_matpc(out, gauge, in, inv_param.kappa, inv_param.matpc_type, d, inv_param.cpu_prec, gauge_param);
+          else
+            wil_mat(out, gauge, in, inv_param.kappa, d, inv_param.cpu_prec, gauge_param);
+        } else if (dslash_type == QUDA_CLOVER_WILSON_DSLASH) {
+          if (pc_step)
+            clover_matpc(out, gauge, clover, clover_inv, in, inv_param.kappa, inv_param.matpc_type, d,
+                         inv_param.cpu_prec, gauge_param);
+          else
+            clover_mat(out, gauge, clover, in, inv_param.kappa, d, inv_param.cpu_prec, gauge_param);
+        } else {
+          errorQuda("Unsupported dslash_type=%s", get_dslash_str(dslash_type));
+        }
+
+        // the mass normalization of the system, as the branches above and MatQuda apply
+        // it: A by 1/2kappa and the preconditioned A_pc by 1/(2kappa)^2, or by 1/2kappa
+        // as well under the asymmetric normalization
+        if (inv_param.mass_normalization == QUDA_MASS_NORMALIZATION) {
+          ax(pc_step ? 0.25 / (inv_param.kappa * inv_param.kappa) : 0.5 / inv_param.kappa, out, len,
+             inv_param.cpu_prec);
+        } else if (inv_param.mass_normalization == QUDA_ASYMMETRIC_MASS_NORMALIZATION) {
+          ax(0.5 / inv_param.kappa, out, len, inv_param.cpu_prec);
+        }
+      };
+
+      // The operator of the solution_type system applied to a host field: A (MAT), A_pc
+      // (MATPC) or the composition A^dag A (MATDAG_MAT) or A_pc^dag A_pc
+      // (MATPCDAG_MATPC) of two applies of it, which the branches above form the same
+      // way.  The composition is self-adjoint, i.e. its daggered form is the operator
+      // itself (which is why the branches above form it whatever the dagger of the
+      // parameters is), and its intermediate is projected: the operator the solve
+      // applies is the two-step one (Dirac*::MdagM, which attaches the decomposition
+      // of the solve to its temporary and whose two applies zero their inactive
+      // output, see lib/dirac_wilson.cpp), so the reads of the daggered apply from
+      // the inactive sites are the ones of zero, exactly as they are in that
+      // operator.  Where the host reference forms the applies (host_operator) the
+      // projection of the intermediate is what makes them the restricted operator.
+      auto apply_system = [&](void *out, const void *in, QudaDagType dag) {
+        if (composed) {
+          apply_A(spinorTmp.data(), in, QUDA_DAG_NO, pc);
+          if (restricted) projectDDHost(spinorTmp, solve_dd);
+          apply_A(out, spinorTmp.data(), QUDA_DAG_YES, pc);
+        } else {
+          apply_A(out, in, dag, pc);
+        }
+      };
+
+      // The source of the inverted system: A^dag b for the normal system of a solve of
+      // A x = b, b itself otherwise, restricted to the active domain of the
+      // decomposition (the solve holds no source outside of it, see lib/solve.cpp, and
+      // the applies below take a projected field).
+      memcpy(spinorSrc.data(), spinorIn, spinorAx.Bytes());
+      if (restricted) projectDDHost(spinorSrc, solve_dd);
+      if (normal_solve && mat_solution) {
+        // A^dag (P b): the adjoint of the operator of the solve, applied to the
+        // projected source, of which the operator zeroes the inactive sites as well
+        memcpy(spinorProj.data(), spinorSrc.data(), spinorAx.Bytes());
+        apply_A(spinorSrc.data(), spinorProj.data(), dagger_adj, pc);
+        if (restricted) projectDDHost(spinorSrc, solve_dd);
+      }
+
+      // A x, and A^dag (A x) for the normal system: the operator acts on the projected
+      // solution (the solve holds no solution outside of the active domain, see
+      // lib/solve.cpp, and the operator does not read those sites either), and the
+      // intermediate of the normal system is projected as well, exactly as the two
+      // applies of the solve leave it
+      memcpy(spinorProj.data(), spinorOut, spinorAx.Bytes());
+      if (restricted) projectDDHost(spinorProj, solve_dd);
+      apply_system(spinorAx.data(), spinorProj.data(), dagger);
+      if (normal_solve && mat_solution) {
+        if (restricted) projectDDHost(spinorAx, solve_dd);
+        memcpy(spinorProj.data(), spinorAx.data(), spinorAx.Bytes());
+        apply_system(spinorAx.data(), spinorProj.data(), dagger_adj);
+      }
+
+      // r = A x - source, of which the inactive sites of the decomposition are
+      // taken out (the solve holds no solution there): both sides of the ratio
+      // below are restricted to the active domain
+      axpy(-1.0, spinorSrc.data(), spinorAx.data(), len, inv_param.cpu_prec);
+      if (restricted) projectDDHost(spinorAx, solve_dd);
+
+      auto nrm2_solve = norm_2(spinorAx.data(), len, inv_param.cpu_prec);
+      auto src2_solve = norm_2(spinorSrc.data(), len, inv_param.cpu_prec);
+      l2r_solve = sqrt(nrm2_solve / src2_solve);
+      l2r_max = l2r_solve; // the residual of the system the solve inverted
+
+      // its heavy-quark residual, in the convention of the solvers: the per-site
+      // average of ||r||^2/||x||^2, of which the sites outside of the active domain
+      // are taken out (see hq_residual), where the solve holds no solution and the
+      // reduction counts the hard-wired 1.0 instead (see hq_residual_active)
+      auto hq2 = inv_param.cpu_prec == QUDA_DOUBLE_PRECISION ?
+        hq_residual<double>(spinorOut, spinorAx.data(), vol, static_cast<int>(spinor_site_size * inv_param.Ls)) :
+        hq_residual<float>(spinorOut, spinorAx.data(), vol, static_cast<int>(spinor_site_size * inv_param.Ls));
+      hq_solve = sqrt(quda::hq_residual_active(solve_dd, hq2));
+    }
+
+    // The residual of the system the solve inverts, which is the value the caller
+    // checks against the tolerance (see l2r_max): the host reference of the branches
+    // above for a direct solve of the solution_type system over the whole lattice, and
+    // the check above for the two systems that reference does not describe (a normop
+    // solve and a decomposed one).
+    printfQuda("Residuals: (L2 relative) tol %9.6e, QUDA = %9.6e, host = %9.6e; (heavy-quark) tol %9.6e, QUDA = %9.6e\n",
+               inv_param.tol, inv_param.true_res[src_idx], l2r_max, inv_param.tol_hq, inv_param.true_res_hq[src_idx]);
   }
 
-  return {l2r_max, inv_param.tol_hq};
+  return {l2r_max, hq_solve};
 }
 
 double verifyWilsonTypeEigenvector(void *spinor, double _Complex lambda, int i, QudaGaugeParam &gauge_param,

@@ -2,6 +2,7 @@
 target_sources(
   quda_test PRIVATE
   command_line_params.cpp
+  dd_utils.cpp
   face_gauge.cpp
   gauge_utils.cpp
   host_blas.cpp

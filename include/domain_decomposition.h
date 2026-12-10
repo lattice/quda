@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include <quda.h>
 
 #include "declare_enum.h"
@@ -319,6 +321,82 @@ namespace quda
       return frozen_active;                            // frozen region
     }
 
+    /**
+       @brief The fraction of the lattice this decomposition leaves active.
+
+       It is the fraction of the *sites*: the pattern of the time-based DD is a
+       union of whole time slices, so it is the width-weighted fraction of the
+       slices of one period (see time_slice_active), while the blocks of the
+       red-black DD alternate in colour (see DDParam::check), i.e. an active block
+       colour holds half of the sites each.  A decomposition that is not in use,
+       or keeps every site active, returns 1.
+
+       This is the fraction the inactive sites contribute to the MILC heavy-quark
+       residual (see hq_residual_active) and the one the full-lattice residual of a
+       decomposed solve is of the order of the square root of (the inactive sites
+       hold the source and no solution, see solve() in lib/solve.cpp).
+
+       @return The active fraction of the sites, in [0, 1]
+     */
+    double active_fraction() const
+    {
+      if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) {
+        const int T0 = block_dim[DD_TIME_DIM];
+        const int T1 = type == QUDA_DD_TIME_EVEN_ODD ? time_frozen_width : 0;
+        const int pattern_size = 2 * (T0 + T1);
+        if (pattern_size <= 0) return 1.0; // no pattern: every slice is active
+
+        // the region selection, classified as in time_slice_active
+        const bool even_active = time_case != DDTimeCase::odd && time_case != DDTimeCase::omega1;
+        const bool odd_active = time_case != DDTimeCase::even && time_case != DDTimeCase::omega0;
+        const bool frozen_active
+          = time_case == DDTimeCase::omega0 || time_case == DDTimeCase::omega1 || time_case == DDTimeCase::all;
+
+        int active = 0;
+        if (even_active) active += T0;
+        if (frozen_active) active += 2 * T1;
+        if (odd_active) active += T0;
+        return static_cast<double>(active) / pattern_size;
+      }
+
+      if (type == QUDA_DD_RED_BLACK) {
+        // the two block colours alternate, so each of them holds half of the sites
+        const int colours = (is(DD::red_active) ? 1 : 0) + (is(DD::black_active) ? 1 : 0);
+        return 0.5 * colours;
+      }
+
+      return 1.0; // no decomposition
+    }
+
+    /**
+       @brief Whether the operator of this decomposition differs from the
+       undecomposed one, i.e. whether it drops hops.
+
+       Every hop out of the active domain is dropped (the operator only hops within
+       its active regions, see DDTime::doHopping and DDRedBlack::doHopping) and so
+       is the hopping between the blocks of the red-black DD (no_block_hopping,
+       which the solvers request).  Only a decomposition that keeps every site
+       active *and* every hop is the undecomposed operator: the time-based pattern
+       that leaves no slice inactive (the basic variant, or the even-odd one whose
+       selection keeps both regions with an empty frozen region) has adjacent
+       active regions, so a hop between two active slices is never dropped, and a
+       red-black decomposition whose both block colours are active keeps every hop
+       unless no_block_hopping is set.  Spatial hopping that is switched off
+       (DD::no_spatial_hopping) drops hops by definition.
+
+       @return true if the operator drops at least one hop
+     */
+    bool drops_hopping() const
+    {
+      if (is(DD::no_spatial_hopping)) return true; // the spatial hopping is off
+
+      if (type == QUDA_DD_RED_BLACK) return is(DD::no_block_hopping) || active_fraction() < 1.0;
+
+      // the time-based DD (and a decomposition that is not in use, whose fraction
+      // is 1) drops a hop iff a time slice is inactive
+      return (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD) && active_fraction() < 1.0;
+    }
+
     // Checks if this matches to given DDParam
     inline bool match(const DDParam &dd, bool verbose = false) const
     {
@@ -399,6 +477,59 @@ namespace quda
 
     inline bool operator!=(const DDParam &dd) const { return !(*this == dd); }
   };
+
+  /**
+     @brief The MILC heavy-quark residual of a decomposed solve, measured on the
+     active domain of its decomposition.
+
+     HeavyQuarkResidualNorm reduces the per-site ratio ||r(x)||^2/||x(x)||^2 to its
+     average over the sites of the lattice (see HeavyQuarkResidualNorm_ in
+     kernels/reduce_core.cuh).  The ratio is not defined on a site whose solution
+     is zero, where it contributes a hard-wired 1.0 instead, and the fields of a
+     decomposed solve are zero on every inactive site (the operator zeroes its
+     output there and so does every BLAS write, see @ref domain_decomposition):
+     the inactive sites therefore add their fraction of the lattice to the
+     average, i.e. the value a solve of the decomposed operator reports saturates
+     at the square root of the inactive fraction - exactly that for a converged
+     solve, whose active sites contribute nothing - whatever the solve did on the
+     active domain.  Take the inactive sites out and average over the active ones:
+
+       hq_active^2 = (hq^2 - (1 - f)) / f
+
+     with f = DDParam::active_fraction: the sum the average is formed of is the one
+     of the active sites plus the hard-wired 1.0 of every inactive site, so
+     removing the latter and dividing by the active fraction gives the residual of
+     the system the solve inverted.  The subtraction is a difference of two numbers
+     of order 1 - f, so it resolves the squared residual of the active sites,
+     f * hq_active^2, only down to the rounding of that difference, eps * (1 - f)
+     (see the floor below): a converged solve, whose active residual is below it,
+     has no measurable one and is reported as zero, i.e. as converged on the active
+     domain.  Above the floor the arithmetic is accurate to eps / (f * hq_active^2)
+     relative, e.g. to eight digits for an active residual of 1e-8.
+
+     @param[in] dd Decomposition the solve acted on
+     @param[in] hq2 Squared heavy-quark residual of the whole lattice, i.e. the
+                    third entry of quda::blas::HeavyQuarkResidualNorm
+     @return The squared heavy-quark residual of the active domain
+   */
+  inline double hq_residual_active(const DDParam &dd, double hq2)
+  {
+    const double active = dd.active_fraction();
+    if (active >= 1.0) return hq2; // every site is active: nothing to take out
+    if (active <= 0.0) return 0.0; // no active site: no system to measure
+
+    // The rounding of the subtraction is a relative eps of the terms it is formed
+    // of, the inactive fraction of the average and f * hq_active^2, i.e. of order
+    // 1 - f: the difference resolves the active contribution only if it is larger
+    // than eps * (1 - f).  Since hq2 >= 1 - f (the hard-wired 1.0 of the inactive
+    // sites) and the difference is divided by f, this is the floor below: a
+    // converged solve is reported as zero instead of as the rounding noise of the
+    // difference.
+    const double floor = 2.0 * std::numeric_limits<double>::epsilon() * (1.0 - active) / active;
+
+    const double residual = (hq2 - (1.0 - active)) / active;
+    return residual > floor ? residual : 0.0; // the inactive sites can hold the whole average
+  }
 
   // ---------------------------------------------------------------------------
   // The decomposition as the public interface describes it (QudaDDParam in

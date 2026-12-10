@@ -316,18 +316,18 @@ void setInvertParam(QudaInvertParam &inv_param)
                   "--tol-precondition and --maxiter-precondition to precondition the undecomposed solve with the "
                   "block-Schwarz cycles");
 
-      // The solve is the decomposed one, so the two columns invert_test prints
-      // are not both a measure of it: the QUDA one is the residual of the
-      // decomposed operator (the inactive sites hold zero and the residual is
-      // zeroed there, while the source norm is not restricted), the host one
-      // applies the undecomposed operator to a solution that is zero outside of
-      // the active domain and misses the dropped hops, and the heavy-quark one
-      // counts the inactive sites with a hard-wired 1.0 (the heavy-quark reduce
-      // has no domain-decomposition filter).  Say so, since a host residual of
-      // order one is otherwise read as a broken solve, and point at the one
-      // selection this test can verify (the time-based decomposition whose pattern
-      // has no frozen region, see --dd-frozen-width) and at the decomposition-aware
-      // test.
+      // The solve is the decomposed (block-only) one, so the whole-lattice host
+      // reference --verify forms of the solution_type system is not a measure of it:
+      // it applies the undecomposed operator to a solution that is zero outside of
+      // the active domain and misses the dropped hops, i.e. it is of the order of the
+      // square root of the inactive fraction of the source by construction.  --verify
+      // therefore forms the system the solve actually inverted itself - A x - P b
+      // over the active domain, with its host operator on the projected fields (see
+      // verifyWilsonTypeInversion) - and reports that residual in its "host" column,
+      // which is what its assertions check, together with the heavy-quark residual of
+      // the same domain.  Point at the one selection of this test whose operator is
+      // the undecomposed one, where the whole-lattice reference and the checked
+      // residual are the same system.
       //
       // --dd-regions 0 with a zero frozen width keeps every slice active, since the
       // even and the odd regions are then adjacent and every hop is kept (see
@@ -342,9 +342,9 @@ void setInvertParam(QudaInvertParam &inv_param)
       if (identity) {
         active = dd_schwarz_type == QUDA_DD_NO
           ? "--dd-regions 0 with the inferred time-based decomposition (whose frozen regions are empty) keeps every "
-            "slice active and every hop, so the operator is the undecomposed one and the two columns must agree"
+            "slice active and every hop, so the operator is the undecomposed one"
           : "--dd-regions 0 leaves every time slice active and keeps every hop (the pattern has no frozen region), so "
-            "the operator is the undecomposed one and the two columns must agree";
+            "the operator is the undecomposed one";
       } else if (time_dd) {
         active = "every region selection of this (time-based) decomposition leaves the frozen slices inactive and "
                  "drops the hops into them, so the operator is decomposed: only --dd-frozen-width 0 with "
@@ -353,13 +353,14 @@ void setInvertParam(QudaInvertParam &inv_param)
         active = "the red-black decomposition always switches the hopping between its blocks off (see "
                  "block_schwarz_dd_request), so no region selection of it leaves the operator undecomposed";
       }
-      warningQuda("the solve inverts the decomposed operator, so --verify cannot validate it unless the selection "
-                  "leaves the operator undecomposed: the QUDA residual is measured against the undecomposed source "
-                  "norm and the host one applies the full-lattice dslash to a solution that is zero outside the "
-                  "active domain, i.e. it is of the order of the square root of the inactive fraction of the source "
-                  "by construction (and the heavy-quark column is exactly that constant, since its reduction has "
-                  "no domain-decomposition filter); %s; the decomposition-aware check is invert_test's --verify "
-                  "counterpart tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
+      warningQuda("the solve is the decomposed (block-only) solve: the solve inverts the operator of its decomposition, "
+                  "i.e. the operator of the solution_type system restricted to the active domain of the decomposition; "
+                  "%s; --verify forms the residual of exactly that system with the host operator on the fields projected "
+                  "onto the same domain and checks it (see the --verify note of verifyWilsonTypeInversion), so its host "
+                  "column is the residual of the system the solve inverted - the whole-lattice residual of the "
+                  "solution_type system, which is of the order of the square root of the inactive fraction of the "
+                  "source and not a measure of the solve, is not what it reports; the decomposition-aware counterpart "
+                  "is tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
                   active);
     }
 

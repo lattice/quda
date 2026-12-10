@@ -499,14 +499,26 @@
      pattern does not cut - stay coupled and solve one system.  A decomposed solve
      therefore has to be checked against
      the system it solves, i.e. with the residual restricted to the decomposed
-     domain (the projected residual), the way `dd_invert_test` does, and not with
-     the host-side reference of `invert_test`, which solves the undecomposed
-     system: its residual is the part of the undecomposed one that lies outside
-     the active domain, i.e. of the order of the square root of the inactive
-     fraction of the source, and its heavy-quark column is exactly that constant
-     (the heavy-quark reduction has no domain-decomposition filter), so a host
-     residual of order one is the expected result of such a run and not a failed
-     solve.
+     domain (the projected residual), the way `dd_invert_test` does; the residual
+     columns of the solve itself are measured there too: the block-Schwarz cycles
+     report the heavy-quark residual of their active domain rather than the
+     saturated full-lattice one (see `quda::hq_residual_active`), and
+     `invert_test --verify` reproduces it next to the residual of the same system.
+     The host-side reference of `invert_test --verify` forms that residual itself:
+     it applies its host operator - the one of the branches of
+     `verifyWilsonTypeInversion`, which drops no hop - to the fields projected onto
+     the active domain of the decomposition, where it is the restricted operator of
+     the solve (the hops it keeps that the solve drops lead into the sites that
+     hold zero), and it takes the inactive sites out of the heavy-quark residual
+     with `quda::hq_residual_active` (see `host_operator` and `projectDDHost`).  The
+     "host" column of `invert_test --verify` is therefore the residual of the system
+     the solve inverted, and the host value is a whole-lattice one only where the
+     solve inverts the whole-lattice system.  The one decomposition whose operator
+     no apply of the coupled host operator forms is the red-black one whose two
+     block colours are active: it drops the hops between its blocks, i.e. between
+     two active sites, so the check forms its system through the interface (with the
+     decomposition attached, see `QudaInvertParam::dd` and `MatQuda`) instead, which
+     is the operator of the solve but not an independent host reference.
 
      To decompose the operator instead of the solver, use the dslash test, e.g.
      `./dslash_test --dd-red-black 1 --dd-block-size 4 8 8 8 --dim 8 16 16 16`.

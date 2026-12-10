@@ -384,7 +384,11 @@ namespace quda
     std::vector<real_t> heavy_quark_res(b.size(), 0.0); // heavy quark residual
     if (use_heavy_quark_res) {
       auto hq = blas::HeavyQuarkResidualNorm(x, r);
-      for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq[i][2]);
+      // A decomposed solve measures its heavy-quark residual on the active domain,
+      // where its system lives: the inactive sites hold no solution, and their
+      // hard-wired 1.0 would saturate the value at the inactive fraction whatever
+      // the solve does there (see hq_residual_active)
+      for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq_residual_active(x[i].DD(), hq[i][2]));
     }
 
     int resIncrease = 0;
@@ -462,7 +466,8 @@ namespace quda
 
         if (use_heavy_quark_res) {
           auto hq = blas::HeavyQuarkResidualNorm(x, r);
-          for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq[i][2]);
+          // the same domain as the reported residual (see hq_residual_active)
+          for (auto i = 0u; i < b.size(); i++) heavy_quark_res[i] = sqrt(hq_residual_active(x[i].DD(), hq[i][2]));
         }
 
         // break-out check if we have reached the limit of the precision
@@ -509,7 +514,9 @@ namespace quda
       auto hq = blas::HeavyQuarkResidualNorm(x, r);
       for (auto i = 0u; i < b.size(); i++) {
         param.true_res[i] = sqrt(true_r2[i] / b2[i]);
-        param.true_res_hq[i] = sqrt(hq[i][2]);
+        // the heavy-quark residual of the decomposed system, like the iterated one
+        // (see hq_residual_active): x and r still carry the decomposition here
+        param.true_res_hq[i] = sqrt(hq_residual_active(x[i].DD(), hq[i][2]));
       }
     }
 
