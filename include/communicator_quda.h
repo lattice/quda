@@ -368,7 +368,9 @@ namespace quda
 
               } // on the same node
             } else {
-              peer2peer_enabled[dir][dim] = true;
+              // Honor emulated island boundaries before validating Fabric reachability.
+              peer2peer_enabled[dir][dim]
+                = test_p2p_island < 0 || test_p2p_neighbor_islands[neighbor_rank] == test_p2p_island;
             }
           }   // different dimensions - x, y, z, t
         }     // different directions - forward/backward
