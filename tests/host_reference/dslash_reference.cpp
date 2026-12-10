@@ -222,9 +222,8 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
   double l2r_max = 0.0;
   // The residual of the system the solve inverts and its heavy-quark residual (the
   // check at the end of the non-multishift workflow below): the values of the host
-  // reference itself unless the solve inverts a system other than the one the
-  // solution_type describes, or acts on the active domain of a decomposition, where
-  // the host reference is not the one of the system the solve inverted.
+  // reference itself unless the solve acts on the active domain of a decomposition,
+  // where that reference is not the one of the system the solve inverted.
   double l2r_solve = 0.0, hq_solve = inv_param.tol_hq;
   if (multishift > 1) {
 
@@ -458,15 +457,25 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
 
     // The host residual above is the one of the system the solution_type describes,
     // over the whole lattice, which is what the host reference of the branches above
-    // checks.  A solve does not always invert that system, and never over the whole
-    // lattice when it is decomposed:
+    // checks: it is formed from the solution the solve returned with the host operator
+    // routines of the tests (see wil_matpc and the other host operator routines of the
+    // branches), so it is a value the host code computed.  A solve does not always
+    // invert that system, and never over the whole lattice when it is decomposed:
     //
     //   * a normop solve of a system A x = b inverts the normal system
     //     A^dag A x = A^dag b instead (the source is transformed first, see
-    //     lib/solve.cpp), and the residual QUDA reports (QudaInvertParam::true_res,
-    //     the value the host one is compared to) is the one of that system: it is not
-    //     the residual of A x = b, which the inverse of A^dag amplifies in the worst
-    //     case, and
+    //     lib/solve.cpp), while the residual above is the one of A x = b, which the
+    //     inverse of A^dag amplifies in the worst case (the tolerance of the tests
+    //     allows for it, see the is_normal_residual factor of invert_test_gtest.hpp).
+    //     The residual QUDA reports (QudaInvertParam::true_res, the value the host one
+    //     is printed next to) is the one of the normal system, i.e. the two are not the
+    //     same quantity for a normop solve: reproducing the normal system here would
+    //     make the host column the residual of the operator of the solve itself, which
+    //     the solve computes as well, i.e. the host check would agree with QUDA by
+    //     construction instead of checking it with its own operator.  The check below
+    //     therefore leaves the host value of a solve that is not decomposed alone, and
+    //     a normop solve that is decomposed is checked like any other decomposed solve
+    //     (with the normal system of the restricted operator, see below), and
     //   * a decomposed solve inverts the operator restricted to the active domain of
     //     its decomposition, where the two systems differ as well: the solution of the
     //     restricted system is zero outside of the domain, so the whole-lattice
@@ -483,9 +492,9 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     // outside: the hops the reference keeps that the solve drops then lead into zero.
     // This is what the projection of the fields of the check below is for, and it is
     // also how the operator of the solve reads its input: the hops it drops make the
-    // inactive sites irrelevant.  A normop solve of a system A x = b therefore takes
-    // the two applies of its operator, A^dag (A x) against A^dag b, with the
-    // intermediate projected: the two applies of the solve form the restricted
+    // inactive sites irrelevant.  A decomposed normop solve of a system A x = b takes
+    // the two applies of its restricted operator, A^dag (P A (P x)) against A^dag (P b),
+    // with the intermediate projected: the two applies of the solve form the restricted
     // composition by keeping their intermediate zero outside of the domain as well
     // (see lib/solve.cpp).
     //
@@ -542,13 +551,15 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     // colours are active, whose blocks are independent of each other), in which case
     // there is no site to take out.
     const bool restricted = solve_dd.active_fraction() < 1.0;
-    // The two systems the check below describes, i.e. the ones the host reference of
-    // the branches above is not the one of: the normal system a normop solve inverts
-    // (the source transform of solve()) and the system a decomposed solve inverts on
-    // the active domain of its decomposition.  Every other solve inverts the
-    // solution_type system over the whole lattice, which is what the branches above
-    // reference, so the check would only replace their value by the same one.
-    const bool solve_check = single_solve && (decomposed || (normal_solve && mat_solution));
+    // The system the check below describes, i.e. the one the host reference of the
+    // branches above is not the one of: the system a decomposed solve inverts on the
+    // active domain of its decomposition.  Every solve that is not decomposed keeps
+    // its host value, i.e. the value the branches formed with their host operator from
+    // the solution the solve returned (the system of the solution_type, see above):
+    // the check below would report the residual of the operator of the solve itself
+    // there instead - for a normop solve the one of the normal system, which the solve
+    // computes as well - and not a residual the host formed with its own operator.
+    const bool solve_check = single_solve && decomposed;
 
     // Whether the host reference of the branches above is the operator of the solve on
     // the active domain of its decomposition, i.e. whether the check below can form
@@ -805,9 +816,10 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
 
     // The residual of the system the solve inverts, which is the value the caller
     // checks against the tolerance (see l2r_max): the host reference of the branches
-    // above for a direct solve of the solution_type system over the whole lattice, and
-    // the check above for the two systems that reference does not describe (a normop
-    // solve and a decomposed one).
+    // above for a solve of the solution_type system over the whole lattice (its host
+    // value, computed with the host operator routines from the solution the solve
+    // returned), and the check above for the system a decomposed solve inverts on the
+    // active domain of its decomposition.
     printfQuda("Residuals: (L2 relative) tol %9.6e, QUDA = %9.6e, host = %9.6e; (heavy-quark) tol %9.6e, QUDA = %9.6e\n",
                inv_param.tol, inv_param.true_res[src_idx], l2r_max, inv_param.tol_hq, inv_param.true_res_hq[src_idx]);
   }

@@ -162,6 +162,8 @@ void popOutputPrefix()
 
 char *getPrintBuffer() { return buffer_; }
 
+size_t getPrintBufferSize() { return MAX_BUFFER_SIZE; }
+
 const char *getOmpThreadStr()
 {
   static std::string omp_thread_string;

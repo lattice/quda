@@ -513,7 +513,16 @@
      with `quda::hq_residual_active` (see `host_operator` and `projectDDHost`).  The
      "host" column of `invert_test --verify` is therefore the residual of the system
      the solve inverted, and the host value is a whole-lattice one only where the
-     solve inverts the whole-lattice system.  The one decomposition whose operator
+     solve inverts the whole-lattice system.  It is the host reference of the
+     branches of `verifyWilsonTypeInversion` itself - the host operator applied to
+     the solution the solve returned, i.e. a value the host code computes - wherever
+     the solve is not decomposed, and that includes a normop solve: it inverts the
+     normal system `A^dag A x = A^dag b` of its system `A x = b` over the whole
+     lattice, and the check would form that very system, i.e. the residual of the
+     operator of the solve itself - the one the solve reports as
+     `QudaInvertParam::true_res`, the value the column is the independent reference
+     of - rather than the residual of `A x = b` the branches compute with their host
+     operator.  The one decomposition whose operator
      no apply of the coupled host operator forms is the red-black one whose two
      block colours are active: it drops the hops between its blocks, i.e. between
      two active sites, so the check forms its system through the interface (with the

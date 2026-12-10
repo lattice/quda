@@ -82,6 +82,19 @@ bool getRankVerbosity();
 char *getPrintBuffer();
 
 /**
+   @brief The size of the buffer getPrintBuffer() returns, in bytes.
+
+   printfQuda and warningQuda format their message into that buffer in a multi-GPU
+   build (see printfQudaImpl), so a message of this size or more does not fit it and
+   is truncated: the formatting has to be bounded by it, since writing past the end
+   of the buffer corrupts what follows it in memory.  The buffer holds the message
+   only - the output prefix and the "WARNING: " marker are written separately.
+
+   @return The size of the print buffer in bytes
+ */
+size_t getPrintBufferSize();
+
+/**
    @brief Returns a string of the form
    ",omp_threads=$OMP_NUM_THREADS", which can be used for storing the
    number of OMP threads for CPU functions recorded in the tune cache.
@@ -113,10 +126,13 @@ namespace quda
     template <typename... Args> inline void printfQudaImpl(const char *fmt, Args &&...args)
     {
 #ifdef MULTI_GPU
+      // The message is built in the fixed print buffer: bound the formatting by its
+      // size (a longer message is truncated), since writing past the end of the
+      // buffer corrupts what follows it in memory (see getPrintBufferSize).
       if constexpr (sizeof...(Args) == 0) {
-        sprintf(getPrintBuffer(), "%s", fmt);
+        snprintf(getPrintBuffer(), getPrintBufferSize(), "%s", fmt);
       } else {
-        sprintf(getPrintBuffer(), fmt, printf_arg(std::forward<Args>(args))...);
+        snprintf(getPrintBuffer(), getPrintBufferSize(), fmt, printf_arg(std::forward<Args>(args))...);
       }
       if (getRankVerbosity()) {
         fprintf(getOutputFile(), "%s", getOutputPrefix());
@@ -138,10 +154,12 @@ namespace quda
     {
       if (getVerbosity() > QUDA_SILENT) {
 #ifdef MULTI_GPU
+        // as in printfQudaImpl: the formatting is bounded by the print buffer, so a
+        // message longer than it is truncated rather than overrunning it
         if constexpr (sizeof...(Args) == 0) {
-          sprintf(getPrintBuffer(), "%s", fmt);
+          snprintf(getPrintBuffer(), getPrintBufferSize(), "%s", fmt);
         } else {
-          sprintf(getPrintBuffer(), fmt, printf_arg(std::forward<Args>(args))...);
+          snprintf(getPrintBuffer(), getPrintBufferSize(), fmt, printf_arg(std::forward<Args>(args))...);
         }
         if (getRankVerbosity()) {
           fprintf(getOutputFile(), "%sWARNING: ", getOutputPrefix());

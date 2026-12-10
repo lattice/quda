@@ -321,8 +321,9 @@ void setInvertParam(QudaInvertParam &inv_param)
       // it applies the undecomposed operator to a solution that is zero outside of
       // the active domain and misses the dropped hops, i.e. it is of the order of the
       // square root of the inactive fraction of the source by construction.  --verify
-      // therefore forms the system the solve actually inverted itself - A x - P b
-      // over the active domain, with its host operator on the projected fields (see
+      // therefore forms the system the solve actually inverted itself - A x = P b over
+      // the active domain, or its normal system A^dag A x = A^dag (P b) for a normop
+      // solve, with its host operator on the projected fields (see
       // verifyWilsonTypeInversion) - and reports that residual in its "host" column,
       // which is what its assertions check, together with the heavy-quark residual of
       // the same domain.  Point at the one selection of this test whose operator is
@@ -353,15 +354,18 @@ void setInvertParam(QudaInvertParam &inv_param)
         active = "the red-black decomposition always switches the hopping between its blocks off (see "
                  "block_schwarz_dd_request), so no region selection of it leaves the operator undecomposed";
       }
-      warningQuda("the solve is the decomposed (block-only) solve: the solve inverts the operator of its decomposition, "
-                  "i.e. the operator of the solution_type system restricted to the active domain of the decomposition; "
-                  "%s; --verify forms the residual of exactly that system with the host operator on the fields projected "
-                  "onto the same domain and checks it (see the --verify note of verifyWilsonTypeInversion), so its host "
-                  "column is the residual of the system the solve inverted - the whole-lattice residual of the "
-                  "solution_type system, which is of the order of the square root of the inactive fraction of the "
-                  "source and not a measure of the solve, is not what it reports; the decomposition-aware counterpart "
-                  "is tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
+      // NB: printfQuda and warningQuda format the message into a fixed buffer in a
+      // multi-GPU build (MAX_BUFFER_SIZE, see getPrintBufferSize), so the note is
+      // split over two calls: as a single message it would overrun that buffer.
+      warningQuda("the solve is the decomposed (block-only) solve: it inverts the operator of its decomposition, i.e. "
+                  "the operator of the solution_type system restricted to the active domain of the decomposition; %s",
                   active);
+      warningQuda("--verify forms the residual of the system the solve inverted itself - the solution_type operator "
+                  "restricted to the active domain, or its normal system for a normop solve, applied by the host "
+                  "reference to the fields projected onto the same domain (see verifyWilsonTypeInversion) - and not the "
+                  "whole-lattice residual of the solution_type system, which is of the order of the square root of the "
+                  "inactive fraction of the source and not a measure of the solve; the decomposition-aware counterpart "
+                  "is tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator");
     }
 
     // The frozen width is the pattern parameter of the time-based decomposition
