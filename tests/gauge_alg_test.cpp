@@ -64,15 +64,14 @@ struct GaugeAlgTest : public ::testing::TestWithParam<test_t> {
     auto a0 = std::abs(a[0] - b[0]);
     auto a1 = std::abs(a[1] - b[1]);
     auto a2 = std::abs(a[2] - b[2]);
-    real_t prec_val = 1.0e-5;
-    if (precision == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
+    // gauge fixing rounds every link on each of up to gf_maxiter iterations
+    real_t prec_val = U->toleranceSU3() * std::sqrt(static_cast<double>(gf_maxiter));
     return ((a0 < prec_val) && (a1 < prec_val) && (a2 < prec_val));
   }
 
   bool CheckDeterminant(complex_t &detu)
   {
-    real_t prec_val = 5e-8;
-    if (precision == QUDA_DOUBLE_PRECISION) prec_val = gf_tolerance * 1e2;
+    real_t prec_val = U->toleranceSU3();
     return (std::abs(real_t(1.0) - detu.real()) < prec_val && std::abs(detu.imag()) < prec_val);
   }
 
@@ -262,6 +261,7 @@ struct GaugeAlgTest : public ::testing::TestWithParam<test_t> {
 
     QudaGaugeParam gauge_param = newQudaGaugeParam();
     setWilsonGaugeParam(gauge_param);
+    gauge_param.t_boundary = QUDA_PERIODIC_T;
 
     std::array<void *, 4> cpu_gauge;
     for (int dir = 0; dir < 4; dir++) { cpu_gauge[dir] = safe_malloc(V * gauge_site_size * gauge_param.cpu_prec); }
@@ -399,6 +399,7 @@ int main(int argc, char **argv)
 
   QudaGaugeParam gauge_param = newQudaGaugeParam();
   setWilsonGaugeParam(gauge_param);
+  gauge_param.t_boundary = QUDA_PERIODIC_T;
 
   // a bare --load-gauge also takes the host path, so that constructHostGaugeInputField reports it
   host_gauge_input = !gauge_input.empty() || !latfile.empty();
