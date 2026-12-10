@@ -869,7 +869,7 @@ int openQCD_qudaIndexIup(const int *x, const int mu)
 double openQCD_qudaNorm(void *h_in)
 {
   ColorSpinorField *in = reinterpret_cast<ColorSpinorField *>(openQCD_qudaH2D(h_in));
-  double norm2 = in_comm() ? blas::norm2(*in) : 0.0;
+  double norm2 = in_comm() ? static_cast<double>(blas::norm2(*in)) : 0.0;
   openQCD_qudaSpinorFree((void**) &in);
   if (!qudaState.init.two_grids_equal) {
     MPI_Bcast(&norm2, 1, MPI_DOUBLE, 0, qudaState.layout.world_comm);
@@ -878,7 +878,7 @@ double openQCD_qudaNorm(void *h_in)
 }
 
 double openQCD_qudaNorm_NoLoads(void *d_in) {
-  double norm2 = in_comm() ? blas::norm2(*reinterpret_cast<ColorSpinorField *>(d_in)) : 0.0;
+  double norm2 = in_comm() ? static_cast<double>(blas::norm2(*reinterpret_cast<ColorSpinorField *>(d_in))) : 0.0;
   if (!qudaState.init.two_grids_equal) {
     MPI_Bcast(&norm2, 1, MPI_DOUBLE, 0, qudaState.layout.world_comm);
   }
@@ -1192,7 +1192,9 @@ static void openQCD_qudaSolverUpdate(void *param_)
     param->mu = dp.mu;
     if (fabs(param->mu) > 0.0) {
     	param->twist_flavor = QUDA_TWIST_SINGLET;
-    	param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+    	param->dslash_type = param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+    } else {
+    	param->dslash_type = param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
     }
 
     QudaInvertParam *mg_inv_param = additional_prop->mg_param->invert_param;
@@ -1202,7 +1204,9 @@ static void openQCD_qudaSolverUpdate(void *param_)
     
     if (fabs(mg_inv_param->mu) > 0.0) {
     	mg_inv_param->twist_flavor = QUDA_TWIST_SINGLET;
-    	mg_inv_param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+    	mg_inv_param->dslash_type = mg_inv_param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+    } else {
+    	mg_inv_param->dslash_type = mg_inv_param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
     }
   }
 
@@ -1210,12 +1214,9 @@ static void openQCD_qudaSolverUpdate(void *param_)
     if (param->clover_csw == 0.0) {
       WITH_COMM(logQuda(QUDA_VERBOSE, "Deallocating Clover field in QUDA ...\n"));
       openQCD_qudaCloverFree();
-      qudaState.swd_ud_rev = 0;
-      qudaState.swd_ad_rev = 0;
-      qudaState.swd_kappa = 0.0;
-      qudaState.swd_su3csw = 0.0;
-      qudaState.swd_u1csw = 0.0;
-      qudaState.swd_qhat = 0;
+      /* store the current parameters, otherwise the clover field (and the MG)
+         would be considered out of date before every solve */
+      clover_field_set_revision();
     } else {
       if (qudaState.layout.flds_parms().gauge == OPENQCD_GAUGE_SU3) {
         /**
@@ -1294,6 +1295,66 @@ static void openQCD_qudaSolverUpdate(void *param_)
 }
 
 
+/**
+ * @brief      Reads the parameters of an eigensolver from a section of the
+ *             input file. Used for the [Eigensolver <id>] sections and for
+ *             the [Solver <id> Multigrid Level <i> Eigensolver] sections.
+ *
+ * @param[in]  kv       The key-value store of the input file
+ * @param[in]  section  The section
+ * @param      param    The eigensolver parameters
+ */
+static void openQCD_readEigParam(KeyValueStore &kv, const std::string &section, QudaEigParam *param)
+{
+  param->eig_type = kv.get<QudaEigType>(section, "eig_type", param->eig_type);
+  param->use_poly_acc = kv.get<QudaBoolean>(section, "use_poly_acc", param->use_poly_acc);
+  param->poly_deg = kv.get<int>(section, "poly_deg", param->poly_deg);
+  param->a_min = kv.get<double>(section, "a_min", param->a_min);
+  param->a_max = kv.get<double>(section, "a_max", param->a_max);
+  param->preserve_deflation = kv.get<QudaBoolean>(section, "preserve_deflation", param->preserve_deflation);
+  /*param->*preserve_deflation_space = kv.get<void>(section, *"*preserve_deflation_space", param->preserve_deflation_space);*/
+  param->preserve_evals = kv.get<QudaBoolean>(section, "preserve_evals", param->preserve_evals);
+  param->use_dagger = kv.get<QudaBoolean>(section, "use_dagger", param->use_dagger);
+  param->use_norm_op = kv.get<QudaBoolean>(section, "use_norm_op", param->use_norm_op);
+  param->use_pc = kv.get<QudaBoolean>(section, "use_pc", param->use_pc);
+  param->use_eigen_qr = kv.get<QudaBoolean>(section, "use_eigen_qr", param->use_eigen_qr);
+  param->compute_svd = kv.get<QudaBoolean>(section, "compute_svd", param->compute_svd);
+  param->compute_gamma5 = kv.get<QudaBoolean>(section, "compute_gamma5", param->compute_gamma5);
+  param->require_convergence = kv.get<QudaBoolean>(section, "require_convergence", param->require_convergence);
+  param->spectrum = kv.get<QudaEigSpectrumType>(section, "spectrum", param->spectrum);
+  param->n_ev = kv.get<int>(section, "n_ev", param->n_ev);
+  param->n_kr = kv.get<int>(section, "n_kr", param->n_kr);
+  param->n_conv = kv.get<int>(section, "n_conv", param->n_conv);
+  param->n_ev_deflate = kv.get<int>(section, "n_ev_deflate", param->n_ev_deflate);
+  param->tol = kv.get<double>(section, "tol", param->tol);
+  param->qr_tol = kv.get<double>(section, "qr_tol", param->qr_tol);
+  param->check_interval = kv.get<int>(section, "check_interval", param->check_interval);
+  param->max_restarts = kv.get<int>(section, "max_restarts", param->max_restarts);
+  param->batched_rotate = kv.get<int>(section, "batched_rotate", param->batched_rotate);
+  param->block_size = kv.get<int>(section, "block_size", param->block_size);
+  param->compute_evals_batch_size = kv.get<int>(section, "compute_evals_batch_size", param->compute_evals_batch_size);
+  param->max_ortho_attempts = kv.get<int>(section, "max_ortho_attempts", param->max_ortho_attempts);
+  param->ortho_block_size = kv.get<int>(section, "ortho_block_size", param->ortho_block_size);
+  param->arpack_check = kv.get<QudaBoolean>(section, "arpack_check", param->arpack_check);
+  strcpy(param->QUDA_logfile, kv.get<std::string>(section, "QUDA_logfile", param->QUDA_logfile).c_str());
+  strcpy(param->arpack_logfile, kv.get<std::string>(section, "arpack_logfile", param->arpack_logfile).c_str());
+
+  param->nk = kv.get<int>(section, "nk", param->nk);
+  param->np = kv.get<int>(section, "np", param->np);
+  param->import_vectors = kv.get<QudaBoolean>(section, "import_vectors", param->import_vectors);
+  param->cuda_prec_ritz = kv.get<QudaPrecision>(section, "cuda_prec_ritz", param->cuda_prec_ritz);
+  param->mem_type_ritz = kv.get<QudaMemoryType>(section, "mem_type_ritz", param->mem_type_ritz);
+  param->location = kv.get<QudaFieldLocation>(section, "location", param->location);
+  param->run_verify = kv.get<QudaBoolean>(section, "run_verify", param->run_verify);
+  /*strcpy(param->vec_infile, kv.get<std::string>(section, "vec_infile", param->vec_infile).c_str());*/
+  /*strcpy(param->vec_outfile, kv.get<std::string>(section, "vec_outfile", param->vec_outfile).c_str());*/
+  param->vec_outfile[0] = '\0';
+  param->vec_infile[0] = '\0';
+  param->save_prec = kv.get<QudaPrecision>(section, "save_prec", param->save_prec);
+  param->io_parity_inflate = kv.get<QudaBoolean>(section, "io_parity_inflate", param->io_parity_inflate);
+  param->extlib_type = kv.get<QudaExtLibType>(section, "extlib_type", param->extlib_type);
+}
+
 static void *openQCD_qudaSolverReadIn(int id)
 {
   int my_rank;
@@ -1306,6 +1367,7 @@ static void *openQCD_qudaSolverReadIn(int id)
   QudaInvertParam *param = new QudaInvertParam(newQudaInvertParam());
   QudaInvertParam *invert_param_mg = new QudaInvertParam(newQudaInvertParam());
   QudaMultigridParam *multigrid_param = new QudaMultigridParam(newQudaMultigridParam());
+  QudaEigParam *mg_eig_param[QUDA_MAX_MG_LEVEL] = {};
   std::string section = "Solver " + std::to_string(id);
 
   /* Some default settings */
@@ -1333,7 +1395,9 @@ static void *openQCD_qudaSolverReadIn(int id)
   param->mu = dp.mu;
   if( fabs(param->mu) > 0.0 ) {
         param->twist_flavor = QUDA_TWIST_SINGLET;
-        param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+  } else {
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
   }
 
   if (my_rank == 0 && id != -1) {
@@ -1509,6 +1573,12 @@ static void *openQCD_qudaSolverReadIn(int id)
       invert_param_mg->gamma_basis = QUDA_DEGRAND_ROSSI_GAMMA_BASIS;
       invert_param_mg->dirac_order = QUDA_DIRAC_ORDER;
 
+      /* the multigrid is always set up on the full operator, also when the
+         outer solver works on the even-odd preconditioned system
+         (solve_type = QUDA_DIRECT_PC_SOLVE) */
+      invert_param_mg->solve_type = QUDA_DIRECT_SOLVE;
+      invert_param_mg->solution_type = QUDA_MAT_SOLUTION;
+
       multigrid_param->n_level = kv.get<int>(mg_section, "n_level", multigrid_param->n_level, true);
       multigrid_param->setup_type = kv.get<QudaSetupType>(mg_section, "setup_type", multigrid_param->setup_type);
       multigrid_param->pre_orthonormalize
@@ -1634,6 +1704,17 @@ static void *openQCD_qudaSolverReadIn(int id)
         multigrid_param->mu_factor[i] = kv.get<double>(subsection, "mu_factor", multigrid_param->mu_factor[i]);
         multigrid_param->transfer_type[i]
           = kv.get<QudaTransferType>(subsection, "transfer_type", multigrid_param->transfer_type[i]);
+
+        /* eigensolver of the level, e.g. for the deflation of the coarsest level */
+        if (multigrid_param->use_eig_solver[i] == QUDA_BOOLEAN_TRUE) {
+          std::string eig_section = subsection + " Eigensolver";
+          if (!kv.section_exists(eig_section)) {
+            WITH_COMM(errorQuda("Eigensolver section \"%s\" in file %s does not exist.", eig_section.c_str(),
+                                qudaState.infile));
+          }
+          mg_eig_param[i] = new QudaEigParam(newQudaEigParam());
+          openQCD_readEigParam(kv, eig_section, mg_eig_param[i]);
+        }
       }
     }
   }
@@ -1643,6 +1724,22 @@ static void *openQCD_qudaSolverReadIn(int id)
   MPI_Bcast((void *)invert_param_mg, sizeof(*invert_param_mg), MPI_BYTE, 0, qudaState.layout.world_comm);
   MPI_Bcast((void *)multigrid_param, sizeof(*multigrid_param), MPI_BYTE, 0, qudaState.layout.world_comm);
   multigrid_param->invert_param = invert_param_mg;
+
+  /**
+   * The eigensolver parameters of the multigrid levels are separate structs.
+   * The pointers copied by the broadcast above are valid only on rank 0, so
+   * the structs are broadcast one by one and the pointers are set on every
+   * rank (nullptr for the levels without eigensolver).
+   */
+  for (int i = 0; i < QUDA_MAX_MG_LEVEL; i++) {
+    if (param->inv_type_precondition == QUDA_MG_INVERTER && i < multigrid_param->n_level
+        && multigrid_param->use_eig_solver[i] == QUDA_BOOLEAN_TRUE) {
+      if (mg_eig_param[i] == nullptr) { mg_eig_param[i] = new QudaEigParam(newQudaEigParam()); }
+      MPI_Bcast((void *)mg_eig_param[i], sizeof(*mg_eig_param[i]), MPI_BYTE, 0, qudaState.layout.world_comm);
+      mg_eig_param[i]->invert_param = nullptr; /* not used by the multigrid */
+    }
+    multigrid_param->eig_param[i] = mg_eig_param[i];
+  }
 
   /**
    * We need a void* to store the multigrid_param (QudaMultigridParam) struct,
@@ -1722,7 +1819,9 @@ void openQCD_qudaDw(double mu, void *src, void *dst)
   param->mu = -mu;
   if( fabs(param->mu) > 0.0 ) {
         param->twist_flavor = QUDA_TWIST_SINGLET;
-        param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+  } else {
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
   }
 
   if (!openQCD_qudaInvertParamCheck(param)) {
@@ -1758,7 +1857,9 @@ void openQCD_qudaDw_NoLoads(double mu, void *d_in, void *d_out)
   param->mu = -mu;
   if( fabs(param->mu) > 0.0 ) {
         param->twist_flavor = QUDA_TWIST_SINGLET;
-        param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+  } else {
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
   }
 
   if (!openQCD_qudaInvertParamCheck(param)) {
@@ -1891,6 +1992,59 @@ double openQCD_qudaInvert(int id, double mu, void* source, void* solution, int *
   return residual;
 }
 
+/**
+ * @brief      Relative residual |b - D x|/|b| of the full (unpreconditioned)
+ *             system, computed in double precision on the GPU.
+ *
+ * @details    With solve_type QUDA_DIRECT_PC_SOLVE or QUDA_NORMOP_PC_SOLVE the
+ *             outer solver works on the even-odd preconditioned system and
+ *             the true residual reported by QUDA is the one of that system.
+ *             This function recomputes it on the full system, so that the
+ *             residual returned to openQxD does not depend on the solve type.
+ *             Must be called only on the ranks in the QUDA communicator.
+ *
+ * @param      h_x    Solution (host field in QUDA layout, full lattice)
+ * @param      h_b    Source (host field in QUDA layout, full lattice)
+ * @param      param  The solver parameters (solution_type QUDA_MAT_SOLUTION)
+ *
+ * @return     The relative residual of the full system
+ */
+static double openQCD_qudaFullResidual(void *h_x, void *h_b, QudaInvertParam *param)
+{
+  pushVerbosity(param->verbosity);
+
+  ColorSpinorParam cpuParam(h_b, *param, get_local_dims(), false, QUDA_CPU_FIELD_LOCATION);
+  ColorSpinorField b_h(cpuParam);
+  cpuParam.v = h_x;
+  ColorSpinorField x_h(cpuParam);
+
+  ColorSpinorParam cudaParam(cpuParam, *param, QUDA_CUDA_FIELD_LOCATION);
+  cudaParam.create = QUDA_NULL_FIELD_CREATE;
+  cudaParam.location = QUDA_CUDA_FIELD_LOCATION;
+  ColorSpinorField b(cudaParam), x(cudaParam), r(cudaParam);
+  b = b_h;
+  x = x_h;
+
+  DiracParam diracParam;
+  setDiracParam(diracParam, param, false);
+  Dirac *dirac = Dirac::create(diracParam);
+  dirac->M(r, x);
+  delete dirac;
+
+  /* same normalization of the full operator as in MatQuda() */
+  if (param->mass_normalization == QUDA_MASS_NORMALIZATION
+      || param->mass_normalization == QUDA_ASYMMETRIC_MASS_NORMALIZATION) {
+    blas::ax(0.5 / param->kappa, r);
+  }
+
+  double r2 = blas::xmyNorm(b, r); /* r = b - D x */
+  double b2 = blas::norm2(b);
+
+  popVerbosity();
+  return b2 > 0.0 ? sqrt(r2 / b2) : sqrt(r2);
+}
+
+
 void openQCD_qudaInvertMultiSrc(int id, double mu, void** sources, void** solutions, int *status, double *residual)
 {
   if (gauge_field_get_unset()) { WITH_COMM(errorQuda("Gauge field not populated in openQxD.")); }
@@ -1912,7 +2066,9 @@ void openQCD_qudaInvertMultiSrc(int id, double mu, void** sources, void** soluti
   param->mu = -mu;
   if( fabs(param->mu) > 0.0 ) {
         param->twist_flavor = QUDA_TWIST_SINGLET;
-        param->dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+  } else {
+        param->dslash_type = param->clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
   }
 
   if (!openQCD_qudaInvertParamCheck(param)) {
@@ -1935,6 +2091,17 @@ void openQCD_qudaInvertMultiSrc(int id, double mu, void** sources, void** soluti
   PUSH_RANGE("invertMultiSrcQuda", 5);
   WITH_COMM(invertMultiSrcQuda(h_solutions, h_sources, param));
   POP_RANGE;
+
+  /**
+   * With an even-odd preconditioned outer solve, QUDA reports the residual of
+   * the preconditioned system. Replace it by the residual of the full system,
+   * which is what openQxD computes.
+   */
+  if (param->solve_type == QUDA_DIRECT_PC_SOLVE || param->solve_type == QUDA_NORMOP_PC_SOLVE) {
+    for (int i = 0; i < param->num_src; ++i) {
+      WITH_COMM(param->true_res[i] = openQCD_qudaFullResidual(h_solutions[i], h_sources[i], param));
+    }
+  }
 
   for (int i = 0; i < param->num_src; ++i) {
     qudaState.layout.quda2openqcd(OPENQCD_FIELD_SPINOR, h_solutions[i], solutions[i]);
@@ -2054,7 +2221,9 @@ void openQCD_qudaInvertAsyncSetup(int id, double mu)
   qudaState.async_params.mu = -mu;
   if( fabs(qudaState.async_params.mu) > 0.0 ) {
         qudaState.async_params.twist_flavor = QUDA_TWIST_SINGLET;
-        qudaState.async_params.dslash_type = QUDA_TWISTED_CLOVER_DSLASH;
+        qudaState.async_params.dslash_type = qudaState.async_params.clover_csw != 0.0 ? QUDA_TWISTED_CLOVER_DSLASH : QUDA_TWISTED_MASS_DSLASH;
+  } else {
+        qudaState.async_params.dslash_type = qudaState.async_params.clover_csw != 0.0 ? QUDA_CLOVER_WILSON_DSLASH : QUDA_WILSON_DSLASH;
   }
 
   if (!openQCD_qudaInvertParamCheck(&qudaState.async_params)) {
@@ -2142,6 +2311,8 @@ void openQCD_qudaSolverDestroy(int id)
 
     if (param->inv_type_precondition == QUDA_MG_INVERTER) { destroyMultigridQuda(param->preconditioner); }
 
+    QudaMultigridParam *mg_param = static_cast<openQCD_QudaSolver *>(param->additional_prop)->mg_param;
+    for (int i = 0; i < QUDA_MAX_MG_LEVEL; i++) { delete mg_param->eig_param[i]; }
     delete static_cast<openQCD_QudaSolver *>(param->additional_prop)->mg_param;
     delete static_cast<openQCD_QudaSolver *>(param->additional_prop);
     delete param;
@@ -2181,50 +2352,7 @@ void *openQCD_qudaEigensolverReadIn(int id, int solver_id)
                 section.c_str(), qudaState.infile, kv.get<std::string>(section, "solver").c_str()));
     }
 
-    param->eig_type = kv.get<QudaEigType>(section, "eig_type", param->eig_type);
-    param->use_poly_acc = kv.get<QudaBoolean>(section, "use_poly_acc", param->use_poly_acc);
-    param->poly_deg = kv.get<int>(section, "poly_deg", param->poly_deg);
-    param->a_min = kv.get<double>(section, "a_min", param->a_min);
-    param->a_max = kv.get<double>(section, "a_max", param->a_max);
-    param->preserve_deflation = kv.get<QudaBoolean>(section, "preserve_deflation", param->preserve_deflation);
-    /*param->*preserve_deflation_space = kv.get<void>(section, *"*preserve_deflation_space", param->preserve_deflation_space);*/
-    param->preserve_evals = kv.get<QudaBoolean>(section, "preserve_evals", param->preserve_evals);
-    param->use_dagger = kv.get<QudaBoolean>(section, "use_dagger", param->use_dagger);
-    param->use_norm_op = kv.get<QudaBoolean>(section, "use_norm_op", param->use_norm_op);
-    param->use_pc = kv.get<QudaBoolean>(section, "use_pc", param->use_pc);
-    param->use_eigen_qr = kv.get<QudaBoolean>(section, "use_eigen_qr", param->use_eigen_qr);
-    param->compute_svd = kv.get<QudaBoolean>(section, "compute_svd", param->compute_svd);
-    param->compute_gamma5 = kv.get<QudaBoolean>(section, "compute_gamma5", param->compute_gamma5);
-    param->require_convergence = kv.get<QudaBoolean>(section, "require_convergence", param->require_convergence);
-    param->spectrum = kv.get<QudaEigSpectrumType>(section, "spectrum", param->spectrum);
-    param->n_ev = kv.get<int>(section, "n_ev", param->n_ev);
-    param->n_kr = kv.get<int>(section, "n_kr", param->n_kr);
-    param->n_conv = kv.get<int>(section, "n_conv", param->n_conv);
-    param->n_ev_deflate = kv.get<int>(section, "n_ev_deflate", param->n_ev_deflate);
-    param->tol = kv.get<double>(section, "tol", param->tol);
-    param->qr_tol = kv.get<double>(section, "qr_tol", param->qr_tol);
-    param->check_interval = kv.get<int>(section, "check_interval", param->check_interval);
-    param->max_restarts = kv.get<int>(section, "max_restarts", param->max_restarts);
-    param->batched_rotate = kv.get<int>(section, "batched_rotate", param->batched_rotate);
-    param->block_size = kv.get<int>(section, "block_size", param->block_size);
-    param->arpack_check = kv.get<QudaBoolean>(section, "arpack_check", param->arpack_check);
-    strcpy(param->QUDA_logfile, kv.get<std::string>(section, "QUDA_logfile", param->QUDA_logfile).c_str());
-    strcpy(param->arpack_logfile, kv.get<std::string>(section, "arpack_logfile", param->arpack_logfile).c_str());
-
-    param->nk = kv.get<int>(section, "nk", param->nk);
-    param->np = kv.get<int>(section, "np", param->np);
-    param->import_vectors = kv.get<QudaBoolean>(section, "import_vectors", param->import_vectors);
-    param->cuda_prec_ritz = kv.get<QudaPrecision>(section, "cuda_prec_ritz", param->cuda_prec_ritz);
-    param->mem_type_ritz = kv.get<QudaMemoryType>(section, "mem_type_ritz", param->mem_type_ritz);
-    param->location = kv.get<QudaFieldLocation>(section, "location", param->location);
-    param->run_verify = kv.get<QudaBoolean>(section, "run_verify", param->run_verify);
-    /*strcpy(param->vec_infile, kv.get<std::string>(section, "vec_infile", param->vec_infile).c_str());*/
-    /*strcpy(param->vec_outfile, kv.get<std::string>(section, "vec_outfile", param->vec_outfile).c_str());*/
-    param->vec_outfile[0] = '\0';
-    param->vec_infile[0] = '\0';
-    param->save_prec = kv.get<QudaPrecision>(section, "save_prec", param->save_prec);
-    param->io_parity_inflate = kv.get<QudaBoolean>(section, "io_parity_inflate", param->io_parity_inflate);
-    param->extlib_type = kv.get<QudaExtLibType>(section, "extlib_type", param->extlib_type);
+    openQCD_readEigParam(kv, section, param);
   }
 
   /* transfer of the struct to all the processes */
