@@ -469,6 +469,58 @@ namespace quda {
                           DDTimeCase)
      */
     DDParam time_schwarz_dd(DDTimeCase regions) const;
+
+    /**
+       @brief The decomposition the block-Schwarz cycles of this solver act on, as
+       the fields of the cycle carry it.
+
+       It is the decomposition time_schwarz_dd describes for the time-based DD,
+       with the region selection of the cycle: for multiplicative Schwarz the two
+       regions are inverted one after the other, so the decomposition holds the two
+       of them and the alternation is the job of the MR solver, while otherwise the
+       region selection of the decomposition (schwarz_blocks) is the one being
+       inverted.  For the red-black DD it is the flag-based decomposition the
+       cycles request (the two block colours, no_block_hopping).
+
+       This is the decomposition an operator apply of the solve has to act on as
+       well: an apply takes the decomposition of its fields, so a transform of the
+       source (e.g. b = A^dag b for a normal-operator solve, see solve()) that acts
+       on another decomposition gives a source the operator of the solve cannot
+       reproduce (see solve()).
+
+       @return The DDParam of the decomposition of the cycles; the default DDParam,
+               i.e. no decomposition, if the solver acts on none
+     */
+    DDParam block_schwarz_dd() const;
+
+    /**
+       @brief Whether the decomposition the solver acts on leaves the ranks
+       independent, i.e. whether the reductions of the solve can be rank-local
+       (see SolverParam::global_reduction).
+
+       The reductions of a decomposed solve can only be rank-local if every rank
+       boundary is cut by the decomposition, i.e. if every hop across it is
+       dropped: the Krylov coefficients of a solve whose operator still couples
+       the ranks need the global sums, otherwise the solves of the ranks are
+       inconsistent with each other and the iteration stalls at a non-zero
+       residual.  A direction that is not decomposed at all is connected across
+       the rank boundary (the block size of the red-black DD is zero there, and
+       the time-based DD has no spatial blocks while its spatial hopping is on).
+
+       A rank boundary is cut if every hop across it is dropped by the
+       decomposition.  The red-black DD only hops within a block
+       (no_block_hopping, which the solvers request), so a rank boundary is cut
+       if a block border falls on it, i.e. if the block size divides the local
+       extent.  The time-based DD only hops within an active region, so its rank
+       boundary in time is cut if one of the two time slices that meet there is
+       inactive (tested for every rank phase, see DDParam::time_slice_active);
+       its spatial directions are not cut, since the solvers do not switch the
+       spatial hopping off.
+
+       @param[in] field A field of the solve (of the level the solver acts on)
+       @return true if the reductions of the solve can be rank-local
+     */
+    bool local_reduction(const ColorSpinorField &field) const;
   };
 
   /**
@@ -524,11 +576,16 @@ namespace quda {
     for (int i = 0; i < QUDA_MAX_DIM; i++) dd.block_dim[i] = block_dim[i];
 
     if (dd.block_dim[DD_TIME_DIM] <= 0)
-      errorQuda("Time-based DD needs a positive time block size (block_dim[%d] = %d)", DD_TIME_DIM,
-                dd.block_dim[DD_TIME_DIM]);
+      errorQuda("Time-based DD needs a positive time block size, i.e. a positive time entry (block_dim[%d] = %d) (a "
+                "block size is <x y z t> and the time entry selects the time-based decomposition, e.g. "
+                "--dd-schwarz-block 0 0 0 4)",
+                DD_TIME_DIM, dd.block_dim[DD_TIME_DIM]);
     for (int i = 0; i < QUDA_MAX_DIM; i++) {
       if (i != DD_TIME_DIM && dd.block_dim[i] > 0)
-        errorQuda("Time-based DD cannot be combined with spatial blocks (block_dim[%d] = %d)", i, dd.block_dim[i]);
+        errorQuda("Time-based DD cannot be combined with spatial blocks (block_dim[%d] = %d); a positive time entry "
+                  "selects the time-based decomposition, so the red-black block DD needs a zero time entry instead, "
+                  "e.g. --dd-schwarz-block 4 4 4 0 (or an explicit --dd-schwarz-type red-black)",
+                  i, dd.block_dim[i]);
     }
     if (regions < static_cast<int>(DDTimeCase::even_odd) || regions > static_cast<int>(DDTimeCase::omega1))
       errorQuda("Invalid time region selection %d (must be 0 (even+odd), 1 (even), 2 (odd), 3 (omega0) or 4 (omega1))",

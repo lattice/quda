@@ -90,6 +90,7 @@ int dd_regions = 0;
 int dd_frozen_width = 0;
 bool dd_no_spatial_hopping = false;
 std::array<int, 4> dd_schwarz_block = {0, 0, 0, 0};
+QudaDDType dd_schwarz_type = QUDA_DD_NO;
 
 double madwf_diagonal_suppressor = 0.0;
 int madwf_ls = 4;
@@ -1201,17 +1202,41 @@ void add_dd_solver_option_group(std::shared_ptr<QUDAApp> quda_app)
   opgroup
     ->add_option("--dd-schwarz-block", dd_schwarz_block,
                  "Set the block-Schwarz block size per direction (default 0 0 0 0, i.e. disabled).  Combined with "
-                 "--precon-schwarz-type this requests the block-Schwarz solvers: positive spatial entries with a "
-                 "zero time entry select the red-black DD (e.g. 4 8 8 0 on an 8 16 16 16 lattice), a positive time "
-                 "entry with zero spatial entries the time-based DD (e.g. 0 0 0 4).")
+                 "--precon-schwarz-type this requests the block-Schwarz solvers: with the inferred type (the default "
+                 "of --dd-schwarz-type) positive spatial entries with a zero time entry select the red-black DD (e.g. "
+                 "4 8 8 0 on an 8 16 16 16 lattice) and a positive time entry with zero spatial entries the "
+                 "time-based DD (e.g. 0 0 0 4).")
     ->expected(4);
+  CLI::TransformPairs<QudaDDType> dd_schwarz_type_map {{"auto", QUDA_DD_NO},
+                                                       {"red-black", QUDA_DD_RED_BLACK},
+                                                       {"time", QUDA_DD_TIME_EVEN_ODD}};
+  opgroup
+    ->add_option("--dd-schwarz-type", dd_schwarz_type,
+                 "The type of the block-Schwarz decomposition (default auto).  auto infers it from "
+                 "--dd-schwarz-block, where a positive time entry selects the time-based DD, which cannot be combined "
+                 "with spatial blocks, so the block size is ambiguous there; red-black and time select the type "
+                 "explicitly and make the block size unambiguous, i.e. a red-black DD may then also split the time "
+                 "direction (4 4 4 4).  Since the legacy description has no member for the type, an explicit type is "
+                 "requested through QudaInvertParam::dd, i.e. it describes the decomposition of the whole solve, "
+                 "while the inferred one only decomposes the block-Schwarz cycles.")
+    ->transform(CLI::QUDACheckedTransformer(dd_schwarz_type_map));
   opgroup->add_option("--dd-regions", dd_regions,
                       "Which DD domains the solver keeps active: 0 = all active domains (even+odd, or "
                       "red+black), 1 = even (red), 2 = odd (black), 3 = omega0 (frozen+even+frozen), 4 = omega1 "
                       "(frozen+odd+frozen) (default 0).  The omega cases are for the time-based DD only and are "
                       "additive-Schwarz cases: they overlap on the frozen regions and coincide with 1/2 while the "
-                      "frozen width is zero.")
+                      "frozen width (--dd-frozen-width) is zero.")
     ->check(CLI::Range(0, 4));
+  opgroup->add_option("--dd-frozen-width", dd_frozen_width,
+                      "Width T1 of the frozen time regions of the time-based decomposition (default 0).  Requires "
+                      "--dd-schwarz-type time: the legacy description the inferred type (auto) is built from has no "
+                      "member for the frozen width, so an inferred time-based decomposition always has empty frozen "
+                      "regions (see time_schwarz_dd_param).  With T1 = 0 the even and the odd regions are adjacent, "
+                      "i.e. --dd-regions 0 keeps every slice active (the decomposition is the identity) and the "
+                      "omega cases (3/4) coincide with 1/2; a positive value gives the pattern [even T0][frozen "
+                      "T1][odd T0][frozen T1], whose period 2*(T0 + T1) has to divide the global time extent, where "
+                      "T0 is the time entry of --dd-schwarz-block.")
+    ->check(CLI::Range(0, 1024));
 }
 
 void add_su3_option_group(std::shared_ptr<QUDAApp> quda_app)

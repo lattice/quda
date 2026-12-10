@@ -16,6 +16,8 @@
 //   DomainDecomposition.SchwarzSelection       the regions the block-Schwarz
 //                                              solvers use, and the SolverParam
 //                                              selection of the block-Schwarz path
+//   DomainDecomposition.ExplicitSchwarzRequest the decomposition of a block-Schwarz
+//                                              request whose type is explicit
 //   DomainDecomposition.ParamCheck             DDParam::check against a field
 //   ProjectionTest.ProjectDD                   projectDD and the filtered BLAS
 //                                              write zero exactly the inactive
@@ -191,7 +193,13 @@ namespace
     if (dd.type == QUDA_DD_NO) {
       // without a decomposition no slice is ever inactive
       check(ref.pattern == 0, "the period of a field without a decomposition must be zero");
-      for (int t = -4; t <= 4; t++) check(ref.slice_active(t), "slice_active(" + std::to_string(t) + ")");
+      for (int t = -4; t <= 4; t++) {
+        check(ref.slice_active(t), "slice_active(" + std::to_string(t) + ")");
+        // the pattern test the solvers use to decide whether the ranks are
+        // decoupled (DDParam::time_slice_active, see SolverParam::local_reduction)
+        // has to agree with the reference
+        check(dd.time_slice_active(t), "time_slice_active(" + std::to_string(t) + ")");
+      }
       return mismatches;
     }
 
@@ -221,6 +229,10 @@ namespace
     // periodicity, tested for more than one period and for negative times
     for (int t = -2 * expected_pattern; t <= 2 * expected_pattern; t++) {
       check(ref.slice_active(t) == ref.slice_active(t + expected_pattern), "periodicity at t = " + std::to_string(t));
+      // the pattern test the solvers use to decide whether the ranks are
+      // decoupled (DDParam::time_slice_active, see SolverParam::local_reduction)
+      // has to agree with the reference
+      check(dd.time_slice_active(t) == ref.slice_active(t), "time_slice_active(" + std::to_string(t) + ")");
     }
 
     // the number of active slices of one period
@@ -717,6 +729,85 @@ TEST(DomainDecomposition, SchwarzSelection)
   inactive.schwarz_block[DD_TIME_DIM] = 6;
   EXPECT_FALSE(inactive.do_block_schwarz());
   EXPECT_FALSE(inactive.do_time_schwarz());
+}
+
+TEST(DomainDecomposition, ExplicitSchwarzRequest)
+{
+  // The type of a block-Schwarz decomposition is normally inferred from the block
+  // sizes, where a positive time entry selects the time-based DD, which cannot be
+  // combined with spatial blocks (see SchwarzSelection).  A decomposition that the
+  // inference misrepresents, i.e. a red-black one that also splits the time
+  // direction into blocks, is built with block_schwarz_dd_request and handed to the
+  // solvers through the interface (QudaInvertParam::dd, see @ref dd_interface).
+  // The request has to describe the decomposition the corresponding legacy
+  // description sets up, i.e. the same block sizes and the same region selection
+  // with the type added, so that the two are interchangeable wherever the type is
+  // unambiguous.
+
+  // a red-black 4d block: the time direction is decomposed as well
+  int block_dim[QUDA_MAX_DIM] = {};
+  block_dim[0] = 4;
+  block_dim[1] = 8;
+  block_dim[2] = 8;
+  block_dim[3] = 4;
+
+  for (int regions = 0; regions < 3; regions++) {
+    const QudaDDParam request = quda::block_schwarz_dd_request(QUDA_DD_RED_BLACK, block_dim, regions);
+    const quda::DDParam dd = quda::dd_param(request);
+
+    EXPECT_EQ(dd.type, QUDA_DD_RED_BLACK);
+    for (int d = 0; d < QUDA_MAX_DIM; d++) EXPECT_EQ(dd.block_dim[d], block_dim[d]) << "the block size must be kept";
+    // the region selection of the red-black DD is which of its two block colours
+    // are part of the active domain, i.e. the numbers the legacy selector takes
+    // (0 = red+black, 1 = red, 2 = black)
+    EXPECT_EQ(dd.is(DD::red_active), regions == 0 || regions == 1) << "the red blocks of region selection " << regions;
+    EXPECT_EQ(dd.is(DD::black_active), regions == 0 || regions == 2)
+      << "the black blocks of region selection " << regions;
+    // the blocks of a block-Schwarz cycle are independent, i.e. nothing hops
+    // between the blocks of the two colours
+    EXPECT_TRUE(dd.is(DD::no_block_hopping)) << "the cycles need independent blocks";
+    // the red-black pattern has no frozen region, so the pattern parameters of the
+    // time-based DD stay at their defaults (a non-zero value is rejected, see
+    // block_schwarz_dd_request)
+    EXPECT_EQ(dd.time_frozen_width, 0);
+    EXPECT_EQ(dd.time_offset, 0);
+
+    // the request must be the decomposition the red-black branch of the solvers
+    // sets up for the same selection (see e.g. GCR::create)
+    quda::DDParam expected;
+    expected.set(DD::reset, DD::red_black_type, DD::no_block_hopping);
+    if (regions == 0 || regions == 1) expected.set(DD::red_active);
+    if (regions == 0 || regions == 2) expected.set(DD::black_active);
+    for (int d = 0; d < QUDA_MAX_DIM; d++) expected.block_dim[d] = block_dim[d];
+    EXPECT_TRUE(dd == expected) << "the request must match the red-black decomposition of the solvers";
+  }
+
+  // the time-based type: the request must be the decomposition the legacy
+  // time-based description builds from the same block size and region selection
+  // (time_schwarz_dd_param), whose pattern parameters the request carries as well:
+  // the frozen width T1 and the global time the pattern starts at are the two
+  // members the legacy fields cannot express (see --dd-frozen-width), and the
+  // request must place them in the pattern the same way time_schwarz_dd_param does
+  int time_block_dim[QUDA_MAX_DIM] = {};
+  time_block_dim[DD_TIME_DIM] = 6;
+  for (int regions = 0; regions < 5; regions++) {
+    for (int T1 : {0, 1, 2}) {
+      for (int offset : {0, 3, 6}) {
+        const QudaDDParam request
+          = quda::block_schwarz_dd_request(QUDA_DD_TIME_EVEN_ODD, time_block_dim, regions, T1, offset);
+        const quda::DDParam dd = quda::dd_param(request);
+
+        EXPECT_EQ(dd.type, QUDA_DD_TIME_EVEN_ODD);
+        EXPECT_EQ(static_cast<int>(dd.time_case), regions) << "the region selection must be the case of the DD";
+        EXPECT_EQ(dd.block_dim[DD_TIME_DIM], 6);
+        EXPECT_EQ(dd.time_frozen_width, T1) << "the frozen width must be the one of the request";
+        EXPECT_EQ(dd.time_offset, offset) << "the pattern must start at the global time of the request";
+        EXPECT_TRUE(dd == quda::time_schwarz_dd_param(time_block_dim, regions, T1, offset))
+          << "the request must match the legacy time-based decomposition (regions " << regions << ", T1 " << T1
+          << ", offset " << offset << ")";
+      }
+    }
+  }
 }
 
 TEST(DomainDecomposition, ParamCheck)

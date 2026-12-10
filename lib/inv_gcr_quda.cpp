@@ -145,15 +145,19 @@ namespace quda {
 
       // Set domain decomposition block dimensions if using block Schwarz
       if (param.do_block_schwarz()) {
-        bool local = true;
-        for (int i = 0; i < QUDA_MAX_DIM; i++) {
-          csParam.dd.block_dim[i] = param.schwarz_block[i];
-          // a zero block size means the direction is not decomposed, i.e. the
-          // local extent is a single block and hence trivially divisible
-          local &= (csParam.dd.block_dim[i] == 0 || x.full_dim(i) % csParam.dd.block_dim[i] == 0);
-        }
-        // Disable global reduction if blocks are local
-        if (param.global_reduction) param.global_reduction = !local;
+        for (int i = 0; i < QUDA_MAX_DIM; i++) csParam.dd.block_dim[i] = param.schwarz_block[i];
+        // The reductions of a decomposed solve can only be rank-local if the
+        // decomposition leaves the ranks independent, i.e. if it cuts every rank
+        // boundary (see SolverParam::local_reduction): the Krylov coefficients of
+        // a solve whose operator still couples the ranks need the global sums,
+        // otherwise the solves of the ranks are inconsistent with each other and
+        // the iteration stalls at a non-zero residual.  This is authoritative,
+        // i.e. it also enables the global reductions where something else (e.g.
+        // the block-Schwarz inner solver, see fillInnerSolverParam) requested
+        // rank-local ones.
+        param.global_reduction = !param.local_reduction(x[0]);
+        logQuda(QUDA_VERBOSE, "Domain decomposition: using %s reductions\n",
+                param.global_reduction ? "global" : "rank-local (the decomposition decouples the ranks)");
       }
 
       // create sloppy fields used for orthogonalization
@@ -218,6 +222,26 @@ namespace quda {
     create(x, b);
 
     getProfile().TPSTART(QUDA_PROFILE_INIT);
+
+    // The decomposition is attached to the fields below and taken off again by
+    // this, whether the solve runs to the end or returns early (it also undoes
+    // the reduction setting pushed below, so the two must not be separated).
+    std::vector<DDParam> x_saved;
+    auto reset_dd = [&]() {
+      for (auto i = 0u; i < r.size(); i++) {
+        r[i].DD(DD::reset);
+        r_sloppy[i].DD(DD::reset);
+        // the solution belongs to the caller (it is the solution of the solve
+        // this one is a preconditioner of, say), so its decomposition is put
+        // back rather than taken off
+        x[i].DD(x_saved[i]);
+      }
+      for (auto &p_ : p)
+        for (auto i = 0u; i < p_.size(); i++) p_[i].DD(DD::reset);
+      for (auto &ap : Ap)
+        for (auto i = 0u; i < ap.size(); i++) ap[i].DD(DD::reset);
+      commGlobalReductionPop(); // re-enable global reductions
+    };
 
     // Set domain decomposition flags for fields if using block Schwarz
     if (param.do_block_schwarz()) {
@@ -299,6 +323,21 @@ namespace quda {
         for (auto i = 0u; i < p_.size(); i++) p_[i].projectDD();
       for (auto &ap : Ap)
         for (auto i = 0u; i < ap.size(); i++) ap[i].projectDD();
+
+      // The solution is an operator argument as well: the restarts and the true
+      // residual below recompute r = b - A x, and the heavy quark residual acts
+      // on x, so an untagged x would evaluate them with the undecomposed
+      // operator (an apply takes the decomposition of its input field), while
+      // the Krylov space is built from the decomposed one.  The inactive sites
+      // are zeroed for the same reason as the ones of the fields above, and the
+      // decomposition of the caller, which x belongs to, is put back by
+      // reset_dd.
+      x_saved.resize(x.size());
+      for (auto i = 0u; i < x.size(); i++) {
+        x_saved[i] = x[i].DD();
+        x[i].DD(r[i].DD());
+        x[i].projectDD();
+      }
     }
     if (param.deflate) {
       // Construct the eigensolver and deflation space if requested.
@@ -355,6 +394,7 @@ namespace quda {
 
     // Check to see that we're not trying to invert on a zero-field source
     if (is_zero_src(x, b, b2)) {
+      if (param.do_block_schwarz()) reset_dd();
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
       return;
     }
@@ -506,19 +546,6 @@ namespace quda {
 
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
 
-    // Clean up domain decomposition flags
-    if (param.do_block_schwarz()) {
-      for (auto i = 0u; i < r.size(); i++) {
-        r[i].DD(DD::reset);
-        r_sloppy[i].DD(DD::reset);
-      }
-      for (auto &p_ : p)
-        for (auto i = 0u; i < p_.size(); i++) p_[i].DD(DD::reset);
-      for (auto &ap : Ap)
-        for (auto i = 0u; i < ap.size(); i++) ap[i].DD(DD::reset);
-      commGlobalReductionPop(); // re-enable global reductions
-    }
-
     getProfile().TPSTART(QUDA_PROFILE_EPILOGUE);
 
     if (k >= param.maxiter) warningQuda("Exceeded maximum iterations %d", param.maxiter);
@@ -535,6 +562,10 @@ namespace quda {
         param.true_res_hq[i] = sqrt(hq[i][2]);
       }
     }
+
+    // The true residual above is the one of the decomposed solve (r and x still
+    // carry the decomposition), so the decomposition is only taken off here.
+    if (param.do_block_schwarz()) reset_dd();
 
     param.iter += total_iter;
 

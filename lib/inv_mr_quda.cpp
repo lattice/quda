@@ -32,16 +32,21 @@ namespace quda
       csParam.create = QUDA_NULL_FIELD_CREATE;
       csParam.setPrecision(param.precision_sloppy);
 
-      // Setting the value of block_dim and checking if blocks are local
-      bool local = true;
-      for (int i = 0; i < QUDA_MAX_DIM; i++) {
-        csParam.dd.block_dim[i] = param.schwarz_block[i];
-        // a zero block size means the direction is not decomposed, i.e. the
-        // local extent is a single block and hence trivially divisible
-        local &= (csParam.dd.block_dim[i] == 0 || x.full_dim(i) % csParam.dd.block_dim[i] == 0);
+      // Setting the value of block_dim and checking if the decomposition leaves
+      // the ranks independent (see SolverParam::local_reduction)
+      for (int i = 0; i < QUDA_MAX_DIM; i++) csParam.dd.block_dim[i] = param.schwarz_block[i];
+      // The reductions of a decomposed solve can only be rank-local if the
+      // decomposition cuts every rank boundary (see SolverParam::local_reduction):
+      // the Krylov coefficients of a solve whose operator still couples the ranks
+      // need the global sums, otherwise the solves of the ranks are inconsistent
+      // with each other.  This is authoritative, i.e. it also enables the global
+      // reductions where something else (e.g. the block-Schwarz inner solver, see
+      // fillInnerSolverParam) requested rank-local ones.
+      if (param.do_block_schwarz()) {
+        param.global_reduction = !param.local_reduction(x[0]);
+        logQuda(QUDA_VERBOSE, "Domain decomposition: using %s reductions\n",
+                param.global_reduction ? "global" : "rank-local (the decomposition decouples the ranks)");
       }
-      // Disabling global_reduction if blocks are local and we do block_schwarz
-      if (param.do_block_schwarz() && param.global_reduction) param.global_reduction = !local;
 
       resize(Ar, b.size(), csParam);
       resize(x_sloppy, b.size(), csParam);
@@ -75,6 +80,52 @@ namespace quda
 
     if (!param.is_preconditioner) getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
 
+    // The decomposition the cycles below act on, attached to the solution and to
+    // the residual as well: both are operator arguments of the initial residual
+    // and of the restarts (r = b - A x), so an untagged field would evaluate them
+    // with the undecomposed operator while the Krylov space is built from the
+    // decomposed one - an apply takes the decomposition of its input field (see
+    // the DD operator documentation).  The decomposition of the solution is the
+    // union of the regions a multiplicative cycle alternates (its steps act on
+    // one region after the other); the residual carries the same one, i.e. the
+    // one of the Krylov vectors.  A solve that a preconditioner's caller requests
+    // has been handed the decomposition of that caller instead, so its own is put
+    // back below.
+    std::vector<DDParam> x_saved;
+    DDParam cycle_dd;
+    if (param.do_block_schwarz()) {
+      // use local reductions for the DD solve below: the initial residual, its
+      // norm and the restarts are part of the same solve, so they have to reduce
+      // like the steps of the cycles do
+      commGlobalReductionPush(param.global_reduction);
+
+      // the block sizes are only described by the fields this solver created for
+      // itself (see create), so they are taken from one of those
+      cycle_dd = Ar[0].DD();
+      cycle_dd.set(DD::reset);
+      if (param.do_time_schwarz()) {
+        const DDTimeCase regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
+          DDTimeCase::even_odd :
+          static_cast<DDTimeCase>(param.schwarz_blocks);
+        cycle_dd = param.time_schwarz_dd(regions);
+      } else {
+        cycle_dd.set(DD::red_black_type, DD::no_block_hopping);
+        if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ || param.schwarz_blocks != 2)
+          cycle_dd.set(DD::red_active);
+        if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ || param.schwarz_blocks != 1)
+          cycle_dd.set(DD::black_active);
+      }
+      x_saved.resize(x.size());
+      for (auto i = 0u; i < x.size(); i++) {
+        x_saved[i] = x[i].DD();
+        x[i].DD(cycle_dd);
+        // the solution is zero outside of the active domain (the updates below
+        // only write the active sites), so it is projected to establish that
+        x[i].projectDD();
+        r[i].DD(cycle_dd);
+      }
+    }
+
     vector<real_t> b2 = blas::norm2(b); // Save norm of b
     vector<real_t> r2;
 
@@ -89,6 +140,12 @@ namespace quda
       blas::zero(x); // needed?
     }
     blas::copy(r_sloppy, r);
+
+    // the residual was just formed: the apply above zeroes the inactive sites of
+    // its output, but the copy of the full-lattice source does not, so the
+    // residual is projected whenever it starts out as that source
+    if (param.do_block_schwarz())
+      for (auto i = 0u; i < r.size(); i++) r[i].projectDD();
 
     auto stop = stopping(param.tol, b2, param.residual_type);
 
@@ -137,9 +194,11 @@ namespace quda
             }
           } else if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ) {
             for (auto i = 0u; i < b.size(); i++) {
-              // Red or black active - alternates based on step
+              // Red or black active - alternates based on step.  The flags are
+              // reset first: setting one only adds it, so the region of the
+              // previous step would stay active.
               (Ar[i]).DD(DD::reset, DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
-              (r_sloppy[i]).DD(DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
+              (r_sloppy[i]).DD(DD::reset, DD::red_black_type, step % 2 == 0 ? DD::red_active : DD::black_active);
             }
           } else {
             // Additive Schwarz - control which blocks are active
@@ -235,6 +294,11 @@ namespace quda
       // FIXME - add over/under relaxation in outer loop
       bool compute_true_res = param.compute_true_res || param.Nsteps > 1;
       if (compute_true_res) {
+        // the steps above attached the decomposition of the region they act on to
+        // the residual, but the restart evaluates the whole cycle (r is also an
+        // alias of r_sloppy whenever the two precisions agree)
+        if (param.do_block_schwarz())
+          for (auto i = 0u; i < r.size(); i++) r[i].DD(cycle_dd);
         mat(r, x);
         r2 = blas::xmyNorm(b, r);
         for (auto i = 0u; i < b2.size(); i++) param.true_res[i] = sqrt(r2[i] / b2[i]);
@@ -247,6 +311,17 @@ namespace quda
         is_done = (step >= param.Nsteps || r2 < stop);
         if (!is_done) blas::copy(r, r_sloppy);
       }
+    }
+
+    // The decomposition above was attached to the solution while the solve ran:
+    // put the caller's back, and take it off the fields of this solve (the fields
+    // are only handed to the operator in a decomposed form here)
+    if (param.do_block_schwarz()) {
+      for (auto i = 0u; i < x.size(); i++) {
+        x[i].DD(x_saved[i]);
+        r[i].DD(DD::reset);
+      }
+      commGlobalReductionPop(); // re-enable global reductions
     }
 
     PrintSummary("MR", iter, r2, b2, stopping(param.tol, b2, param.residual_type));

@@ -355,6 +355,7 @@ extern int dd_regions;
 extern int dd_frozen_width;
 extern bool dd_no_spatial_hopping;
 extern std::array<int, 4> dd_schwarz_block;
+extern QudaDDType dd_schwarz_type;
 
 extern double madwf_diagonal_suppressor;
 extern int madwf_ls;

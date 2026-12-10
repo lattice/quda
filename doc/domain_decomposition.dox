@@ -175,8 +175,12 @@
    odd, 1 = even, 2 = odd, 3 = omega0, 4 = omega1), `--dd-frozen-width` (the width
    `T1`, zero by default) and `--dd-no-spatial-hopping`; the block-Schwarz solvers
    select their regions with `QudaInvertParam::schwarz_blocks` (see @ref
-   dd_schwarz), and request their decomposition with `time_schwarz_dd_param()`,
-   whose frozen width currently defaults to zero.
+   dd_schwarz) and request their decomposition with `time_schwarz_dd_param()`.
+   That one is built from the legacy fields, which have no member for the frozen
+   width, so a solver-side decomposition derived from them always has empty frozen
+   regions: a non-empty frozen region has to be requested through the interface,
+   which `invert_test` does with `--dd-schwarz-type time --dd-frozen-width` (see
+   @ref dd_tests).
 
    @section dd_operator DD-aware operators and BLAS
 
@@ -259,6 +263,43 @@
    and `odd` as long as the frozen width is zero.  A positive frozen width makes
    all of them the domain patterns of @ref dd_time.
 
+   The type of the decomposition is normally inferred from the block sizes, as
+   above.  A decomposition that the inference misrepresents, i.e. a red-black one
+   that also splits the time direction into blocks (e.g.
+   `schwarz_block = {4, 4, 4, 4}`), can therefore only be requested through the
+   interface (@ref dd_interface), since the legacy description has no member for
+   the type: `quda::block_schwarz_dd_request()` builds such a request from the
+   block size per direction, the region selection, the type and - for a time-based
+   one - the pattern parameters, i.e. it is the interface counterpart of
+   `time_schwarz_dd_param()`: with the default frozen width it describes the same
+   decomposition the legacy description does for whatever type is given, and with a
+   positive one the decomposition with the frozen regions the legacy fields cannot
+   express (see @ref dd_time for the pattern and its members).
+   `SolverParam` prefers the decomposition of the interface over
+   the legacy fields, and the two must not be mixed.  Note that the inner solver
+   of a preconditioned solve is given the same decomposition
+   (`Solver::fillInnerSolverParam`): its cycles have to act on the regions of the
+   fields its caller hands over, which the block sizes alone cannot describe for
+   a time-based decomposition (they have no frozen width).
+
+   A cycle *attaches the decomposition to the fields it hands to the operator*:
+   its residual, its Krylov vectors and - since the true residual and the restarts
+   evaluate `r = b - A x` - the solution as well (an apply takes the decomposition
+   of its input field and of its output field, see @ref dd_operator).  Without the
+   solution the hops of the apply would not be gated by the pattern - the operator,
+   and with it the residual the solve reports, would not be the one of the region
+   the cycle is inverting, which for a multiplicative Schwarz cycle that alternates
+   its regions is a different operator every step.  The fields are projected when
+   the decomposition is
+   attached (the solution and the residual included, so that the solution is zero
+   outside of the active domain), they carry it while the solve runs, and the
+   *caller's* decomposition of the solution - the solution belongs to the caller,
+   e.g. it is the Krylov vector of the solve that uses the cycle as a
+   preconditioner - is restored on every return path, the early exit of a zero
+   source included.  The reduction setting is pushed for the same stretch
+   (`commGlobalReductionPush`), so that the norms of the initial residual, of the
+   steps and of the restarts all reduce in the same way.
+
    @section dd_interface Public library interface
 
    The decomposition is part of the public parameters, so it can be requested by a
@@ -340,7 +381,10 @@
      `--dd-red-black` plus, for the Wilson dslash test only, `--dd-time`,
      `--dd-regions`, `--dd-frozen-width` and `--dd-no-spatial-hopping`.
    - `add_dd_solver_option_group()` is used by `invert_test`, which decomposes
-     the *solver*, and registers `--dd-schwarz-block` and `--dd-regions`.
+     the *solver*, and registers `--dd-schwarz-block`, `--dd-schwarz-type`,
+     `--dd-regions` and `--dd-frozen-width` (the frozen width needs an explicit
+     `--dd-schwarz-type time`, since the inferred type is built from the legacy
+     fields, which cannot express one).
 
    - `dd_test` and `dd_invert_test` are the dedicated tests: `dd_test` checks the
      reference implementation of the pattern, the device projection and the
@@ -371,31 +415,93 @@
      `--dd-block-size`), so the time-based decomposition of the staggered
      operator is not exercised by any test (the staggered and the improved
      staggered dslash kernels do carry the DD hooks, see @ref dd_operator).
-   - `invert_test`: `--dd-schwarz-block` and `--dd-regions`, together with
-     `--precon-schwarz-type` and a `--precon-type` of GCR, CA-GCR or MR, exercise
-     the block-Schwarz solvers (in the default command-line mode, i.e. without
-     `--enable-testing`, whose parameter matrix does not include the block
-     decomposition).  The block sizes must divide the global lattice with an even
-     number of blocks per direction, with an even first block size; a positive
-     time entry selects the time-based decomposition (and then the spatial
-     entries must be zero), while positive spatial entries with a zero time entry
-     select the red-black one.  On an `8 16 16 16` lattice, a red-black
-     block-Schwarz solve with `4x8x8x8` blocks covering both colours therefore
-     runs as
+   - `invert_test`: `--dd-schwarz-block` and `--dd-regions` (plus the optional
+     `--dd-schwarz-type` and `--dd-frozen-width`), together with
+     `--precon-schwarz-type` and a
+     `--precon-type` of GCR, CA-GCR or MR, exercise the block-Schwarz solvers (in
+     the default command-line mode, i.e. without `--enable-testing`, whose
+     parameter matrix does not include the block decomposition).  The block sizes
+     must divide the global lattice with an even number of blocks per direction,
+     with an even first block size.  The default `--dd-schwarz-type auto` infers
+     the type as above, i.e. a positive time entry selects the time-based
+     decomposition (and then the spatial entries must be zero), while positive
+     spatial entries with a zero time entry select the red-black one.  On an
+     `8 16 16 16` lattice, a red-black block-Schwarz solve with `4x8x8x8` blocks
+     covering both colours therefore runs as
 
      @code
      ./invert_test --precon-type gcr --precon-schwarz-type additive \
                    --dd-schwarz-block 4 8 8 0 --dd-regions 0 --dim 8 16 16 16
      @endcode
 
-     and the time-based variant, with active width `T0 = 4` (the even-odd pattern,
-     whose frozen width currently defaults to `0`, has period `2*T0 = 8`, which
-     divides the global time extent), as
+     and the time-based variant, with active width `T0 = 4` and the default frozen
+     width `T1 = 0` (the even and the odd regions are then adjacent, i.e. the
+     pattern is the `even_odd` one of period `2*T0 = 8`, which divides the global
+     time extent, and `--dd-regions 0` keeps every slice active), as
 
      @code
      ./invert_test --precon-type gcr --precon-schwarz-type additive \
                    --dd-schwarz-block 0 0 0 4 --dd-regions 0 --dim 8 16 16 16
      @endcode
+
+     A non-empty frozen region has to be requested through the interface, i.e. it
+     needs the explicit time type: `--dd-frozen-width` is rejected with `auto`,
+     since the inferred decomposition is built from the legacy fields, and the
+     red-black pattern has no frozen region at all.  With `T0 = T1 = 2` the pattern
+     is `[even 2][frozen 2][odd 2][frozen 2]`, i.e. of period `8` (which divides the
+     time extent), so `--dd-regions 0` keeps the even and the odd slices and drops
+     the hops into the frozen ones, while `--dd-regions 3` (omega0) is the
+     additive-Schwarz domain that adds the frozen slices on either side of the even
+     region:
+
+     @code
+     ./invert_test --precon-type gcr --precon-schwarz-type additive \
+                   --dd-schwarz-type time --dd-schwarz-block 0 0 0 2 \
+                   --dd-frozen-width 2 --dd-regions 3 --dim 8 16 16 16
+     @endcode
+
+     `--dd-schwarz-type red-black|time` selects the type explicitly and makes the
+     block size unambiguous, which is what a red-black decomposition that also
+     splits the time direction needs (the inference would read its positive time
+     entry as the time-based decomposition, which rejects spatial blocks).  Since
+     the legacy description has no member for the type, such a request is handed to
+     the solvers through the interface (@ref dd_interface), i.e. it describes the
+     decomposition of the whole solve.  A 4d red-black block on an `8 16 16 16`
+     lattice (which divides it into `2x2x2x4` blocks of `4x4x4x4` sites) runs as
+
+     @code
+     ./invert_test --precon-type gcr --precon-schwarz-type additive \
+                   --dd-schwarz-type red-black --dd-schwarz-block 4 4 4 4 \
+                   --dd-regions 0 --dim 8 16 16 16
+     @endcode
+
+     The block-Schwarz preconditioner only exists if an inner solver is requested:
+     without `--precon-type`, `QudaInvertParam::inv_type_precondition` stays
+     invalid and no preconditioner is built (`Solver::createPreconditioner`
+     returns no solver), while `--precon-schwarz-type` still sets
+     `QudaInvertParam::schwarz_type`, i.e. the Schwarz type of the solve.  The
+     solvers then attach the decomposition to their own fields, so the solve is
+     the decomposed solve of the block-diagonal operator (a "block-only" solve)
+     rather than the undecomposed solve preconditioned by the block-Schwarz
+     cycles.  The two are different systems whenever the decomposition drops a
+     hop: the red-black decomposition drops every hop across a block boundary
+     (`no_block_hopping`, see @ref dd_operator), so such a solve reproduces
+     neither the undecomposed solution nor its residual, while the solver-side
+     time-based decomposition keeps every hop only while its pattern has no frozen
+     region (the default `--dd-frozen-width 0`, see time_schwarz_dd_param) and
+     hence solves the same system as the undecomposed one for `--dd-regions 0`
+     there.  Whether the ranks are decoupled (each solving its own blocks with its
+     own tolerance) or share one Krylov space is the setting of
+     `SolverParam::local_reduction`: the reductions are local only if the pattern
+     drops the hop across *every* rank boundary, i.e. only if the active domains of
+     the ranks are independent; a pattern with no frozen region keeps every hop, so
+     ranks that are split along time - or in a spatial direction, which a time-based
+     pattern does not cut - stay coupled and solve one system.  A decomposed solve
+     therefore has to be checked against
+     the system it solves, i.e. with the residual restricted to the decomposed
+     domain (the projected residual), the way `dd_invert_test` does, and not with
+     the host-side reference of `invert_test`, which solves the undecomposed
+     system.
 
      To decompose the operator instead of the solver, use the dslash test, e.g.
      `./dslash_test --dd-red-black 1 --dd-block-size 4 8 8 8 --dim 8 16 16 16`.

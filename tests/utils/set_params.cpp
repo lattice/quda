@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <command_line_params.h>
 #include <host_utils.h>
+#include <domain_decomposition.h>
 #include "misc.h"
 
 void setGaugeSmearParam(QudaGaugeSmearParam &smear_param)
@@ -240,26 +241,44 @@ void setInvertParam(QudaInvertParam &inv_param)
   // so without one the block sizes would be silently ignored and the solve would
   // not be decomposed at all: reject that combination instead.
   //
+  // The type of the decomposition is the one of --dd-schwarz-type: the default
+  // (auto, i.e. QUDA_DD_NO) leaves it to the solvers, which infer it from the
+  // block sizes (see SolverParam::do_time_schwarz), where a positive time entry
+  // selects the time-based DD and hence cannot be combined with spatial blocks,
+  // while positive spatial entries with a zero time entry select the red-black
+  // one.  An explicit type (red-black, time) removes that ambiguity, i.e. a
+  // red-black decomposition may then also split the time direction
+  // (--dd-schwarz-block 4 4 4 4).  Since the legacy description has no member for
+  // the type, an explicit request is handed to the solvers as the decomposition
+  // of the interface (QudaInvertParam::dd, see block_schwarz_dd_request) instead
+  // of through the legacy fields.
+  //
   // These are the options of a solve, not of the operator: the decomposition of
   // the operator of a dslash test is requested with --dd-time / --dd-red-black /
   // --dd-block-size (see add_dd_operator_option_group), which needs no
   // preconditioner.  The two descriptions are set separately, so that a
   // decomposition of the operator does not leak into the (unused) solver
   // description through the region selector the two option groups share.
-  if (precon_schwarz_type == QUDA_INVALID_SCHWARZ) {
-    // dd_schwarz_block is a four-dimensional block size (std::array<int, 4>): the
-    // loop must not run to QUDA_MAX_DIM (6), since its entries beyond the fourth
-    // are the neighbouring globals of this translation unit
-    for (int i = 0; i < 4; i++) {
-      if (dd_schwarz_block[i] > 0)
-        errorQuda("--dd-schwarz-block requests the block-Schwarz decomposition, which is only used together with "
-                  "--precon-schwarz-type additive|multiplicative by a GCR, CA-GCR or MR solver, either as the solve "
-                  "itself (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the preconditioner "
-                  "(--precon-type gcr|ca-gcr|mr): without a Schwarz type the blocks are ignored (the decomposition "
-                  "of the operator, e.g. of dslash_test, is requested with --dd-time / --dd-red-black / "
-                  "--dd-block-size instead)");
-    }
-  } else {
+  //
+  // The frozen width of the time-based decomposition (--dd-frozen-width) is not a
+  // member of the legacy fields either: a positive value selects the time-based
+  // decomposition, so a request without one is rejected below instead of being
+  // ignored (see block_schwarz_dd_request).
+  //
+  // dd_schwarz_block is a four-dimensional block size (std::array<int, 4>): the
+  // loop must not run to QUDA_MAX_DIM (6), since its entries beyond the fourth
+  // are the neighbouring globals of this translation unit
+  bool decomposed = false;
+  for (int i = 0; i < 4; i++) decomposed = decomposed || dd_schwarz_block[i] > 0;
+  if (decomposed || dd_schwarz_type != QUDA_DD_NO || dd_frozen_width > 0) {
+    if (precon_schwarz_type == QUDA_INVALID_SCHWARZ)
+      errorQuda("--dd-schwarz-block/--dd-schwarz-type/--dd-frozen-width request the block-Schwarz decomposition, "
+                "which is only used together with --precon-schwarz-type additive|multiplicative by a GCR, CA-GCR or "
+                "MR solver, either as the solve itself (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the "
+                "preconditioner (--precon-type gcr|ca-gcr|mr): without a Schwarz type the blocks are ignored (the "
+                "decomposition of the operator, e.g. of dslash_test, is requested with --dd-time / --dd-red-black / "
+                "--dd-block-size instead)");
+
     // The block-Schwarz cycles are implemented by the GCR, CA-GCR and MR solvers
     // (lib/inv_gcr_quda.cpp, lib/inv_ca_gcr.cpp and lib/inv_mr_quda.cpp), either
     // as the solve itself (a block-only solve) or as the preconditioner: if
@@ -268,16 +287,119 @@ void setInvertParam(QudaInvertParam &inv_param)
     auto block_schwarz_solver = [](QudaInverterType t) {
       return t == QUDA_GCR_INVERTER || t == QUDA_CA_GCR_INVERTER || t == QUDA_MR_INVERTER;
     };
-    bool decomposed = false;
-    for (int i = 0; i < 4; i++) decomposed = decomposed || dd_schwarz_block[i] > 0;
-    if (decomposed && !block_schwarz_solver(precon_type) && !block_schwarz_solver(inv_type))
+    if (!block_schwarz_solver(precon_type) && !block_schwarz_solver(inv_type))
       errorQuda("--dd-schwarz-block is only used by the block-Schwarz cycles of the GCR, CA-GCR and MR solvers: use "
                 "one of them as the solver (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the preconditioner "
                 "(--precon-type gcr|ca-gcr|mr); the current combination (--inv-type %d, --precon-type %d) would "
                 "ignore the blocks",
                 static_cast<int>(inv_type), static_cast<int>(precon_type));
-    for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
-    inv_param.schwarz_blocks = dd_regions;
+
+    // --precon-schwarz-type sets QudaInvertParam::schwarz_type, i.e. the Schwarz
+    // type of the solve itself, and the block-Schwarz cycles are the preconditioner
+    // of such a solve only if an inner solver is requested: without --precon-type,
+    // inv_type_precondition stays invalid and no preconditioner is built (see
+    // Solver::createPreconditioner, which returns no solver for it), so the
+    // decomposition below is attached to the solve itself: the solve becomes the
+    // decomposed (block-only) solve of the block-diagonal operator instead of the
+    // undecomposed solve preconditioned by the block-Schwarz cycles.  The two solve
+    // different systems (the red-black decomposition drops every hop across a block
+    // boundary, see DDRedBlack::doHopping), which is a common trap: the
+    // decomposition is requested, the solve runs, but neither the residual of the
+    // undecomposed solve nor its host-side reference (invert_test --verify) is what
+    // the solve computes.  Say so instead of letting it be discovered through a
+    // residual that cannot reach the tolerance of an undecomposed solve.
+    if (precon_schwarz_type != QUDA_INVALID_SCHWARZ && precon_type == QUDA_INVALID_INVERTER) {
+      warningQuda("--precon-schwarz-type without --precon-type builds no preconditioner: the Schwarz type it sets "
+                  "applies to the solve itself (QudaInvertParam::schwarz_type), so --dd-schwarz-block describes the "
+                  "solve (a block-only solve of the decomposed operator) and not the block-Schwarz preconditioner of "
+                  "an undecomposed solve; add --precon-type gcr|ca-gcr|mr, --precon-schwarz-cycle N, "
+                  "--tol-precondition and --maxiter-precondition to precondition the undecomposed solve with the "
+                  "block-Schwarz cycles");
+
+      // The solve is the decomposed one, so the two columns invert_test prints
+      // are not both a measure of it: the QUDA one is the residual of the
+      // decomposed operator (the inactive sites hold zero and the residual is
+      // zeroed there, while the source norm is not restricted), the host one
+      // applies the undecomposed operator to a solution that is zero outside of
+      // the active domain and misses the dropped hops, and the heavy-quark one
+      // counts the inactive sites with a hard-wired 1.0 (the heavy-quark reduce
+      // has no domain-decomposition filter).  Say so, since a host residual of
+      // order one is otherwise read as a broken solve, and point at the one
+      // selection this test can verify (the time-based decomposition whose pattern
+      // has no frozen region, see --dd-frozen-width) and at the decomposition-aware
+      // test.
+      //
+      // --dd-regions 0 with a zero frozen width keeps every slice active, since the
+      // even and the odd regions are then adjacent and every hop is kept (see
+      // time_schwarz_dd_param): that is the one selection of this test whose operator
+      // is the undecomposed one.  A positive frozen width leaves the frozen slices
+      // inactive for every region selection, and the red-black decomposition always
+      // drops the hopping between its blocks (see block_schwarz_dd_request).
+      const bool time_dd = dd_schwarz_type == QUDA_DD_TIME_EVEN_ODD
+        || (dd_schwarz_type == QUDA_DD_NO && dd_schwarz_block[3] > 0);
+      const bool identity = time_dd && dd_regions == 0 && dd_frozen_width == 0;
+      const char *active;
+      if (identity) {
+        active = dd_schwarz_type == QUDA_DD_NO
+          ? "--dd-regions 0 with the inferred time-based decomposition (whose frozen regions are empty) keeps every "
+            "slice active and every hop, so the operator is the undecomposed one and the two columns must agree"
+          : "--dd-regions 0 leaves every time slice active and keeps every hop (the pattern has no frozen region), so "
+            "the operator is the undecomposed one and the two columns must agree";
+      } else if (time_dd) {
+        active = "every region selection of this (time-based) decomposition leaves the frozen slices inactive and "
+                 "drops the hops into them, so the operator is decomposed: only --dd-frozen-width 0 with "
+                 "--dd-regions 0 keeps every slice active";
+      } else {
+        active = "the red-black decomposition always switches the hopping between its blocks off (see "
+                 "block_schwarz_dd_request), so no region selection of it leaves the operator undecomposed";
+      }
+      warningQuda("the solve inverts the decomposed operator, so --verify cannot validate it unless the selection "
+                  "leaves the operator undecomposed: the QUDA residual is measured against the undecomposed source "
+                  "norm and the host one applies the full-lattice dslash to a solution that is zero outside the "
+                  "active domain, i.e. it is O(1) by construction (the heavy-quark column is a decomposition constant "
+                  "for the same reason); %s; the decomposition-aware check is invert_test's --verify counterpart "
+                  "tests/dd_invert_test, which checks ||P(b - M x)||/||b|| with the same operator",
+                  active);
+    }
+
+    // The frozen width is the pattern parameter of the time-based decomposition
+    // (QudaDDParam::time_frozen_width, see time_schwarz_dd_param): the inferred
+    // type (--dd-schwarz-type auto) is built from the legacy fields, which have no
+    // member for it, so the solvers would build that decomposition with a zero
+    // frozen width, and the red-black decomposition has no frozen region at all.
+    // Require the explicit time type instead of building a decomposition other
+    // than the requested one.
+    if (dd_frozen_width > 0 && dd_schwarz_type != QUDA_DD_TIME_EVEN_ODD)
+      errorQuda("--dd-frozen-width %d requests the frozen regions of the time-based decomposition, which only "
+                "--dd-schwarz-type time describes: the inferred type (auto) is built from the legacy fields "
+                "(--dd-schwarz-block/--dd-regions), which have no member for the frozen width, and the red-black "
+                "decomposition has no frozen region at all; add --dd-schwarz-type time with "
+                "--dd-schwarz-block 0 0 0 T0, or drop --dd-frozen-width",
+                dd_frozen_width);
+
+    if (dd_schwarz_type == QUDA_DD_NO) {
+      // The inferred type: the solvers derive it from the block sizes, so the
+      // legacy fields are all that is needed (see SolverParam::do_time_schwarz and
+      // time_schwarz_dd_param)
+      for (int i = 0; i < QUDA_MAX_DIM; i++) inv_param.schwarz_block[i] = (i < 4) ? dd_schwarz_block[i] : 0;
+      inv_param.schwarz_blocks = dd_regions;
+    } else {
+      // An explicit type: the legacy fields cannot describe it, so the
+      // decomposition is requested through the interface (QudaInvertParam::dd),
+      // which SolverParam prefers over them.  The legacy fields stay zero, i.e.
+      // the two descriptions are not mixed (SolverParam rejects a mix).
+      if (!decomposed)
+        errorQuda("--dd-schwarz-type without a positive --dd-schwarz-block describes no decomposition: set the block "
+                  "size per direction of the requested decomposition, e.g. --dd-schwarz-block 4 4 4 4 for a red-black "
+                  "or --dd-schwarz-block 0 0 0 4 for a time-based one");
+      int block_dim[QUDA_MAX_DIM] = {};
+      for (int i = 0; i < 4; i++) block_dim[i] = dd_schwarz_block[i];
+      // The frozen width is the pattern parameter of the time-based request: the
+      // legacy fields cannot express it (see the check above), so it is the one
+      // knob the interface request adds to the block sizes, the region selection
+      // and the type
+      inv_param.dd = quda::block_schwarz_dd_request(dd_schwarz_type, block_dim, dd_regions, dd_frozen_width);
+    }
   }
 
   inv_param.madwf_diagonal_suppressor = madwf_diagonal_suppressor;

@@ -229,6 +229,12 @@ namespace quda {
     // Copy block dimensions and block selection for domain decomposition
     for (int i = 0; i < QUDA_MAX_DIM; i++) inner.schwarz_block[i] = outer.schwarz_block[i];
     inner.schwarz_blocks = outer.schwarz_blocks;
+    // The decomposition the interface requests (QudaInvertParam::dd, see
+    // SolverParam::dd) defines the decomposition of the inner solver as well: its
+    // cycles have to act on the same regions as the fields the caller hands over,
+    // and the block sizes above cannot describe the frozen width or the pattern
+    // offset of a time-based decomposition.
+    inner.dd = outer.dd;
 
     inner.use_init_guess = QUDA_USE_INIT_GUESS_NO;
 
@@ -584,6 +590,83 @@ namespace quda {
       }
     }
     return zero_src;
+  }
+
+  DDParam SolverParam::block_schwarz_dd() const
+  {
+    if (!do_block_schwarz()) return DDParam(); // no decomposition: the solve is not confined to a domain
+
+    if (do_time_schwarz()) {
+      // The same region selection the cycles attach to their fields (see MR::create
+      // and GCR::create): multiplicative Schwarz inverts the two regions one after
+      // the other, so the decomposition of the Krylov vectors keeps the two of them
+      // independent (even_odd, i.e. the union of the two alternating
+      // decompositions) and the alternation is the job of the MR solver; otherwise
+      // the selection of the decomposition (schwarz_blocks) is the one being
+      // inverted.
+      const DDTimeCase regions
+        = schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ? DDTimeCase::even_odd : static_cast<DDTimeCase>(schwarz_blocks);
+      return time_schwarz_dd(regions);
+    }
+
+    // The red-black cycles request their decomposition as flags (see MR::create and
+    // GCR::create): the two block colours are independent of each other
+    // (no_block_hopping) and the region selection is which of them is active.  For
+    // multiplicative Schwarz both are, since the two colours alternate.
+    DDParam out;
+    for (int i = 0; i < QUDA_MAX_DIM; i++) out.block_dim[i] = schwarz_block[i];
+    out.set(DD::reset, DD::red_black_type);
+    if (schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ || schwarz_blocks != 2) out.set(DD::red_active);
+    if (schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ || schwarz_blocks != 1) out.set(DD::black_active);
+    out.set(DD::no_block_hopping);
+    return out;
+  }
+
+  bool SolverParam::local_reduction(const ColorSpinorField &field) const
+  {
+    // The spatial directions of the time-based DD are cut only if the hops
+    // between the time slices are dropped as well (see DDTime::doHopping); the
+    // solvers never request that.
+    const bool spatial_hopping = dd.type == QUDA_DD_NO || !dd.is(DD::no_spatial_hopping);
+    // The time-based decomposition the cycle acts on (see block_schwarz_dd): the
+    // same decomposition the fields carry, so the regions tested below are the
+    // ones that are (in)active in the operator.
+    const bool time_dd = do_time_schwarz();
+    const DDParam dd_time = time_dd ? block_schwarz_dd() : DDParam();
+
+    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+      if (comm_dim(i) == 1) continue; // a single rank along the direction: nothing to cut
+
+      bool cut = false;
+      if (time_dd) {
+        if (i != DD_TIME_DIM) {
+          // the time-based DD does not touch the spatial directions
+          cut = !spatial_hopping;
+        } else if (schwarz_block[i] > 0) {
+          // The rank boundary in time is cut if the hop across it is dropped,
+          // i.e. if one of the two slices that meet there is inactive: the DD
+          // only hops within an active region.  The pattern lies in global time,
+          // so the test has to hold at every rank boundary (the phases of the
+          // ranks differ unless the period divides the local extent), including
+          // the one that wraps from the last rank to the first.
+          const int L = field.full_dim(i);
+          cut = true;
+          for (int rank = 0; rank <= comm_dim(i) && cut; rank++) {
+            const int t = rank * L; // global time of the rank boundary
+            cut = !dd_time.time_slice_active(t - 1) || !dd_time.time_slice_active(t);
+          }
+        }
+      } else if (schwarz_block[i] > 0 && field.full_dim(i) % schwarz_block[i] == 0) {
+        // The red-black DD only hops within a block, so a block border on the rank
+        // boundary cuts it.  The block-Schwarz solvers establish the decomposition
+        // of their fields with no_block_hopping (see MR::create and GCR::create,
+        // which re-attach the red-black cycle flags), so the block flags that a
+        // request may carry are not what the operator acts on.
+        cut = true;
+      }
+      if (!cut) return false;
+    }
+    return true;
   }
 
   void SolverParam::updateInvertParam(QudaInvertParam &param, int offset)

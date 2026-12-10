@@ -93,9 +93,20 @@ namespace quda {
 
   void DiracTwistedMass::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
-    assertNoDD(out, in); // TODO: DD not supported yet
+    // The two-step MdagM is DD-safe: both steps are single DD-capable dslash
+    // applies, and the DD kernels zero the output at inactive sites, so the
+    // intermediate tmp field is fully defined (zero-Dirichlet boundary values).
+    // The temporary comes from the field cache, whose key only holds the field
+    // shape, so it can still carry the decomposition of whichever field used it
+    // last: the decomposition has to be attached here.  The second apply takes
+    // the decomposition of its input, i.e. of tmp, so without this the two
+    // applies would act on different domains and the result would be the MdagM
+    // of neither of them.
     checkFullSpinor(out, in);
     auto tmp = getFieldTmp(out);
+    // tmp holds field-cache handles, so the field has to be taken out of the handle
+    // explicitly to attach the decomposition to it
+    for (auto i = 0u; i < tmp.size(); i++) static_cast<ColorSpinorField &>(tmp[i]).DD(out[i].DD());
 
     M(tmp, in);
     Mdag(out, tmp);

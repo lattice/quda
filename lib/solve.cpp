@@ -168,6 +168,72 @@ namespace quda
 
     dirac.prepare(out, in, x, b, param.solution_type);
 
+    // A block-Schwarz solve inverts the operator restricted to the active domain of
+    // its decomposition (see SolverParam::do_block_schwarz): the hops out of the
+    // active domain are dropped, the operator zeroes its output at the inactive sites
+    // and so does every BLAS write into a decomposed field (see blas_core.cuh and
+    // blas_domain_decomposition.cuh), i.e. a cycle keeps its fields - the residual,
+    // the Krylov vectors, the solution - zero outside of the active domain, where the
+    // solution of the restricted system is zero by definition.
+    //
+    // The stopping criterion of the cycles is relative to the source as the solver
+    // receives it (b2 = blas::norm2(b), see GCR::operator() and MR::operator()) and
+    // their residual is the one of the restricted system, so the reference has to be
+    // the source of that system.  The source of a driver is a full-lattice field (the
+    // host source is one, and so is the source of a solve that is not part of a
+    // decomposition), hence the projection: without it the two sides of the criterion
+    // are the quantities of two different systems, and the part of the source the
+    // restricted operator cannot see is counted in the reference of every (re)start
+    // and of every residual formed as r = b - A x.
+    //
+    // Only the block-Schwarz cycles decompose a solve (the GCR, CA-GCR and MR
+    // solvers, see the DD solvers), so a solve of any other type is uncoupled from
+    // this.  The decomposition the cycles act on is the one the interface requests
+    // (QudaInvertParam::dd) or, for the legacy description, the one inferred from the
+    // block sizes (block_schwarz_dd); unless it has a frozen region it keeps every
+    // site active, i.e. the projection changes nothing (see time_schwarz_dd_param).
+    //
+    // The decomposition is taken off the source again once it is projected: the
+    // source is an operand of the solver (r = b - A x), whose fields carry the
+    // decomposition the cycles attach there, and the BLAS requires the decompositions
+    // of one operation to agree (see updateDD), while the cycles of multiplicative
+    // Schwarz alternate between the regions (see MR).  The projected field is what
+    // the decomposition-unaware reductions need it to be, whether it carries the
+    // decomposition or not.
+    const SolverParam dparam(param);
+    const bool block_schwarz = (param.inv_type == QUDA_GCR_INVERTER || param.inv_type == QUDA_CA_GCR_INVERTER
+                                || param.inv_type == QUDA_MR_INVERTER)
+      && dparam.do_block_schwarz();
+    const DDParam dd = block_schwarz ? dparam.block_schwarz_dd() : DDParam();
+    if (dd.type != QUDA_DD_NO) {
+      // Reduced before the projection as well: the source is a full field, but the
+      // field it comes from may still carry a decomposition (the BLAS then reduces
+      // only its active sites), and the two norms have to be comparable to say how
+      // much of the source the projection removed.  The line is the fingerprint of
+      // the decomposition the solve acts on: a projection that removes nothing
+      // means the decomposition has no inactive site (the solve then inverts the
+      // undecomposed operator, whatever the block sizes suggest).
+      std::vector<real_t> src_norm;
+      if (getVerbosity() >= QUDA_VERBOSE) {
+        for (auto i = 0u; i < in.size(); i++) in[i].DD(DD::reset);
+        src_norm = blas::norm2(in);
+      }
+      for (auto i = 0u; i < in.size(); i++) {
+        in[i].DD(dd);
+        in[i].projectDD();
+        in[i].DD(DD::reset);
+      }
+      if (getVerbosity() >= QUDA_VERBOSE) {
+        auto src_norm_projected = blas::norm2(in);
+        for (auto i = 0u; i < in.size(); i++)
+          logQuda(QUDA_VERBOSE,
+                  "Block-Schwarz solve %u: source projected onto the active domain of the decomposition (type %d), "
+                  "|b|^2 = %e -> %e, i.e. %e of the source is inactive and is not part of the system being solved\n",
+                  i, static_cast<int>(dd.type), src_norm[i], src_norm_projected[i],
+                  src_norm[i] - src_norm_projected[i]);
+      }
+    }
+
     if (getVerbosity() >= QUDA_VERBOSE) {
       auto in_norm = blas::norm2(in);
       auto out_norm = blas::norm2(out);
@@ -199,9 +265,39 @@ namespace quda
     getProfile().TPSTOP(QUDA_PROFILE_PREAMBLE);
 
     if (mat_solution && !direct_solve && !norm_error_solve) { // prepare source: b' = A^dag b
+      // The transform is an operator apply of this solve, so it has to act on the
+      // decomposition of the solve (see the projection of the source above): an apply
+      // takes the decomposition of its fields (see instantiate_dslash.h), i.e. it is
+      // attached to the source and to the temporary of the transform here.  Without
+      // it the transform would be the undecomposed apply of the projected source,
+      // whose output is not zero outside of the active domain, so the source of the
+      // solve below (the transformed source, an operand of every residual it forms)
+      // would not be the source of the restricted system the criterion is the one of.
+      // The temporary comes from the field cache, whose key only holds the field
+      // shape, so it can still carry the decomposition of whichever field used it
+      // last and has to be attached here (as in Dirac*::MdagM).  The copy that fills
+      // it is a BLAS operation on a decomposed field, which writes its inactive sites
+      // as zero (see blas_core.cuh), i.e. the apply below acts on the projection of
+      // the source whether the source is projected or not.
       auto tmp = getFieldTmp(cvector_ref<ColorSpinorField>(in));
+      if (dd.type != QUDA_DD_NO) {
+        for (auto i = 0u; i < tmp.size(); i++) static_cast<ColorSpinorField &>(tmp[i]).DD(dd);
+        for (auto i = 0u; i < in.size(); i++) in[i].DD(dd);
+      }
       blas::copy(tmp, in);
       dirac.Mdag(in, tmp);
+      // The result is the source of the solve below and an operand of it (the
+      // residual and the restarts are formed as r = b - A x with it), so it is
+      // projected like the source above and taken off the decomposition again (see
+      // there); the temporary is shared through the field cache, so it is left
+      // without a decomposition as well.
+      if (dd.type != QUDA_DD_NO) {
+        for (auto i = 0u; i < in.size(); i++) {
+          in[i].projectDD();
+          in[i].DD(DD::reset);
+        }
+        for (auto i = 0u; i < tmp.size(); i++) static_cast<ColorSpinorField &>(tmp[i]).DD(DD::reset);
+      }
     } else if (!mat_solution && direct_solve) { // perform the first of two solves: A^dag y = b
       DiracMdag m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
       SolverParam solverParam(param);
@@ -254,10 +350,37 @@ namespace quda
     } else { // norm_error_solve
       DiracMMdag m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
       auto tmp = getFieldTmp(cvector_ref<ColorSpinorField>(in));
+      // The solve below and the apply that follows it are operator applies of this
+      // solve as well (it inverts M M^dag and forms x = M^dag y), so they act on the
+      // decomposition of its source (see the transform above): the temporary is the
+      // solution of the solve and comes from the field cache, so its decomposition
+      // has to be attached here (the solve puts it back, see the DD solvers), and
+      // the solution carries it for the final apply, which leaves it zero outside of
+      // the active domain like the source.  The solution of this driver is a
+      // full-lattice field (the caller copies it back to the host as such), so its
+      // decomposition is put back afterwards.
+      std::vector<DDParam> out_dd;
+      if (dd.type != QUDA_DD_NO) {
+        for (auto i = 0u; i < tmp.size(); i++) static_cast<ColorSpinorField &>(tmp[i]).DD(dd);
+        out_dd.resize(out.size());
+        for (auto i = 0u; i < out.size(); i++) {
+          out_dd[i] = out[i].DD();
+          out[i].DD(dd);
+        }
+      }
       SolverParam solverParam(param);
       Solver *solve = Solver::create(solverParam, m, mSloppy, mPre, mEig);
       (*solve)(tmp, in);    // y = (M M^\dag) b
       dirac.Mdag(out, tmp); // x = M^dag y
+      if (dd.type != QUDA_DD_NO) {
+        for (auto i = 0u; i < out.size(); i++) {
+          out[i].projectDD();
+          out[i].DD(out_dd[i]);
+        }
+        // the temporary is shared through the field cache, so it is left without a
+        // decomposition like the temporaries of the transforms above
+        for (auto i = 0u; i < tmp.size(); i++) static_cast<ColorSpinorField &>(tmp[i]).DD(DD::reset);
+      }
       delete solve;
       solverParam.updateInvertParam(param);
     }
