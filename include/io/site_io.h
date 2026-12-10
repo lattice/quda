@@ -71,7 +71,8 @@ namespace quda
        coordinates lie in [corner, corner + extent), in lexicographic
        order within the box with x running fastest.  The blocks of the
        data layout follow one another within each file.  A single
-       file is one part holding the whole lattice.
+       file is one part holding the whole lattice; the volumes of a
+       partfile are one part each.
      */
     struct FilePart {
       std::string filename;
@@ -212,8 +213,10 @@ namespace quda
        by the rank at its lowest corner (as MILC's io_node), which is
        the only rank of its block to open the files and reads or
        writes the data of every rank in the block.  Serial mode is a
-       single partition led by rank 0, whatever the grid.  A zero grid
-       means one partition per rank.  Constructing one is collective.
+       single partition led by rank 0, whatever the grid, except for
+       partfiles, which have one volume per partition in either mode
+       (as in QIO).  A zero grid means one partition per rank.
+       Constructing one is collective.
      */
     class Partitions
     {
@@ -228,8 +231,9 @@ namespace quda
       /**
          @param[in] io_mode Serial or parallel
          @param[in] grid Number of partitions in each dimension, or all zeros for one per rank
+         @param[in] partfile Whether the partitions are those of a partfile, which apply in serial mode too
        */
-      Partitions(QudaFileIOMode io_mode, const std::array<int, 4> &grid);
+      Partitions(QudaFileIOMode io_mode, const std::array<int, 4> &grid, bool partfile = false);
 
       /** The leader of this rank's partition */
       int leader() const { return my_leader; }

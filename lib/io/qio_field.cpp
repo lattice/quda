@@ -88,8 +88,8 @@ static int partition_io_node(const int node)
 }
 
 // The file system to pass to QIO for a read or write: none with a zero grid, or in serial mode for a single file
-// (where QIO ignores the map), else one whose I/O node map follows the grid while this object exists.  QIO reads
-// partfiles through the I/O nodes in either mode.  The QMP topology must already be declared.
+// (where QIO ignores the map), else one whose I/O node map follows the grid while this object exists.  QIO reads and
+// writes partfiles through the I/O nodes in either mode.  The QMP topology must already be declared.
 class PartitionFilesystem
 {
   QIO_Filesystem fs = {};
@@ -611,13 +611,13 @@ static int write_record(QIO_Writer *outfile, const quda::io::HostField &field, c
 }
 
 quda::io::Checksum write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge,
-                                     QudaPrecision precision, const lat_dim_t &X, QudaFileIOMode io_mode,
+                                     QudaPrecision precision, const lat_dim_t &X, bool partfile, QudaFileIOMode io_mode,
                                      const std::array<int, 4> &io_partition_grid, const quda::scidac::GaugeInfo &info)
 {
   quda_this_node = QMP_get_node_number();
 
   set_layout(X.data);
-  PartitionFilesystem fs(io_mode, io_partition_grid);
+  PartitionFilesystem fs(io_mode, io_partition_grid, partfile);
 
   if (precision != QUDA_DOUBLE_PRECISION && precision != QUDA_SINGLE_PRECISION)
     errorQuda("Error, file_prec=%d not supported", precision);
@@ -634,8 +634,9 @@ quda::io::Checksum write_gauge_field(const char *filename, const std::array<cons
 
   /* Open the test file for writing */
   const char *lfn = info.ildg && !info.ildg_lfn.empty() ? info.ildg_lfn.c_str() : nullptr;
-  QIO_Writer *outfile = open_test_output(filename, records.user_file_xml.c_str(), QIO_SINGLEFILE, qio_serpar(io_mode),
-                                         info.ildg ? QIO_ILDGLAT : QIO_ILDGNO, lfn, fs.get());
+  QIO_Writer *outfile
+    = open_test_output(filename, records.user_file_xml.c_str(), partfile ? QIO_PARTFILE : QIO_SINGLEFILE,
+                       qio_serpar(io_mode), info.ildg ? QIO_ILDGLAT : QIO_ILDGNO, lfn, fs.get());
   if (outfile == NULL) { errorQuda("Open file failed\n"); }
 
   /* Write the gauge field record */

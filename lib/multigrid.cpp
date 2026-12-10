@@ -1256,6 +1256,9 @@ namespace quda
       vec_outfile += "_nvec_";
       vec_outfile += std::to_string(param.mg_global.n_vec[param.level]);
       FileIOParam io_param(param.mg_global.file_io_param);
+      if (param.mg_global.file_io_param && param.mg_global.file_io_param->partfile == QUDA_BOOLEAN_TRUE)
+        warningQuda("QudaFileIOParam::partfile is ignored for near-null vector saves; "
+                    "QudaMultigridParam::mg_vec_partfile chooses partfiles");
       io_param.partfile = param.mg_global.mg_vec_partfile[param.level] == QUDA_BOOLEAN_TRUE;
       VectorIO io(vec_outfile, io_param);
       io.save(B);

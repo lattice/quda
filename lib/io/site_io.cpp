@@ -530,11 +530,12 @@ namespace quda
       return true;
     }
 
-    Partitions::Partitions(QudaFileIOMode io_mode, const std::array<int, 4> &grid) : rank_coords(all_coords())
+    Partitions::Partitions(QudaFileIOMode io_mode, const std::array<int, 4> &grid, bool partfile) :
+      rank_coords(all_coords())
     {
-      const bool serial = io_mode == QUDA_FILE_IO_SERIAL;
+      const bool serial = io_mode == QUDA_FILE_IO_SERIAL && !partfile;
       const coords_t dims = {comm_dim(0), comm_dim(1), comm_dim(2), comm_dim(3)};
-      const bool grouped = check_partition_grid(io_mode, grid, dims);
+      const bool grouped = check_partition_grid(partfile ? QUDA_FILE_IO_PARALLEL : io_mode, grid, dims);
       for (int d = 0; d < 4; d++) rank_extent[d] = serial ? dims[d] : grouped ? dims[d] / grid[d] : 1;
 
       auto corner = [&](int rank) {

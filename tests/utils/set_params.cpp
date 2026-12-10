@@ -70,6 +70,7 @@ void setGaugeParam(QudaGaugeParam &gauge_param)
   safe_strcpy(gauge_file_io_param.ildg_lfn, gauge_ildg_lfn, 256, "gauge_ildg_lfn");
   gauge_file_io_param.write_usqcd_info = gauge_write_usqcd_info ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   gauge_file_io_param.allow_checksum_mismatch = gauge_allow_checksum_mismatch ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
+  gauge_file_io_param.partfile = gauge_save_partfile ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
 
   gauge_param.struct_size = sizeof(gauge_param);
 }

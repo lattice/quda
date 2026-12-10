@@ -44,8 +44,17 @@ typedef struct QudaFileIOParam_s {
                                grouped into blocks, and only the rank at each block's lowest corner opens the file,
                                handling the data of every rank in its block.  Each value must divide the number of
                                ranks in that dimension; all zeros (the default) means one partition per rank.
-                               Applies to gauge fields, for single files in parallel mode only (serial mode goes
-                               through rank 0 alone) */
+                               Applies to gauge fields: for single files in parallel mode only (serial mode goes
+                               through rank 0 alone); a partfile is saved as one file per partition, whatever the
+                               mode.  The native backend loads partfiles saved with any rank layout and grid; the
+                               external QIO backend only those saved with its own layout and grid */
+  QudaBoolean partfile;     /**< Whether to save a gauge field as a SciDAC (QIO) partfile (default false): one file per
+                               I/O partition (see io_partition_grid) named <file>.volNNNN after the partition's leader,
+                               as QIO does; on one rank a single file.  Applies to gauge saves only.  Vector saves are
+                               chosen by QudaEigParam::partfile and QudaMultigridParam::mg_vec_partfile, which take
+                               precedence; setting this in an eigensolver or multigrid struct's file I/O parameters is
+                               ignored with a warning.  An error with the ILDG format.  Loads detect partfiles
+                               whatever it says */
 } QudaFileIOParam;
 
   /**

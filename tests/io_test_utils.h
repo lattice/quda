@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -28,11 +29,11 @@ inline const char *get_io_mode_str(QudaFileIOMode io_mode)
 }
 
 /**
-   @brief The public file options for a format, mode and I/O
-   partition grid, without the usqcdInfo record
+   @brief The public file options for a format, mode, I/O partition
+   grid and partfile saves, without the usqcdInfo record
  */
 inline QudaFileIOParam quda_file_io_param(QudaFileFormat format, QudaFileIOMode io_mode,
-                                          const std::array<int, 4> &io_partition_grid = {})
+                                          const std::array<int, 4> &io_partition_grid = {}, bool partfile = false)
 {
   QudaFileIOParam param = newQudaFileIOParam();
   param.struct_size = sizeof(param);
@@ -40,6 +41,7 @@ inline QudaFileIOParam quda_file_io_param(QudaFileFormat format, QudaFileIOMode 
   param.io_mode = io_mode;
   param.write_usqcd_info = QUDA_BOOLEAN_FALSE;
   for (int d = 0; d < 4; d++) param.io_partition_grid[d] = io_partition_grid[d];
+  param.partfile = partfile ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   return param;
 }
 
@@ -48,9 +50,9 @@ inline QudaFileIOParam quda_file_io_param(QudaFileFormat format, QudaFileIOMode 
    interface struct (which splits the _EXTERNAL formats)
  */
 inline quda::FileIOParam file_io_param(QudaFileFormat format, QudaFileIOMode io_mode,
-                                       const std::array<int, 4> &io_partition_grid = {})
+                                       const std::array<int, 4> &io_partition_grid = {}, bool partfile = false)
 {
-  auto param = quda_file_io_param(format, io_mode, io_partition_grid);
+  auto param = quda_file_io_param(format, io_mode, io_partition_grid, partfile);
   return quda::FileIOParam(&param);
 }
 
@@ -99,12 +101,69 @@ inline std::string grid_str(const std::array<int, 4> &grid)
 }
 
 /**
-   @brief Delete a saved file once every rank is done with it
+   @brief The name of a QIO partfile's volume for a rank: <file>.volNNNN
+ */
+inline std::string volume_file(const std::string &file, int rank)
+{
+  char suffix[16];
+  snprintf(suffix, sizeof(suffix), ".vol%04d", rank);
+  return file + suffix;
+}
+
+/**
+   @brief File options as file_io_param, saving partfiles
+ */
+inline quda::FileIOParam partfile_param(QudaFileFormat format, QudaFileIOMode io_mode,
+                                        const std::array<int, 4> &grid = {})
+{
+  return file_io_param(format, io_mode, grid, true);
+}
+
+/**
+   @brief The volumes of a partfile saved on this rank layout with an
+   I/O partition grid: one per partition, named after its leader (on
+   one rank, QIO and QUDA save a single file instead).  Collective.
+ */
+inline std::vector<std::string> expected_volumes(const std::string &file, const std::array<int, 4> &grid)
+{
+  const quda::io::Partitions partitions(QUDA_FILE_IO_PARALLEL, grid, true);
+  std::vector<std::string> volumes;
+  for (int leader : partitions.leaders()) volumes.push_back(volume_file(file, leader));
+  return volumes;
+}
+
+/**
+   @brief The partfile volumes of a saved file in its directory, every
+   <file>.vol..., in ascending order (of their numbers, which have four
+   digits up to 9999)
+ */
+inline std::vector<std::string> saved_volumes(const std::string &file)
+{
+  namespace fs = std::filesystem;
+  const fs::path path(file);
+  const std::string prefix = path.filename().string() + ".vol";
+  std::vector<std::string> volumes;
+  for (auto &entry : fs::directory_iterator(path.has_parent_path() ? path.parent_path() : fs::path("."))) {
+    auto name = entry.path().filename().string();
+    if (name.compare(0, prefix.size(), prefix) == 0) volumes.push_back((path.parent_path() / name).string());
+  }
+  std::sort(volumes.begin(), volumes.end());
+  return volumes;
+}
+
+/**
+   @brief Delete a saved file once every rank is done with it: the
+   single file, or the volumes of a partfile, which are named after
+   their partitions' leaders, so their numbers can have gaps
  */
 inline void remove_saved_file(const std::string &file)
 {
   quda::comm_barrier();
-  if (quda::comm_rank() == 0) EXPECT_EQ(std::remove(file.c_str()), 0) << "no saved file " << file;
+  if (quda::comm_rank() == 0) {
+    int removed = std::remove(file.c_str()) == 0;
+    for (auto &volume : saved_volumes(file)) removed += std::remove(volume.c_str()) == 0;
+    EXPECT_GT(removed, 0) << "no saved file " << file;
+  }
 }
 
 inline std::vector<char> read_file(const std::string &file)
@@ -225,4 +284,20 @@ inline void expect_same_saved_file(const std::string &a, const std::string &b)
   auto n = std::min(x.size(), y.size());
   auto diff = std::mismatch(x.begin(), x.begin() + n, y.begin()).first - x.begin();
   EXPECT_EQ(diff, static_cast<std::ptrdiff_t>(n)) << a << " and " << b << " first differ at byte " << diff;
+}
+
+/**
+   @brief Expect two saved partfiles to have the same volumes, the
+   same apart from the time of writing (only the first volume has one)
+ */
+inline void expect_same_partfile(const std::string &a, const std::string &b)
+{
+  auto u = saved_volumes(a), v = saved_volumes(b);
+  ASSERT_EQ(u.size(), v.size()) << a << " and " << b << " have different numbers of volumes";
+  for (auto i = 0u; i < u.size(); i++) {
+    if (i == 0)
+      expect_same_saved_file(u[i], v[i]);
+    else
+      expect_same_file(u[i], v[i]);
+  }
 }

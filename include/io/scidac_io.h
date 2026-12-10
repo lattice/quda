@@ -27,6 +27,7 @@ namespace quda
     constexpr const char *ildg_format = "ildg-format";
     constexpr const char *ildg_data_lfn = "ildg-data-lfn";
     constexpr const char *ildg_binary_data = "ildg-binary-data";
+    constexpr const char *sitelist = "scidac-sitelist";
 
     // volume formats of the private file XML
     constexpr int single_file_volfmt = 0;
@@ -111,7 +112,7 @@ namespace quda
      */
     struct FieldRecord {
       FieldMetadata metadata;               /** From the private record XML, or the ildg-format record */
-      lime::Record data;                    /** The binary data */
+      lime::Record data;                    /** The binary data (in a partfile, that of the first volume) */
       std::optional<io::Checksum> checksum; /** From the first checksum record after the data */
       size_t index = 0;                     /** The record's place among the file's binary records */
     };
@@ -120,24 +121,46 @@ namespace quda
        @brief Where the lattice fields of a SciDAC or ILDG file are, as found on load
      */
     struct FieldRecords {
-      std::string filename;       /** The name the fields were loaded by */
-      std::string file;           /** The file that holds the fields */
-      bool native = false;        /** Whether the file has the SciDAC records (ILDG files from other codes need not) */
-      std::array<int, 4> dims {}; /** The lattice of the file */
-      std::string user_file_xml;  /** The user file XML (SciDAC files only) */
+      std::string filename; /** The name the fields were loaded by */
+      std::string file;     /** The file that holds the fields, or the first volume of a partfile */
+      bool native = false;  /** Whether the file has the SciDAC records (ILDG files from other codes need not) */
+      int volfmt = single_file_volfmt;
+      std::array<int, 4> dims {};      /** The lattice of the file */
+      std::string user_file_xml;       /** The user file XML (SciDAC files only) */
       std::vector<FieldRecord> fields; /** Every message with binary data, in order (only the first in ILDG
                                            files without the SciDAC records) */
     };
 
     /**
-       @brief Find the fields of a single SciDAC or ILDG file: every
-       message with binary data.  Rank 0 reads every metadata record in
-       one pass.  Errors if the file holds no lattice field.  Partfiles
-       are not yet supported natively: it is an error if there is no
-       <filename> but there is <filename>.vol0000, or if the file is a
-       partfile volume.
+       @brief Find the fields of a SciDAC or ILDG file: every message
+       with binary data.  As QIO, this reads <filename>, or
+       <filename>.vol0000 if there is no such file, which holds the
+       metadata of a partfile.  Rank 0 reads every metadata record in
+       one pass.  Errors if the file is neither a single file nor a
+       partfile, or holds no lattice field.
      */
     FieldRecords find_field(const std::string &filename);
+
+    /**
+       @brief Whether loading a file reads a partfile: there is no
+       <filename>, but there is <filename>.vol0000.  Collective.
+     */
+    bool partfile_named(const std::string &filename);
+
+    /**
+       @brief Find the volumes of a partfile and check that they tile
+       the lattice.  Rank 0 lists the directory for <filename>.vol
+       followed by four or more digits, as the volumes' numbers have
+       gaps when they were saved with I/O partitions.  Each volume's
+       site list must be a box of the lattice in lexicographic order,
+       the boxes must not overlap and must cover the lattice, and every
+       volume must hold as many binary records as the first, of the same
+       size.  Collective.
+       @param[in] records The fields, as found by find_field
+       @param[in] site_bytes Size of a site of each record in the files
+       @return For each record, the volumes with their data and boxes
+     */
+    std::vector<std::vector<io::FilePart>> find_volumes(const FieldRecords &records, size_t site_bytes);
 
     /**
        @brief The checksum of a field's binary data
@@ -149,11 +172,12 @@ namespace quda
     };
 
     /**
-       @brief Read the first fields found by find_field into host
-       fields, one record at a time, after checking the dimensions, and
-       each record's typesize and length.  Each record's checksum is
-       verified, and a mismatch is an error unless param allows it.
-       The datacounts are the caller's to check.
+       @brief Read the first fields found by find_field, from a single
+       file or a partfile, into host fields, one record at a time,
+       after checking the dimensions, and each record's typesize and
+       length.  Each record's checksum is verified, and a mismatch is
+       an error unless param allows it.  The datacounts are the
+       caller's to check.
        @param[in] records The fields' records
        @param[out] fields The host fields, one per record from the first, each with one item per datacount
        @param[in] X The local lattice dimensions of a full field
@@ -172,11 +196,15 @@ namespace quda
                              const FileIOParam &param);
 
     /**
-       @brief Save fields as a single SciDAC file with one record each:
-       a first message with the private file XML and the user file XML,
+       @brief Save fields as a SciDAC file with one record each: a
+       first message with the private file XML and the user file XML,
        then per field one with the private record XML, the user record
        XML, the ILDG records if requested, the binary data and its
-       checksum.
+       checksum.  With param.partfile on more than one rank, the fields
+       are saved as QIO saves a partfile: one volume per I/O partition,
+       named after its leader, each with a site list and then each
+       record's data, and the metadata and the checksums only in the
+       first volume.  On one rank, as in QIO, a single file.
        @param[in] filename The file
        @param[in] user_file_xml The user file XML
        @param[in] metadata What to write in each record's metadata records; each field is saved in its precision
@@ -184,7 +212,7 @@ namespace quda
        @param[in] X The local lattice dimensions of a full field
        @param[in] parity Even or odd for single-parity fields, stored on
        a lattice of half the global x extent; otherwise the full lattice
-       @param[in] param File I/O options (the I/O mode and partitions)
+       @param[in] param File I/O options (the I/O mode, partitions and partfile options)
        @return The checksums written, one per record
      */
     std::vector<io::Checksum> write_fields(const std::string &filename, const std::string &user_file_xml,

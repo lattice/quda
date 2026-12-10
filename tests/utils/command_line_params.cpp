@@ -58,6 +58,7 @@ std::array<int, 4> gauge_file_io_partitions = {0, 0, 0, 0};
 std::string gauge_ildg_lfn;
 bool gauge_write_usqcd_info = true;
 bool gauge_allow_checksum_mismatch = false;
+bool gauge_save_partfile = false;
 int Nsrc = 1;
 int Msrc = 1;
 int Nsrc_tile = 1;
@@ -737,6 +738,9 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
   quda_app->add_option("--gauge-allow-checksum-mismatch", gauge_allow_checksum_mismatch,
                        "Whether to load a gauge field whose checksums do not match its data, with a warning "
                        "(default false)");
+  quda_app->add_option("--gauge-save-partfile", gauge_save_partfile,
+                       "Whether to save the gauge field as a SciDAC partfile, one file per I/O partition (default "
+                       "false; QIO formats only)");
 
   quda_app->add_option("--solution-pipeline", solution_accumulator_pipeline,
                        "The pipeline length for fused solution accumulation (default 0, no pipelining)");

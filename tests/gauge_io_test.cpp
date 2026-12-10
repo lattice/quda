@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#include <unistd.h>
 
 #include <comm_quda.h>
 #include <instantiate.h>
@@ -121,6 +122,7 @@ TEST(FileIOParamTest, conversion)
   expect_equal(FileIOParam(nullptr), defaults);
 
   QudaFileIOParam param = newQudaFileIOParam();
+  EXPECT_EQ(param.partfile, QUDA_BOOLEAN_FALSE);
   expect_equal(FileIOParam(&param), defaults);
 
   param.struct_size = sizeof(param);
@@ -131,6 +133,7 @@ TEST(FileIOParamTest, conversion)
   param.allow_checksum_mismatch = QUDA_BOOLEAN_TRUE;
   const int grid[4] = {1, 2, 1, 4};
   for (int d = 0; d < 4; d++) param.io_partition_grid[d] = grid[d];
+  param.partfile = QUDA_BOOLEAN_TRUE;
 
   FileIOParam expected;
   expected.format = QUDA_FILE_FORMAT_MILC;
@@ -139,6 +142,7 @@ TEST(FileIOParamTest, conversion)
   expected.write_usqcd_info = false;
   expected.allow_checksum_mismatch = true;
   expected.io_partition_grid = {1, 2, 1, 4};
+  expected.partfile = true;
   expect_equal(FileIOParam(&param), expected);
 
   // the _EXTERNAL formats become the plain format and the external QIO backend
@@ -354,6 +358,106 @@ TEST_P(GaugePartitionTest, grids)
   }
 }
 
+class GaugePartfileTest : public ::testing::TestWithParam<QudaPrecision>
+{
+};
+
+// SciDAC gauge partfiles, saved through QudaFileIOParam::partfile, load natively with any grid and rank layout; the
+// external backend saves the same volumes, loads the native ones with the grid that saved them, and the native backend
+// loads its partfiles
+TEST_P(GaugePartfileTest, grids)
+{
+  using namespace quda;
+  auto prec = GetParam();
+  if (!is_enabled(prec)) GTEST_SKIP();
+
+  QudaGaugeParam gauge_param = gauge_param_for(prec);
+  GaugeField original(host_param(prec)), loaded(host_param(prec));
+  constructHostGaugeInputField(original, gauge_param, 0, nullptr);
+  auto save = [&](const std::string &file, const FileIOParam &p) { GaugeIO(file, p).save(original); };
+  auto expect_load = [&](const std::string &file, const FileIOParam &p, bool usqcd_info = false) {
+    loaded.zero();
+    auto info = GaugeIO(file, p).load(loaded);
+    EXPECT_TRUE(same_bytes(loaded, original));
+    EXPECT_TRUE(info.checksum_matches);
+    EXPECT_EQ(info.has_plaq_linktr, usqcd_info);
+    if (usqcd_info) { EXPECT_TRUE(info.plaq_linktr_matches); }
+  };
+#ifdef HAVE_QIO
+  // on one rank a partfile is a single file
+  auto expect_same = [](const std::string &a, const std::string &b) {
+    if (comm_rank() != 0) return;
+    if (comm_size() == 1)
+      expect_same_saved_file(a, b);
+    else
+      expect_same_partfile(a, b);
+  };
+#endif
+
+  const std::string file = "partfile.lat", external_file = "partfile_external.lat";
+  const auto grids = partition_grids();
+  for (auto i = 0u; i < grids.size(); i++) {
+    const auto &grid = grids[i];
+    const auto &next_grid = grids[(i + 1) % grids.size()];
+    SCOPED_TRACE("I/O partition grid " + grid_str(grid));
+    save(file, partfile_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL, grid));
+    const bool single = comm_size() == 1;
+    const auto volumes = single ? std::vector<std::string>() : expected_volumes(file, grid);
+    if (comm_rank() == 0) {
+      EXPECT_EQ(access(file.c_str(), F_OK) == 0, single) << file;
+      EXPECT_EQ(saved_volumes(file), volumes);
+    }
+    expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL, next_grid));
+#ifdef HAVE_QIO
+    save(external_file, partfile_param(QUDA_FILE_FORMAT_QIO_EXTERNAL, QUDA_FILE_IO_PARALLEL, grid));
+    expect_same(file, external_file);
+    {
+      SCOPED_TRACE("native load of the external partfile with I/O partition grid " + grid_str(next_grid));
+      expect_load(external_file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL, next_grid));
+    }
+    {
+      // QIO reads partfiles only with the rank layout and grid that saved them
+      SCOPED_TRACE("external load of the native partfile");
+      expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO_EXTERNAL, QUDA_FILE_IO_PARALLEL, grid));
+    }
+    remove_saved_file(external_file);
+#endif
+    remove_saved_file(file);
+  }
+
+  {
+    // the usqcdInfo record goes in the first volume, with the record's other metadata
+    SCOPED_TRACE("with the usqcdInfo record");
+    auto with_info = [](QudaFileFormat format) {
+      auto p = partfile_param(format, QUDA_FILE_IO_PARALLEL);
+      p.write_usqcd_info = true;
+      return p;
+    };
+    save(file, with_info(QUDA_FILE_FORMAT_QIO));
+    expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL), true);
+#ifdef HAVE_QIO
+    save(external_file, with_info(QUDA_FILE_FORMAT_QIO_EXTERNAL));
+    expect_same(file, external_file);
+    expect_load(external_file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL), true);
+    expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO_EXTERNAL, QUDA_FILE_IO_PARALLEL), true);
+    remove_saved_file(external_file);
+#endif
+    remove_saved_file(file);
+  }
+
+  // volumes as if saved by another rank layout, crossing this layout's rank boundaries where the lattice allows
+  auto p = partfile_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL);
+  for (int d = 0; d < 4; d++) {
+    const int N = gauge_param.X[d] * comm_dim(d);
+    p.partfile_grid[d] = N % 3 == 0 ? 3 : N % 2 == 0 ? 2 : 1;
+  }
+  SCOPED_TRACE("volumes " + grid_str(p.partfile_grid));
+  save(file, p);
+  expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL));
+  expect_load(file, file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_SERIAL));
+  remove_saved_file(file);
+}
+
 namespace
 {
   // links of a type on the device at the host precision, without reconstruction, so they hold the host's exactly
@@ -395,7 +499,8 @@ class ReadGaugeQudaTest : public ::testing::TestWithParam<read_gauge_test_t>
 {
 };
 
-// readGaugeQuda loads a file into the resident gauge field as GaugeIO loads it, for every format
+// readGaugeQuda loads a file into the resident gauge field as GaugeIO loads it, for every format, single files and
+// partfiles
 TEST_P(ReadGaugeQudaTest, load)
 {
   using namespace quda;
@@ -407,16 +512,27 @@ TEST_P(ReadGaugeQudaTest, load)
   auto gauge_param = read_gauge_param(prec);
   GaugeField original(host_param(prec));
   constructHostGaugeInputField(original, gauge_param, 0, nullptr);
+  auto save
+    = [&](const std::string &file, QudaFileIOParam io_param) { GaugeIO(file, FileIOParam(&io_param)).save(original); };
 
   const std::string file = "read_gauge.lat";
   const auto io_param = quda_file_io_param(format, io_mode);
-  GaugeIO(file, FileIOParam(&io_param)).save(original);
+  save(file, io_param);
   expect_read_as_loaded(file, gauge_param, io_param);
   remove_saved_file(file);
+
+  if (saved_format(format) == QUDA_FILE_FORMAT_QIO) {
+    const auto grid = partition_grids().back();
+    SCOPED_TRACE("partfile with I/O partition grid " + grid_str(grid));
+    const auto partfile = quda_file_io_param(format, io_mode, grid, true);
+    save(file, partfile);
+    expect_read_as_loaded(file, gauge_param, partfile);
+    remove_saved_file(file);
+  }
 }
 
-// writeGaugeQuda then readGaugeQuda gives back the resident links exactly, for each type of links; writeGaugeQuda
-// saves the same file as GaugeIO saves from the host links
+// writeGaugeQuda then readGaugeQuda gives back the resident links exactly, for each type of links, in single files and
+// partfiles; writeGaugeQuda saves the same file or partfile as GaugeIO saves from the host links
 TEST(ReadGaugeQudaWriteTest, round_trip)
 {
   using namespace quda;
@@ -430,22 +546,32 @@ TEST(ReadGaugeQudaWriteTest, round_trip)
   for (auto type : {QUDA_WILSON_LINKS, QUDA_ASQTAD_FAT_LINKS, QUDA_ASQTAD_LONG_LINKS, QUDA_SMEARED_LINKS}) {
     SCOPED_TRACE("link type " + std::to_string(type));
     auto gauge_param = read_gauge_param(prec, type);
-    auto io_param = quda_file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL);
-    gauge_param.file_io_param = &io_param;
-    loadGaugeQuda(original_ptrs.data, &gauge_param);
-    writeGaugeQuda(file.c_str(), &gauge_param);
-    freeGaugeQuda();
+    for (bool partfile : {false, true}) {
+      SCOPED_TRACE(partfile ? "partfile" : "single file");
+      auto io_param = quda_file_io_param(QUDA_FILE_FORMAT_QIO, QUDA_FILE_IO_PARALLEL, {}, partfile);
+      gauge_param.file_io_param = &io_param;
+      loadGaugeQuda(original_ptrs.data, &gauge_param);
+      writeGaugeQuda(file.c_str(), &gauge_param);
+      freeGaugeQuda();
 
-    readGaugeQuda(file.c_str(), &gauge_param);
-    read.zero();
-    saveGaugeQuda(read_ptrs.data, &gauge_param);
-    freeGaugeQuda();
-    EXPECT_TRUE(same_bytes(read, original));
+      readGaugeQuda(file.c_str(), &gauge_param);
+      read.zero();
+      saveGaugeQuda(read_ptrs.data, &gauge_param);
+      freeGaugeQuda();
+      EXPECT_TRUE(same_bytes(read, original));
 
-    GaugeIO(internal_file, FileIOParam(&io_param)).save(original);
-    if (comm_rank() == 0) expect_same_saved_file(file, internal_file);
-    remove_saved_file(internal_file);
-    remove_saved_file(file);
+      {
+        GaugeIO(internal_file, FileIOParam(&io_param)).save(original);
+        if (comm_rank() == 0) {
+          if (!partfile || comm_size() == 1)
+            expect_same_saved_file(file, internal_file);
+          else
+            expect_same_partfile(file, internal_file);
+        }
+        remove_saved_file(internal_file);
+      }
+      remove_saved_file(file);
+    }
   }
 }
 
@@ -486,7 +612,7 @@ class GaugeStringsTest : public ::testing::TestWithParam<QudaFileFormat>
 };
 
 // QUDA's strings in gauge files, against literals, for both backends: its file XML, USQCD's datatype for SciDAC and
-// ILDG files, and its record XML without usqcdInfo
+// ILDG files, and its record XML without usqcdInfo, in single files and in the first volume of partfiles
 TEST_P(GaugeStringsTest, saved)
 {
   using namespace quda;
@@ -499,15 +625,15 @@ TEST_P(GaugeStringsTest, saved)
     constructHostGaugeInputField(gauge, gauge_param, 0, nullptr);
     const std::string datatype = prec == QUDA_DOUBLE_PRECISION ? "USQCD_D3_ColorMatrix" : "USQCD_F3_ColorMatrix";
     for (auto backend : lime_backends(format)) {
-      const char *kinds[] = {"single file", "single file with usqcdInfo"};
-      for (int k = 0; k < (format == QUDA_FILE_FORMAT_QIO ? 2 : 1); k++) {
-        const bool usqcd_info = k == 1;
+      const char *kinds[] = {"single file", "partfile", "single file with usqcdInfo"};
+      for (int k = 0; k < (format == QUDA_FILE_FORMAT_QIO ? 3 : 1); k++) {
+        const bool partfile = k == 1, usqcd_info = k == 2;
         SCOPED_TRACE(std::string(get_file_format_str(backend)) + ", " + get_prec_str(prec) + ", " + kinds[k]);
-        auto p = file_io_param(backend, QUDA_FILE_IO_PARALLEL);
+        auto p = file_io_param(backend, QUDA_FILE_IO_PARALLEL, {}, partfile);
         p.write_usqcd_info = usqcd_info;
         GaugeIO(file, p).save(gauge);
         if (comm_rank() == 0) {
-          const auto s = saved_strings(file);
+          const auto s = saved_strings(partfile && comm_size() > 1 ? volume_file(file, 0) : file);
           EXPECT_EQ(s.user_file, expected_file_xml("gauge field"));
           EXPECT_EQ(s.private_record.size(), 1u);
           if (!s.private_record.empty()) {
@@ -528,8 +654,8 @@ class GaugeLegacyStringsTest : public ::testing::TestWithParam<QudaFileFormat>
 {
 };
 
-// gauge files with the strings QUDA saved before (FileIOParam::legacy_strings) are the same from both backends and
-// load exactly with both
+// gauge files with the strings QUDA saved before (FileIOParam::legacy_strings), single files and partfiles, are
+// the same from both backends and load exactly with both
 TEST_P(GaugeLegacyStringsTest, load)
 {
   using namespace quda;
@@ -542,39 +668,50 @@ TEST_P(GaugeLegacyStringsTest, load)
   // QIO only writes the ILDG records with USQCD's datatype
   const std::string datatype = format == QUDA_FILE_FORMAT_ILDG ? "USQCD_D3_ColorMatrix" : "QUDA_DNc3_GaugeField";
 
-  std::vector<std::string> files;
-  for (auto backend : lime_backends(format)) {
-    const std::string file = std::string("legacy_") + get_file_format_str(backend) + ".lat";
-    files.push_back(file);
-    auto p = file_io_param(backend, QUDA_FILE_IO_PARALLEL);
-    p.legacy_strings = true;
-    p.ildg_lfn = "lfn://quda/io_test"; // the default, the file name, differs between the files
-    GaugeIO(file, p).save(original);
-    if (comm_rank() == 0) {
-      SCOPED_TRACE(file);
-      const auto s = saved_strings(file);
-      EXPECT_EQ(s.user_file, "Dummy user file XML");
-      EXPECT_EQ(s.private_record.size(), 1u);
-      if (!s.private_record.empty()) {
-        expect_gauge_private_record(s.private_record[0], datatype, prec);
-        EXPECT_EQ(s.user_record[0], expected_gauge_record_xml("<version>BETA</version><type>" + datatype + "</type>"));
+  // ILDG files have no partfiles
+  for (bool partfile : {false, true}) {
+    if (partfile && format == QUDA_FILE_FORMAT_ILDG) continue;
+    SCOPED_TRACE(partfile ? "partfile" : "single file");
+    const bool volumes = partfile && comm_size() > 1;
+    std::vector<std::string> files;
+    for (auto backend : lime_backends(format)) {
+      const std::string file = std::string("legacy_") + get_file_format_str(backend) + ".lat";
+      files.push_back(file);
+      auto p = file_io_param(backend, QUDA_FILE_IO_PARALLEL, {}, partfile);
+      p.legacy_strings = true;
+      p.ildg_lfn = "lfn://quda/io_test"; // the default, the file name, differs between the files
+      GaugeIO(file, p).save(original);
+      if (comm_rank() == 0) {
+        SCOPED_TRACE(file);
+        const auto s = saved_strings(volumes ? volume_file(file, 0) : file);
+        EXPECT_EQ(s.user_file, "Dummy user file XML");
+        EXPECT_EQ(s.private_record.size(), 1u);
+        if (!s.private_record.empty()) {
+          expect_gauge_private_record(s.private_record[0], datatype, prec);
+          EXPECT_EQ(s.user_record[0], expected_gauge_record_xml("<version>BETA</version><type>" + datatype + "</type>"));
+        }
       }
     }
-  }
 #ifdef HAVE_QIO
-  if (comm_rank() == 0) expect_same_saved_file(files[0], files[1]);
-#endif
-  for (auto &file : files) {
-    for (auto backend : lime_backends(format)) {
-      SCOPED_TRACE("loading " + file + " with " + get_file_format_str(backend));
-      loaded.zero();
-      auto info = GaugeIO(file, file_io_param(backend, QUDA_FILE_IO_PARALLEL)).load(loaded);
-      EXPECT_TRUE(same_bytes(loaded, original));
-      EXPECT_TRUE(info.checksum_matches);
-      EXPECT_EQ(info.ildg, format == QUDA_FILE_FORMAT_ILDG);
+    if (comm_rank() == 0) {
+      if (volumes)
+        expect_same_partfile(files[0], files[1]);
+      else
+        expect_same_saved_file(files[0], files[1]);
     }
+#endif
+    for (auto &file : files) {
+      for (auto backend : lime_backends(format)) {
+        SCOPED_TRACE("loading " + file + " with " + get_file_format_str(backend));
+        loaded.zero();
+        auto info = GaugeIO(file, file_io_param(backend, QUDA_FILE_IO_PARALLEL)).load(loaded);
+        EXPECT_TRUE(same_bytes(loaded, original));
+        EXPECT_TRUE(info.checksum_matches);
+        EXPECT_EQ(info.ildg, format == QUDA_FILE_FORMAT_ILDG);
+      }
+    }
+    for (auto &file : files) remove_saved_file(file);
   }
-  for (auto &file : files) remove_saved_file(file);
 }
 
 namespace
@@ -959,6 +1096,12 @@ INSTANTIATE_TEST_SUITE_P(Gauge, GaugePartitionTest,
                            name += get_prec_str(::testing::get<0>(param.param)) + std::string("_");
                            name += quda::get_file_format_str(::testing::get<1>(param.param));
                            return name;
+                         });
+
+// SciDAC gauge partfiles
+INSTANTIATE_TEST_SUITE_P(Gauge, GaugePartfileTest, Values(QUDA_DOUBLE_PRECISION, QUDA_SINGLE_PRECISION),
+                         [](testing::TestParamInfo<QudaPrecision> param) {
+                           return std::string(get_prec_str(param.param));
                          });
 
 // readGaugeQuda

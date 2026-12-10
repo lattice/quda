@@ -182,7 +182,8 @@ namespace quda
     io::Checksum save_qio(const std::string &filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
                           const lat_dim_t &X, const FileIOParam &param, const scidac::GaugeInfo &info)
     {
-      return write_gauge_field(filename.c_str(), gauge, prec, X, param.io_mode, param.io_partition_grid, info);
+      return write_gauge_field(filename.c_str(), gauge, prec, X, param.partfile, param.io_mode, param.io_partition_grid,
+                               info);
     }
 #else
     scidac::GaugeInfo load_qio(const std::string &filename, const std::array<void *, 4> &, QudaPrecision,
@@ -364,7 +365,10 @@ namespace quda
     const QudaPrecision save_prec = prec != QUDA_INVALID_PRECISION ? prec : host_precision(u.Precision());
 
     auto format = resolve_save_format(param.format);
-    logQuda(QUDA_SUMMARIZE, "Start saving %s gauge field to %s\n", get_file_format_str(format), filename.c_str());
+    if (param.partfile && format == QUDA_FILE_FORMAT_ILDG)
+      errorQuda("%s: ILDG files cannot be saved as partfiles", filename.c_str());
+    logQuda(QUDA_SUMMARIZE, "Start saving %s gauge field to %s%s\n", get_file_format_str(format), filename.c_str(),
+            param.partfile ? " as a partfile" : "");
 
     const SaveView view(u, save_prec);
 

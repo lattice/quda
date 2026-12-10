@@ -63,6 +63,7 @@ void printQudaFileIOParam(QudaFileIOParam *param)
   P(write_usqcd_info, QUDA_BOOLEAN_TRUE);
   P(allow_checksum_mismatch, QUDA_BOOLEAN_FALSE);
   for (int d = 0; d < 4; d++) P(io_partition_grid[d], 0);
+  P(partfile, QUDA_BOOLEAN_FALSE);
 #elif defined CHECK_PARAM
   // the full range is checked since a caller that bypasses newQudaFileIOParam() can leave arbitrary values
   if (param->format != QUDA_FILE_FORMAT_AUTO && param->format != QUDA_FILE_FORMAT_QIO
@@ -87,6 +88,8 @@ void printQudaFileIOParam(QudaFileIOParam *param)
                 "per rank",
                 grid[0], grid[1], grid[2], grid[3]);
   }
+  if (param->partfile != QUDA_BOOLEAN_FALSE && param->partfile != QUDA_BOOLEAN_TRUE)
+    errorQuda("Invalid partfile %d", param->partfile);
 #else
   P(format, QUDA_FILE_FORMAT_INVALID);
   P(io_mode, QUDA_FILE_IO_INVALID);
@@ -94,6 +97,7 @@ void printQudaFileIOParam(QudaFileIOParam *param)
   P(write_usqcd_info, QUDA_BOOLEAN_INVALID);
   P(allow_checksum_mismatch, QUDA_BOOLEAN_INVALID);
   for (int d = 0; d < 4; d++) P(io_partition_grid[d], INVALID_INT);
+  P(partfile, QUDA_BOOLEAN_INVALID);
 #endif
 
 #ifdef INIT_PARAM
@@ -351,7 +355,7 @@ void printQudaEigParam(QudaEigParam *param) {
 #elif defined CHECK_PARAM
   if (param->file_io_param) checkFileIOParam(param->file_io_param);
 #else
-    if (param->file_io_param) printQudaFileIOParam(param->file_io_param);
+  if (param->file_io_param) printQudaFileIOParam(param->file_io_param);
 #endif
 
   // mat_norm is an output, so it is never checked for being undefined
