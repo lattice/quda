@@ -151,6 +151,8 @@ namespace quda
       // (only if using managed memory and prefetching is enabled, otherwise no-op)
       for (int i = 0; i < param.Nvec; i++) { param.B[i].prefetch(QUDA_CPU_FIELD_LOCATION); }
 
+      // the coarse operator construction requires the native-ordered vectors
+      transfer->set_use_mma(false);
       createCoarseDirac();
 
       // once coarse operators has been constructed, enable MMA for the transfer operators

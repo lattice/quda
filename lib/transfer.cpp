@@ -158,7 +158,9 @@ namespace quda {
       // when disabling MMA support, we need to restore the native ordered variant
       // FIXME this will be fixed when have an MMA block ortho
       ColorSpinorParam param(V_mma);
-      param.setPrecision(param.Precision(), param.Precision(), true);
+      param.setPrecision(param.Precision(), param.Precision(), true); // also restores native order
+      param.create = QUDA_NULL_FIELD_CREATE;
+      V = ColorSpinorField(param);
       blas::copy(V, V_mma);
       V_mma = {};
     }
@@ -167,8 +169,7 @@ namespace quda {
   void Transfer::reset()
   {
     postTrace();
-    bool use_mma = _use_mma;
-    if (use_mma) set_use_mma(false);
+    set_use_mma(false);
 
     if (transfer_type == QUDA_TRANSFER_COARSE_KD || transfer_type == QUDA_TRANSFER_OPTIMIZED_KD
         || transfer_type == QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG) {
@@ -178,7 +179,8 @@ namespace quda {
 
     BlockOrthogonalize(V, B, fine_to_coarse_d, coarse_to_fine_d, geo_bs, spin_bs, NblockOrtho, blockOrthoTwoPass);
 
-    if (use_mma) set_use_mma(true);
+    // MMA is deliberately left disabled here: the coarse operator construction needs the native-ordered V, and
+    // MG::reset() re-enables MMA once the coarse Dirac operator has been rebuilt
     postTrace();
   }
 
