@@ -10,11 +10,13 @@ namespace
   QudaFileIOParam eig_file_io_param;
   QudaFileIOParam mg_file_io_param;
 
-  QudaFileIOParam *setFileIOParam(QudaFileIOParam &param, QudaFileFormat format, QudaFileIOMode io_mode)
+  QudaFileIOParam *setFileIOParam(QudaFileIOParam &param, QudaFileFormat format, QudaFileIOMode io_mode,
+                                  const std::array<int, 4> &io_partitions = {})
   {
     param = newQudaFileIOParam();
     param.format = format;
     param.io_mode = io_mode;
+    for (int d = 0; d < 4; d++) param.io_partition_grid[d] = io_partitions[d];
     param.struct_size = sizeof(param);
     return &param;
   }
@@ -63,7 +65,11 @@ void setGaugeParam(QudaGaugeParam &gauge_param)
 
   gauge_param.gauge_fix = QUDA_GAUGE_FIXED_NO;
 
-  gauge_param.file_io_param = setFileIOParam(gauge_file_io_param, gauge_file_format, gauge_file_io_mode);
+  gauge_param.file_io_param
+    = setFileIOParam(gauge_file_io_param, gauge_file_format, gauge_file_io_mode, gauge_file_io_partitions);
+  safe_strcpy(gauge_file_io_param.ildg_lfn, gauge_ildg_lfn, 256, "gauge_ildg_lfn");
+  gauge_file_io_param.write_usqcd_info = gauge_write_usqcd_info ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
+  gauge_file_io_param.allow_checksum_mismatch = gauge_allow_checksum_mismatch ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
 
   gauge_param.struct_size = sizeof(gauge_param);
 }

@@ -189,6 +189,11 @@ if(QUDA_BUILD_NATIVE_LAPACK)
   install(TARGETS blas_interface_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
+add_executable(gauge_io_test gauge_io_test.cpp)
+target_link_libraries(gauge_io_test ${TEST_LIBS})
+quda_checkbuildtest(gauge_io_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS gauge_io_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 if(QUDA_QIO)
   add_executable(io_test io_test.cpp)
   target_link_libraries(io_test ${TEST_LIBS})
@@ -1752,6 +1757,11 @@ if (TARGET dilution_test)
     --dim 4 6 8 10 --dilution-block-size 4 6 4 5
     --gtest_output=xml:dilution_test.xml)
 endif()
+
+add_test(NAME gauge_io_test
+         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_io_test> ${MPIEXEC_POSTFLAGS}
+                 --dim 4 6 8 10
+                 --gtest_output=xml:gauge_io_test.xml)
 
 if(QUDA_QIO)
   add_test(NAME io_test

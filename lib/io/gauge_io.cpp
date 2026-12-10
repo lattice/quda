@@ -1,11 +1,18 @@
 #include <array>
+#include <cmath>
+#include <memory>
 #include <optional>
 #include <type_traits>
 #include <util_quda.h>
 #include <timer.h>
+#include <comm_quda.h>
 #include <gauge_field.h>
+#include <gauge_tools.h>
+#include <pgauge_monte.h>
 #include <io/gauge_io.h>
 #include <io/qio_field.h>
+#include <io/scidac_io.h>
+#include <io/site_io.h>
 
 namespace quda
 {
@@ -25,6 +32,27 @@ namespace quda
         for (int d = 0; d < 4; d++) data[d] = u.data(d);
       }
     };
+
+    /**
+       @brief Parameters for a reference field of general links with periodic boundaries on the QDP arrays of a
+       host field
+       @param[in] arrays The host field's data_array(), which must outlive the construction of the field
+     */
+    GaugeFieldParam host_field_param(const GaugeField &host, array<void *, QUDA_MAX_DIM> &arrays)
+    {
+      QudaGaugeParam gauge_param = newQudaGaugeParam();
+      for (int d = 0; d < 4; d++) gauge_param.X[d] = host.X()[d];
+      gauge_param.type = QUDA_GENERAL_LINKS;
+      gauge_param.gauge_order = QUDA_QDP_GAUGE_ORDER;
+      gauge_param.cpu_prec = host.Precision();
+      gauge_param.t_boundary = QUDA_PERIODIC_T;
+      gauge_param.anisotropy = 1.0;
+      gauge_param.gauge_fix = QUDA_GAUGE_FIXED_NO;
+
+      GaugeFieldParam field_param(gauge_param, arrays.data);
+      field_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+      return field_param;
+    }
 
     void check_field(const GaugeField &u)
     {
@@ -104,35 +132,158 @@ namespace quda
       }
     }
 
-#ifdef HAVE_QIO
-    void load_qio(const std::string &filename, const std::array<void *, 4> &gauge, QudaPrecision prec,
-                  const lat_dim_t &X, QudaFileIOMode io_mode)
+    /**
+       @brief Parameters for a native device field with the same contents as a host field
+     */
+    GaugeFieldParam device_field_param(const GaugeFieldParam &host_param)
     {
-      read_gauge_field(filename.c_str(), gauge, prec, X, io_mode);
+      GaugeFieldParam field_param = host_param;
+      field_param.create = QUDA_NULL_FIELD_CREATE;
+      field_param.reconstruct = QUDA_RECONSTRUCT_NO;
+      field_param.setPrecision(host_param.Precision(), true);
+      field_param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
+      field_param.location = QUDA_CUDA_FIELD_LOCATION;
+      return field_param;
     }
 
-    void save_qio(const std::string &filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
-                  const lat_dim_t &X, QudaFileIOMode io_mode)
+    /**
+       @brief Compute the average plaquette and the link trace of a host file view, normalized as Re Tr / 3
+     */
+    void compute_plaq_linktr(const GaugeField &view, double &plaq, double &linktr)
     {
-      write_gauge_field(filename.c_str(), gauge, prec, X, io_mode);
+      auto arrays = view.data_array();
+      auto field_param = host_field_param(view, arrays);
+      GaugeField host(field_param);
+      GaugeField device(device_field_param(field_param));
+      device.copy(host);
+
+      // getLinkTrace averages Tr U over the links of a field without a halo
+      linktr = getLinkTrace(device).real() / 3.0;
+
+      lat_dim_t R;
+      for (int d = 0; d < 4; d++) R[d] = comm_dim_partitioned(d) ? 1 : 0;
+      std::unique_ptr<GaugeField> extended(createExtendedGauge(device, R));
+      plaq = static_cast<double>(plaquette(*extended)[0]);
+    }
+
+#ifdef HAVE_QIO
+    scidac::GaugeInfo load_qio(const std::string &filename, const std::array<void *, 4> &gauge, QudaPrecision prec,
+                               const lat_dim_t &X, const FileIOParam &param)
+    {
+      scidac::GaugeInfo info;
+      read_gauge_field(filename.c_str(), gauge, prec, X, param.io_mode, param.io_partition_grid, info);
+      // QIO does not report the checksums stored in the file
+      if (info.has_checksum && !info.checksum_matches)
+        io::report_checksum_mismatch("Checksum mismatch in " + filename + ": computed " + io::checksum_str(info.sum),
+                                     param.allow_checksum_mismatch);
+      return info;
+    }
+
+    io::Checksum save_qio(const std::string &filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
+                          const lat_dim_t &X, const FileIOParam &param, const scidac::GaugeInfo &info)
+    {
+      return write_gauge_field(filename.c_str(), gauge, prec, X, param.io_mode, param.io_partition_grid, info);
     }
 #else
-    void load_qio(const std::string &filename, const std::array<void *, 4> &, QudaPrecision, const lat_dim_t &,
-                  QudaFileIOMode)
+    scidac::GaugeInfo load_qio(const std::string &filename, const std::array<void *, 4> &, QudaPrecision,
+                               const lat_dim_t &, const FileIOParam &)
     {
       errorQuda("Loading the gauge field %s needs the external QIO library, which requires building QUDA with "
                 "QUDA_QIO=ON",
                 filename.c_str());
+      return {};
     }
 
-    void save_qio(const std::string &filename, const std::array<const void *, 4> &, QudaPrecision, const lat_dim_t &,
-                  QudaFileIOMode)
+    io::Checksum save_qio(const std::string &filename, const std::array<const void *, 4> &, QudaPrecision,
+                          const lat_dim_t &, const FileIOParam &, const scidac::GaugeInfo &)
     {
       errorQuda("Saving the gauge field %s needs the external QIO library, which requires building QUDA with "
                 "QUDA_QIO=ON",
                 filename.c_str());
+      return {};
     }
 #endif
+
+    /**
+       @brief Log what was loaded, for every format and backend
+     */
+    void log_loaded(const std::string &filename, const GaugeFileInfo &info, bool external)
+    {
+      const char *kind = info.ildg ? "an ILDG" : "a SciDAC";
+      logQuda(QUDA_SUMMARIZE, "Loaded %s %s precision gauge field from %s%s; checksums %s %s\n", kind,
+              info.file_prec == QUDA_DOUBLE_PRECISION ? "double" : "single", filename.c_str(),
+              external ? " with the external QIO library" : "", io::checksum_str({info.sum29, info.sum31}).c_str(),
+              !info.has_checksum      ? "(the file has none)" :
+                info.checksum_matches ? "verified" :
+                                        "NOT verified");
+    }
+
+    /**
+       @brief Load a QIO or ILDG gauge field, checking the ILDG records and any usqcdInfo record
+     */
+    GaugeFileInfo load_lime(const std::string &filename, const std::array<void *, 4> &gauge, QudaPrecision prec,
+                            const lat_dim_t &X, const FileIOParam &param, bool require_ildg)
+    {
+      auto info = param.external_qio ? load_qio(filename, gauge, prec, X, param) :
+                                       scidac::load_gauge(filename, gauge, prec, X, param);
+
+      if (require_ildg && !info.ildg) errorQuda("File %s does not have the ILDG records", filename.c_str());
+
+      GaugeFileInfo file_info;
+      file_info.format = require_ildg ? QUDA_FILE_FORMAT_ILDG : QUDA_FILE_FORMAT_QIO;
+      file_info.file_prec = info.file_prec;
+      file_info.ildg = info.ildg;
+      file_info.has_plaq_linktr = info.has_usqcd_info;
+      file_info.plaq = info.plaq;
+      file_info.linktr = info.linktr;
+      file_info.has_checksum = info.has_checksum;
+      file_info.checksum_matches = info.checksum_matches;
+      file_info.sum29 = info.sum.sum29;
+      file_info.sum31 = info.sum.sum31;
+      return file_info;
+    }
+
+    /**
+       @brief Compare the plaquette and link trace recorded in a file's metadata with those of the loaded field
+     */
+    void check_plaq_linktr(const std::string &filename, const GaugeField &view, GaugeFileInfo &info)
+    {
+      const QudaPrecision prec = view.Precision();
+      double plaq, linktr;
+      compute_plaq_linktr(view, plaq, linktr);
+
+      // values computed from data that has passed through single precision only agree to single precision
+      double tol = info.file_prec == QUDA_DOUBLE_PRECISION && prec == QUDA_DOUBLE_PRECISION ? 1e-12 : 1e-6;
+
+      info.plaq_linktr_matches = std::abs(plaq - info.plaq) <= tol && std::abs(linktr - info.linktr) <= tol;
+      if (!info.plaq_linktr_matches)
+        warningQuda(
+          "Mismatch with the usqcdInfo record of %s: plaquette %.16e, link trace %.16e; computed %.16e, %.16e",
+          filename.c_str(), info.plaq, info.linktr, plaq, linktr);
+      else
+        logQuda(QUDA_SUMMARIZE, "usqcdInfo record plaquette %.16e and link trace %.16e verified\n", info.plaq,
+                info.linktr);
+    }
+
+    /**
+       @brief Save a QIO or ILDG gauge field, with a usqcdInfo record if requested
+     */
+    io::Checksum save_lime(const std::string &filename, const GaugeField &view, const FileIOParam &param, bool ildg)
+    {
+      const HostArrays gauge(view);
+      const QudaPrecision prec = view.Precision();
+      scidac::GaugeInfo info;
+      info.legacy_strings = param.legacy_strings;
+      info.ildg = ildg;
+      if (ildg) info.ildg_lfn = param.ildg_lfn.empty() ? filename : param.ildg_lfn;
+      if (param.write_usqcd_info) {
+        compute_plaq_linktr(view, info.plaq, info.linktr);
+        info.has_usqcd_info = true;
+        logQuda(QUDA_SUMMARIZE, "usqcdInfo plaquette %.16e, link trace %.16e\n", info.plaq, info.linktr);
+      }
+      return param.external_qio ? save_qio(filename, gauge.data, prec, view.X(), param, info) :
+                                  scidac::save_gauge(filename, gauge.data, prec, view.X(), param, info);
+    }
 
     /**
        @brief A host file view of a field's links, or none when the field already is one
@@ -167,7 +318,7 @@ namespace quda
     if (filename.empty()) errorQuda("No gauge field file defined");
   }
 
-  void GaugeIO::load(GaugeField &u)
+  GaugeFileInfo GaugeIO::load(GaugeField &u)
   {
     check_field(u);
     if (u.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED)
@@ -187,19 +338,22 @@ namespace quda
     host_timer_t host_timer;
     host_timer.start();
 
+    GaugeFileInfo info;
     switch (format) {
-    case QUDA_FILE_FORMAT_QIO: load_qio(filename, gauge.data, prec, view.X(), param.io_mode); break;
-    case QUDA_FILE_FORMAT_ILDG: errorQuda("ILDG gauge field I/O is not yet supported"); break;
+    case QUDA_FILE_FORMAT_QIO: info = load_lime(filename, gauge.data, prec, view.X(), param, false); break;
+    case QUDA_FILE_FORMAT_ILDG: info = load_lime(filename, gauge.data, prec, view.X(), param, true); break;
     case QUDA_FILE_FORMAT_MILC: errorQuda("MILC gauge field I/O is not yet supported"); break;
     default: errorQuda("Unexpected file format %d", format);
     }
 
     host_timer.stop();
-    logQuda(QUDA_SUMMARIZE, "Loaded %s gauge field from %s with the external QIO library\n",
-            get_file_format_str(format), filename.c_str());
+    log_loaded(filename, info, param.external_qio);
     logQuda(QUDA_SUMMARIZE, "Time spent loading gauge field from %s = %g secs\n", filename.c_str(), host_timer.last());
 
+    if (info.has_plaq_linktr) check_plaq_linktr(filename, view, info);
+
     if (!in_place) u.copy(view);
+    return info;
   }
 
   void GaugeIO::save(const GaugeField &u, QudaPrecision prec)
@@ -213,21 +367,23 @@ namespace quda
     logQuda(QUDA_SUMMARIZE, "Start saving %s gauge field to %s\n", get_file_format_str(format), filename.c_str());
 
     const SaveView view(u, save_prec);
-    const HostArrays gauge(*view);
 
     host_timer_t host_timer;
     host_timer.start();
 
+    io::Checksum sum;
     switch (format) {
-    case QUDA_FILE_FORMAT_QIO: save_qio(filename, gauge.data, save_prec, (*view).X(), param.io_mode); break;
-    case QUDA_FILE_FORMAT_ILDG: errorQuda("ILDG gauge field I/O is not yet supported"); break;
+    case QUDA_FILE_FORMAT_QIO: sum = save_lime(filename, *view, param, false); break;
+    case QUDA_FILE_FORMAT_ILDG: sum = save_lime(filename, *view, param, true); break;
     case QUDA_FILE_FORMAT_MILC: errorQuda("MILC gauge field I/O is not yet supported"); break;
     default: errorQuda("Unexpected file format %d", format);
     }
+    // rank 0 finishes the file (the checksum record) after the other ranks are done
+    comm_barrier();
 
     host_timer.stop();
-    logQuda(QUDA_SUMMARIZE, "Saved %s gauge field to %s with the external QIO library\n", get_file_format_str(format),
-            filename.c_str());
+    logQuda(QUDA_SUMMARIZE, "Saved %s gauge field to %s%s; checksums %s\n", get_file_format_str(format),
+            filename.c_str(), param.external_qio ? " with the external QIO library" : "", io::checksum_str(sum).c_str());
     logQuda(QUDA_SUMMARIZE, "Time spent saving gauge field to %s = %g secs\n", filename.c_str(), host_timer.last());
   }
 

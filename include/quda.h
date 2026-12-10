@@ -35,6 +35,17 @@ typedef struct QudaFileIOParam_s {
   size_t struct_size; /**< Size of this struct in bytes.  Used to ensure that the host application and QUDA see the same struct size */
   QudaFileFormat format;  /**< File format; AUTO detects the format on load and uses QIO on save */
   QudaFileIOMode io_mode; /**< Whether all ranks access the file, or only rank 0 */
+  char ildg_lfn[256];     /**< ILDG logical file name; empty means use the file name */
+  QudaBoolean write_usqcd_info; /**< Whether to write the USQCD plaquette / link-trace record on QIO and ILDG gauge
+                                   saves (default true) */
+  QudaBoolean allow_checksum_mismatch; /**< Whether a QIO or ILDG file whose checksum does not match its data is
+                                          loaded with a warning instead of an error (default false) */
+  int io_partition_grid[4]; /**< Number of I/O partitions in each dimension, as MILC's ionode_geometry: the ranks are
+                               grouped into blocks, and only the rank at each block's lowest corner opens the file,
+                               handling the data of every rank in its block.  Each value must divide the number of
+                               ranks in that dimension; all zeros (the default) means one partition per rank.
+                               Applies to gauge fields, for single files in parallel mode only (serial mode goes
+                               through rank 0 alone) */
 } QudaFileIOParam;
 
   /**
@@ -1230,10 +1241,39 @@ typedef struct QudaFileIOParam_s {
    * Write QUDA's resident gauge field of type param->type to disk,
    * from a host copy in precision param->cpu_prec.  The format and
    * options come from param->file_io_param (null for defaults).
+   *
+   * Gauge field files hold plain links: no staggered phases, periodic
+   * t.  The links are saved as they are, so they must be plain:
+   * param->t_boundary must be QUDA_PERIODIC_T,
+   * param->staggered_phase_applied 0 and param->i_mu 0, or this is an
+   * error.  Remove any phases and boundary sign first (e.g., with
+   * staggeredPhaseQuda).
    * @param file Filename to write to
    * @param param   Contains all metadata regarding host and device storage
    */
   void writeGaugeQuda(const char *file, QudaGaugeParam *param);
+
+  /**
+   * Load a gauge field from a file into QUDA's resident gauge field
+   * of type param->type, as loadGaugeQuda loads one from the host.
+   * The format and options come from param->file_io_param (null for
+   * defaults; the format is detected on load).
+   *
+   * Gauge field files hold plain links: no staggered phases, periodic
+   * t.  The links are loaded as they are, with no phases, boundary
+   * conditions or anisotropy applied, so param->t_boundary must be
+   * QUDA_PERIODIC_T, param->staggered_phase_applied 0 and param->i_mu
+   * 0, or this is an error.  To apply them on the host, copy the
+   * field back with saveGaugeQuda, apply them (e.g., with
+   * staggeredPhaseQuda for staggered phases) and call loadGaugeQuda.
+   *
+   * param->gauge_order, param->location and param->use_resident_gauge
+   * are ignored (there is no host field, and the links come from the
+   * file).  Requires initQuda.
+   * @param file Filename to read from
+   * @param param Contains all metadata regarding the links and device storage
+   */
+  void readGaugeQuda(const char *file, QudaGaugeParam *param);
 
   /**
    * Load the clover term and/or the clover inverse from the host.

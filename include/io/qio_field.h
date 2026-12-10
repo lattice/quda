@@ -5,12 +5,15 @@
 #include <array>
 #include <enum_quda.h>
 #include <quda_internal.h>
+#include <io/scidac_io.h>
 
 #ifdef HAVE_QIO
 void read_gauge_field(const char *filename, const std::array<void *, 4> &gauge, QudaPrecision prec,
-                      const quda::lat_dim_t &X, QudaFileIOMode io_mode);
-void write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
-                       const quda::lat_dim_t &X, QudaFileIOMode io_mode);
+                      const quda::lat_dim_t &X, QudaFileIOMode io_mode, const std::array<int, 4> &io_partition_grid,
+                      quda::scidac::GaugeInfo &info);
+quda::io::Checksum write_gauge_field(const char *filename, const std::array<const void *, 4> &gauge, QudaPrecision prec,
+                                     const quda::lat_dim_t &X, QudaFileIOMode io_mode,
+                                     const std::array<int, 4> &io_partition_grid, const quda::scidac::GaugeInfo &info);
 void read_spinor_field(const char *filename, void *V[], QudaPrecision precision, const int *X, QudaSiteSubset subset,
                        QudaParity parity, int nColor, int nSpin, int Nvec, QudaFileIOMode io_mode);
 void write_spinor_field(const char *filename, const void *V[], QudaPrecision precision, const int *X,

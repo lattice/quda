@@ -54,6 +54,10 @@ double gaussian_sigma = 0.2;
 std::string gauge_outfile;
 QudaFileFormat gauge_file_format = QUDA_FILE_FORMAT_AUTO;
 QudaFileIOMode gauge_file_io_mode = QUDA_FILE_IO_PARALLEL;
+std::array<int, 4> gauge_file_io_partitions = {0, 0, 0, 0};
+std::string gauge_ildg_lfn;
+bool gauge_write_usqcd_info = true;
+bool gauge_allow_checksum_mismatch = false;
 int Nsrc = 1;
 int Msrc = 1;
 int Nsrc_tile = 1;
@@ -474,8 +478,11 @@ namespace
 
   CLI::TransformPairs<QudaExtLibType> extlib_map {{"eigen", QUDA_EIGEN_EXTLIB}};
 
-  CLI::TransformPairs<QudaFileFormat> file_format_map {
-    {"auto", QUDA_FILE_FORMAT_AUTO}, {"qio", QUDA_FILE_FORMAT_QIO}, {"qio-external", QUDA_FILE_FORMAT_QIO_EXTERNAL}};
+  CLI::TransformPairs<QudaFileFormat> file_format_map {{"auto", QUDA_FILE_FORMAT_AUTO},
+                                                       {"qio", QUDA_FILE_FORMAT_QIO},
+                                                       {"ildg", QUDA_FILE_FORMAT_ILDG},
+                                                       {"qio-external", QUDA_FILE_FORMAT_QIO_EXTERNAL},
+                                                       {"ildg-external", QUDA_FILE_FORMAT_ILDG_EXTERNAL}};
 
   CLI::TransformPairs<QudaFileIOMode> file_io_mode_map {{"parallel", QUDA_FILE_IO_PARALLEL},
                                                         {"serial", QUDA_FILE_IO_SERIAL}};
@@ -579,7 +586,7 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
     "--laplace3D", laplace3D,
     "Restrict laplace operator to omit the t dimension (n=3), or include all dims (n=4) (default 4)");
   quda_app->add_option("--load-gauge", latfile,
-                       "File to load the gauge field from with --gauge-input load (requires QIO)");
+                       "File to load the gauge field from with --gauge-input load (SciDAC or ILDG)");
   quda_app
     ->add_option(
       "--gauge-input", gauge_input,
@@ -706,16 +713,30 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
 
   quda_app->add_option("--reliable-delta", reliable_delta, "Set reliable update delta factor");
   quda_app->add_option("--save-gauge", gauge_outfile,
-                       "Save gauge field \" file \" for the test (requires QIO, heatbath test only)");
+                       "Save gauge field \" file \" for the test (heatbath and gauge_alg tests only)");
   quda_app
     ->add_option("--gauge-file-format", gauge_file_format,
-                 "File format used to load and save the gauge field (auto (default), qio; qio-external uses the "
-                 "external QIO library)")
+                 "File format used to load and save the gauge field (auto (default), qio, ildg; qio-external and "
+                 "ildg-external use the external QIO library)")
     ->transform(CLI::QUDACheckedTransformer(file_format_map));
   quda_app
     ->add_option("--gauge-file-io-mode", gauge_file_io_mode,
                  "Whether all ranks (parallel, default) or only rank 0 (serial) access gauge field files")
     ->transform(CLI::QUDACheckedTransformer(file_io_mode_map));
+  quda_app
+    ->add_option("--gauge-file-io-partitions", gauge_file_io_partitions,
+                 "Number of I/O partitions in each dimension for gauge field files, as MILC's ionode_geometry: in "
+                 "parallel mode only the rank at each partition's lowest corner opens the file (default 0 0 0 0, one "
+                 "partition per rank)")
+    ->expected(4);
+  quda_app->add_option("--gauge-ildg-lfn", gauge_ildg_lfn,
+                       "ILDG logical file name used when saving in ILDG format (default: the file name)");
+  quda_app->add_option("--gauge-write-usqcd-info", gauge_write_usqcd_info,
+                       "Whether to write the USQCD plaquette and link-trace record when saving QIO or ILDG gauge "
+                       "fields (default true)");
+  quda_app->add_option("--gauge-allow-checksum-mismatch", gauge_allow_checksum_mismatch,
+                       "Whether to load a gauge field whose checksums do not match its data, with a warning "
+                       "(default false)");
 
   quda_app->add_option("--solution-pipeline", solution_accumulator_pipeline,
                        "The pipeline length for fused solution accumulation (default 0, no pipelining)");

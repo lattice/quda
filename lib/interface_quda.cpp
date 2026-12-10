@@ -922,14 +922,77 @@ static const GaugeField &resident_links(QudaLinkType type)
   }
 }
 
+// gauge field files hold plain links, which writeGaugeQuda and readGaugeQuda don't convert
+static void checkPlainLinkParam(const char *func, const QudaGaugeParam *param)
+{
+  if (param->t_boundary != QUDA_PERIODIC_T)
+    errorQuda("%s: gauge field files hold plain links (periodic t, no staggered phases), so param->t_boundary must "
+              "be QUDA_PERIODIC_T, not %d",
+              func, param->t_boundary);
+  if (param->staggered_phase_applied != 0)
+    errorQuda("%s: gauge field files hold plain links (periodic t, no staggered phases), so "
+              "param->staggered_phase_applied must be 0, not %d",
+              func, param->staggered_phase_applied);
+  if (param->i_mu != 0.0)
+    errorQuda("%s: gauge field files hold plain links (periodic t, no staggered phases), so param->i_mu must be 0, "
+              "not %g",
+              func, param->i_mu);
+}
+
 /** Write gauge field to disk **/
 void writeGaugeQuda(const char *file, QudaGaugeParam *param)
 {
-
+  checkPlainLinkParam(__func__, param);
   if (!initialized) errorQuda("QUDA not initialized");
 
-  GaugeIO(file, FileIOParam(param->file_io_param)).save(resident_links(param->type), param->cpu_prec);
+  const GaugeField &u = resident_links(param->type);
+
+  // the resident field may have been loaded with other conventions than param describes
+  if (u.TBoundary() != QUDA_PERIODIC_T || u.StaggeredPhaseApplied() || u.iMu() != 0.0)
+    errorQuda("%s: gauge field files hold plain links (periodic t, no staggered phases), but the resident links of "
+              "type %d have t_boundary %d, staggered phases %s and i_mu %g",
+              __func__, param->type, u.TBoundary(), u.StaggeredPhaseApplied() ? "applied" : "not applied",
+              static_cast<double>(u.iMu()));
+
+  GaugeIO(file, FileIOParam(param->file_io_param)).save(u, param->cpu_prec);
 } // writeGaugeQuda
+
+void readGaugeQuda(const char *file, QudaGaugeParam *param)
+{
+  auto profile = pushProfile(profileGauge);
+
+  checkPlainLinkParam(__func__, param);
+  if (!initialized) errorQuda("QUDA not initialized");
+
+  QudaGaugeParam host_param = *param;
+  host_param.gauge_order = QUDA_QDP_GAUGE_ORDER;
+  host_param.location = QUDA_CPU_FIELD_LOCATION;
+  host_param.use_resident_gauge = 0;
+  checkGaugeParam(&host_param);
+
+  switch (param->type) {
+  case QUDA_WILSON_LINKS:
+  case QUDA_ASQTAD_FAT_LINKS:
+  case QUDA_ASQTAD_LONG_LINKS:
+  case QUDA_SMEARED_LINKS: break;
+  default: errorQuda("Invalid gauge type %d", param->type);
+  }
+
+  GaugeFieldParam cpu_param(host_param);
+  cpu_param.pad = 0;
+  cpu_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  cpu_param.create = QUDA_NULL_FIELD_CREATE;
+  cpu_param.setPrecision(host_param.cpu_prec);
+  GaugeField cpuGauge(cpu_param);
+  void *gauge[4];
+  for (int d = 0; d < 4; d++) gauge[d] = cpuGauge.data(d);
+
+  getProfile().TPSTART(QUDA_PROFILE_IO);
+  GaugeIO(file, FileIOParam(param->file_io_param)).load(cpuGauge);
+  getProfile().TPSTOP(QUDA_PROFILE_IO);
+
+  loadGaugeQuda(gauge, &host_param);
+} // readGaugeQuda
 
 void loadSloppyCloverQuda(const QudaPrecision prec[]);
 void freeSloppyCloverQuda();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <quda.h>
 
@@ -18,6 +19,21 @@ namespace quda
     QudaFileIOMode io_mode = QUDA_FILE_IO_PARALLEL;
     bool partfile = false;       /** QIO only, ignored on load */
     bool parity_inflate = false; /** Inflate single-parity vectors to full fields for I/O */
+    std::string ildg_lfn;        /** Empty means use the file name */
+    /** QIO and ILDG gauge saves: write a usqcdInfo record */
+    bool write_usqcd_info = true;
+    bool allow_checksum_mismatch = false; /** Warn instead of error on a checksum mismatch */
+
+    /** Number of I/O partitions in each dimension; all zeros means one per rank */
+    std::array<int, 4> io_partition_grid {};
+
+    /**
+       SciDAC gauge saves, for tests: the strings QUDA saved its files
+       with before they had a file XML, USQCD datatypes and record XML
+       of version 1.0 (the user file XML "Dummy user file XML", QUDA's
+       own datatypes, and record XML of version BETA with a <type>).
+    */
+    bool legacy_strings = false;
 
     FileIOParam() = default;
 

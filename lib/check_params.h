@@ -59,6 +59,10 @@ void printQudaFileIOParam(QudaFileIOParam *param)
 #if defined INIT_PARAM
   P(format, QUDA_FILE_FORMAT_AUTO);
   P(io_mode, QUDA_FILE_IO_PARALLEL);
+  ret.ildg_lfn[0] = '\0';
+  P(write_usqcd_info, QUDA_BOOLEAN_TRUE);
+  P(allow_checksum_mismatch, QUDA_BOOLEAN_FALSE);
+  for (int d = 0; d < 4; d++) P(io_partition_grid[d], 0);
 #elif defined CHECK_PARAM
   // the full range is checked since a caller that bypasses newQudaFileIOParam() can leave arbitrary values
   if (param->format != QUDA_FILE_FORMAT_AUTO && param->format != QUDA_FILE_FORMAT_QIO
@@ -67,9 +71,29 @@ void printQudaFileIOParam(QudaFileIOParam *param)
     errorQuda("Invalid file format %d", param->format);
   if (param->io_mode != QUDA_FILE_IO_PARALLEL && param->io_mode != QUDA_FILE_IO_SERIAL)
     errorQuda("Invalid file IO mode %d", param->io_mode);
+  if (strnlen(param->ildg_lfn, sizeof(param->ildg_lfn)) == sizeof(param->ildg_lfn))
+    errorQuda("ILDG logical file name is not null terminated");
+  if (param->write_usqcd_info != QUDA_BOOLEAN_FALSE && param->write_usqcd_info != QUDA_BOOLEAN_TRUE)
+    errorQuda("Invalid write_usqcd_info %d", param->write_usqcd_info);
+  if (param->allow_checksum_mismatch != QUDA_BOOLEAN_FALSE && param->allow_checksum_mismatch != QUDA_BOOLEAN_TRUE)
+    errorQuda("Invalid allow_checksum_mismatch %d", param->allow_checksum_mismatch);
+  {
+    // whether the grid divides the number of ranks is checked when it is used
+    const int *grid = param->io_partition_grid;
+    bool zero = grid[0] == 0 && grid[1] == 0 && grid[2] == 0 && grid[3] == 0;
+    bool positive = grid[0] > 0 && grid[1] > 0 && grid[2] > 0 && grid[3] > 0;
+    if (!zero && !positive)
+      errorQuda("Invalid io_partition_grid %d %d %d %d: all values must be positive, or all zero for one partition "
+                "per rank",
+                grid[0], grid[1], grid[2], grid[3]);
+  }
 #else
   P(format, QUDA_FILE_FORMAT_INVALID);
   P(io_mode, QUDA_FILE_IO_INVALID);
+  printfQuda("ildg_lfn = \"%s\"\n", param->ildg_lfn);
+  P(write_usqcd_info, QUDA_BOOLEAN_INVALID);
+  P(allow_checksum_mismatch, QUDA_BOOLEAN_INVALID);
+  for (int d = 0; d < 4; d++) P(io_partition_grid[d], INVALID_INT);
 #endif
 
 #ifdef INIT_PARAM
