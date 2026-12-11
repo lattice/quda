@@ -535,6 +535,13 @@ bool last_node_in_t()
 #endif
 }
 
+bool odd_partitioned_dim()
+{
+  for (int d = 0; d < 4; d++)
+    if (quda::comm_dim_partitioned(d) && Z[d] % 2 != 0) return true;
+  return false;
+}
+
 int index_4d_cb_from_coordinate_4d(const int coordinate[4], const int dim[4])
 {
   return (((coordinate[3] * dim[2] + coordinate[2]) * dim[1] + coordinate[1]) * dim[0] + coordinate[0]) >> 1;
@@ -1031,7 +1038,7 @@ void createSiteLinkCPU(void *const *gauge, QudaPrecision precision, SiteLinkType
     constructRandomSU3GaugeField(gauge, precision);
   } else if (phase == SiteLinkType::SITELINK_PHASE_MILC) {
     constructRandomSU3GaugeField(gauge, precision);
-    applyGaugeStaggeredPhase(gauge, Vh, Z, precision, QUDA_ANTI_PERIODIC_T, QUDA_STAGGERED_PHASE_MILC);
+    applyGaugeStaggeredPhase(gauge, Vh, Z, precision, QUDA_STAGGERED_PHASE_MILC);
   } else if (phase == SiteLinkType::SITELINK_PHASE_U1) {
     constructRandomSU3GaugeField(gauge, precision);
     applyRandomU1Phase(gauge, precision);
