@@ -116,7 +116,7 @@ namespace quda
       const int y = target::thread_idx().y;
       const int partner_y = y ^ 1; // Adjacent y indices form a flavor pair.
       const int component = chirality ^ 1;
-      auto swizzle = [&](half_fermion x[2], int write_y, int read_y) {
+      auto swizzle = [&](HalfVector x[2], int write_y, int read_y) {
         cache.save_y(x[component], write_y);
 	cache.sync();
         x[component] = cache.load_y(read_y);
