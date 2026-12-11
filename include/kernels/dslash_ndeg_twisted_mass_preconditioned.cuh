@@ -72,6 +72,9 @@ namespace quda
 
       int src_idx = src_flavor / 2;
       int flavor = src_flavor % 2;
+      // Read the thread index once at entry: the Intel OpenCL CPU device compiler (oneAPI 2026.2)
+      // returns local id x = 0 when it is re-queried later in the dagger-asymmetric instantiation.
+      //const auto tid = target::thread_idx();
 
       bool active = mykernel_type != EXTERIOR_KERNEL_ALL; // is thread active (non-trival for fused kernel only)
       int thread_dim;                                     // which dimension is thread working on (fused kernel only)
@@ -122,6 +125,7 @@ namespace quda
           if (isComplete<mykernel_type>(arg, coord) && active) {
             // to apply the preconditioner we need to put "out" in shared memory so the other flavor can access it
             cache.save(out);
+            //cache.save(out, tid.x, tid.y, tid.z);
           }
         }
         cache.sync(); // safe to sync here since other threads will exit if allowed, or all be here
@@ -129,8 +133,10 @@ namespace quda
           if (isComplete<mykernel_type>(arg, coord) && active) {
             if (flavor == 0)
               out = arg.a * (out + arg.b * out.igamma(4) + arg.c * cache.load_y(target::thread_idx().y + 1));
+	      //out = arg.a * (out + arg.b * out.igamma(4) + arg.c * cache.load(tid.x, tid.y + 1, tid.z));
             else
               out = arg.a * (out - arg.b * out.igamma(4) + arg.c * cache.load_y(target::thread_idx().y - 1));
+	      //out = arg.a * (out - arg.b * out.igamma(4) + arg.c * cache.load(tid.x, tid.y - 1, tid.z));
           }
         }
       }

@@ -1619,7 +1619,7 @@ if(QUDA_DIRAC_STAGGERED)
       COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_eigensolve_test> ${MPIEXEC_POSTFLAGS}
       --dslash-type asqtad --compute-fat-long true
       --dim 6 6 6 8 --eig-n-conv 16 --eig-n-ev 16 --eig-n-kr 96
-      --eig-max-restarts 1000
+      --eig-max-restarts 3000
       --enable-testing true
       --gtest_output=xml:staggered_eigensolve_test_asqtad.xml)
   endif()

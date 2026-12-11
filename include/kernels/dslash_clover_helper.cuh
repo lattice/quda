@@ -276,6 +276,7 @@ namespace quda {
         }
       }
 
+      cache.sync(); // partner may still be reading our slot from the first swizzle
       swizzle(out_chi, chirality); // undo the flavor-chirality swizzle
 
       if (!allthreads || alive) {
