@@ -1,5 +1,6 @@
 #pragma once
 #include <type_traits>
+#include <cstdint>
 
 namespace quda
 {
@@ -357,5 +358,77 @@ namespace quda
     static constexpr int get_m(int lane_id, int) { return (lane_id % 16) * 2; }
 
     static constexpr int get_n(int lane_id, int p) { return lane_id / 16 * 4 + p; }
+  };
+
+  /****** Specializations for int8_t (quarter precision) ******/
+  /*
+    The complex<int8_t> elements are 2 bytes, so there is no one-size-fits-all
+    conflict-free layout.  We reuse the patterns of the short specializations that
+    do not depend on the shared memory bank layout; these are correct for any
+    tmp_ld that is a multiple of 8, and may incur some bank conflicts.
+  */
+
+  /****** Specializations for int8_t -> float, x == true ******/
+
+  template <int tmp_ld, int smem_ld>
+  struct tmp2s_smem_t<int8_t, float, true, tmp_ld, smem_ld, std::enable_if_t<(tmp_ld % 8 == 0), void>> {
+
+    static constexpr int get_wm() { return 8; }
+
+    static constexpr int get_wn() { return 8; }
+
+    static constexpr int get_number_phases() { return 2; }
+
+    static constexpr int get_m(int lane_id, int) { return lane_id / 4; }
+
+    static constexpr int get_n(int lane_id, int p) { return lane_id % 4 + ((lane_id / 16) ^ p) * 4; }
+  };
+
+  /****** Specializations for int8_t -> half2, x == true ******/
+
+  template <int tmp_ld, int smem_ld>
+  struct tmp2s_smem_t<int8_t, half2, true, tmp_ld, smem_ld, std::enable_if_t<(tmp_ld % 8 == 0), void>> {
+
+    static constexpr int get_wm() { return 8; }
+
+    static constexpr int get_wn() { return 8; }
+
+    static constexpr int get_number_phases() { return 1; }
+
+    static constexpr int get_m(int lane_id, int) { return (lane_id / 8) * 2; }
+
+    static constexpr int get_n(int lane_id, int) { return lane_id % 8; }
+  };
+
+  /****** Specializations for int8_t -> float, x == false ******/
+
+  template <int tmp_ld, int smem_ld>
+  struct tmp2s_smem_t<int8_t, float, false, tmp_ld, smem_ld, std::enable_if_t<(tmp_ld % 8 == 0), void>> {
+
+    static constexpr int get_wm() { return 8; }
+
+    static constexpr int get_wn() { return 4; }
+
+    static constexpr int get_number_phases() { return 1; }
+
+    static constexpr int get_m(int lane_id, int) { return lane_id % 8; }
+
+    static constexpr int get_n(int lane_id, int) { return lane_id / 8; }
+  };
+
+  /****** Specializations for int8_t -> half2, x == false ******/
+
+  template <int tmp_ld, int smem_ld>
+  struct tmp2s_smem_t<int8_t, half2, false, tmp_ld, smem_ld, std::enable_if_t<(tmp_ld % 8 == 0), void>> {
+
+    static constexpr int get_wm() { return 8; }
+
+    static constexpr int get_wn() { return 8; }
+
+    static constexpr int get_number_phases() { return 1; }
+
+    static constexpr int get_m(int lane_id, int) { return (lane_id % 4) * 2; }
+
+    static constexpr int get_n(int lane_id, int) { return lane_id / 4; }
   };
 } // namespace quda

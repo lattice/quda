@@ -60,6 +60,8 @@ namespace quda
 
     inline __device__ float abs_max(short a, short max) { return ::max(::abs(a), max); }
 
+    inline __device__ float abs_max(int8_t a, int8_t max) { return ::max(::abs(static_cast<int>(a)), static_cast<int>(max)); }
+
     inline __device__ float abs_max(float2 a, float max) { return fmaxf(fabsf(a.y), fmaxf(fabsf(a.x), max)); }
 
     template <class T, int batch> struct batch_load_t {
@@ -107,6 +109,18 @@ namespace quda
         v[2].imag(l.y.y);
         v[3].real(l.y.z);
         v[3].imag(l.y.w);
+      }
+    };
+
+    /**
+      @brief Quarter precision (int8_t) elements are only 2 bytes per complex
+      number, so we use an element-wise load, which has no alignment requirement.
+     */
+    template <int batch> struct batch_load_t<complex<int8_t>, batch> {
+      static void __device__ load(complex<int8_t> v[batch], complex<int8_t> *ptr)
+      {
+#pragma unroll
+        for (int i = 0; i < batch; i++) v[i] = ptr[i];
       }
     };
 
