@@ -477,7 +477,11 @@ namespace quda
     template <class U = T>
     std::enable_if_t<std::is_same_v<std::remove_const_t<U>, ColorSpinorField>, size_t> size_actual() const
     {
-      return operator[](0).Nvec() > 1 ? operator[](0).Nvec_actual() : vector::size();
+      if (operator[](0).Nvec() == 1) return vector::size();
+      // a set of packed (super) vectors, the total is the sum over the set
+      size_t n = 0;
+      for (auto i = 0u; i < vector::size(); i++) n += operator[](i).Nvec_actual();
+      return n;
     }
 
     template <class U = T>

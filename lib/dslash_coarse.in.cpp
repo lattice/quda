@@ -103,16 +103,19 @@ namespace quda
         if (out.size() != inA.size() || out.size() != inB.size()) {
           errorQuda("out.size(), inA.size(), inB.size(): %lu, %lu, %lu", out.size(), inA.size(), inB.size());
         }
-        int instantiated_nVec = instantiated_nVec_to_use(out.size_actual());
+        // if the fields are packed (super) vectors then each is processed individually, otherwise we batch the fields
+        const bool packed = out[0].Nvec() > 1;
+        int instantiated_nVec = packed ? out[0].Nvec() : instantiated_nVec_to_use(out.size_actual());
         size_t size = out.size();
+        size_t stride = packed ? 1 : instantiated_nVec;
         logQuda(QUDA_DEBUG_VERBOSE, "Dslash coarse nVec/out.size() = %d/%lu\n", instantiated_nVec, size);
-        for (size_t offset = 0; offset < size; offset += instantiated_nVec) {
+        for (size_t offset = 0; offset < size; offset += stride) {
           cvector_ref<ColorSpinorField> out_offseted {out.begin() + offset,
-                                                      out.begin() + std::min(offset + instantiated_nVec, size)};
+                                                      out.begin() + std::min(offset + stride, size)};
           cvector_ref<const ColorSpinorField> inA_offseted {inA.begin() + offset,
-                                                            inA.begin() + std::min(offset + instantiated_nVec, size)};
+                                                            inA.begin() + std::min(offset + stride, size)};
           cvector_ref<const ColorSpinorField> inB_offseted {inB.begin() + offset,
-                                                            inB.begin() + std::min(offset + instantiated_nVec, size)};
+                                                            inB.begin() + std::min(offset + stride, size)};
 
           constexpr QudaFieldOrder csOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
           auto v_inA = create_color_spinor_collapse(inA_offseted, instantiated_nVec, csOrder);

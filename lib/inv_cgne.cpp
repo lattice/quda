@@ -31,7 +31,7 @@ namespace quda
       init = true;
     }
 
-    update_nvec_actual(b[0], xe, ye);
+    update_nvec_actual(b, xe, ye);
   }
 
   cvector_ref<const ColorSpinorField> CGNE::get_residual()

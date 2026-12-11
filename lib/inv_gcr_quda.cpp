@@ -180,7 +180,7 @@ namespace quda {
       init = true;
     }
 
-    update_nvec_actual(b[0], r, r_sloppy, p, Ap);
+    update_nvec_actual(b, r, r_sloppy, p, Ap);
   }
 
   cvector_ref<const ColorSpinorField> GCR::get_residual()

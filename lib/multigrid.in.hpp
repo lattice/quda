@@ -98,6 +98,31 @@ namespace quda
     if (out.size_actual() != in.size_actual()) {
       errorQuda("divide_and_conquer out.size() != in.size(): %lu != %lu", out.size(), in.size());
     }
+    // If either side is a set of packed (super) vectors, the packed side defines the chunks: each super vector
+    // is paired with the corresponding range of lanes on the other side (or the corresponding super vector)
+    const bool out_packed = out[0].Nvec() > 1;
+    const bool in_packed = in[0].Nvec() > 1;
+    if (out_packed || in_packed) {
+      const size_t n_chunk = out_packed ? out.size() : in.size();
+      size_t offset = 0;
+      for (size_t k = 0; k < n_chunk; k++) {
+        const size_t size_k = out_packed ? out[k].Nvec_actual() : in[k].Nvec_actual();
+        const int nVec_k = out_packed ? out[k].Nvec() : in[k].Nvec();
+        if (out_packed && in_packed && (in[k].Nvec_actual() != out[k].Nvec_actual() || in[k].Nvec() != out[k].Nvec()))
+          errorQuda("Mismatched packed fields %lu: %d/%d != %d/%d", k, in[k].Nvec_actual(), in[k].Nvec(),
+                    out[k].Nvec_actual(), out[k].Nvec());
+        cvector_ref<ColorSpinorField> out_k = out_packed ?
+          cvector_ref<ColorSpinorField> {out.begin() + k, out.begin() + k + 1} :
+          cvector_ref<ColorSpinorField> {out.begin() + offset, out.begin() + offset + size_k};
+        cvector_ref<const ColorSpinorField> in_k = in_packed ?
+          cvector_ref<const ColorSpinorField> {in.begin() + k, in.begin() + k + 1} :
+          cvector_ref<const ColorSpinorField> {in.begin() + offset, in.begin() + offset + size_k};
+        op(out_k, in_k, nVec_k);
+        offset += size_k;
+      }
+      return;
+    }
+
     size_t instantiated_nVec = instantiated_nVec_to_use(out.size_actual());
     size_t size = out.size_actual();
     logQuda(QUDA_DEBUG_VERBOSE, "MG divide_and_conquer nVec/out.size() = %lu/%lu\n", instantiated_nVec, size);

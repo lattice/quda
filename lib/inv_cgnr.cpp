@@ -29,7 +29,7 @@ namespace quda
       init = true;
     }
 
-    update_nvec_actual(b[0], br);
+    update_nvec_actual(b, br);
   }
 
   cvector_ref<const ColorSpinorField> CGNR::get_residual()

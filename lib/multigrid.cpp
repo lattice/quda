@@ -1152,22 +1152,44 @@ namespace quda
     ColorSpinorParam csParam(b[0]);
     auto r = getFieldTmp<ColorSpinorField>(presmoother ? b.size() : 0, csParam);
 
-    // are we collapsing the MRHS system to a single super system?
+    // are we collapsing the MRHS system to super systems?
     auto collapse = param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
-    // a collapsed system is a single packed field, so the batch must fit within the largest instantiated MRHS size
-    // FIXME this limitation will be lifted when we add support for batching with multiple packed (super) vectors
-    if (collapse && static_cast<int>(b.size_actual()) > instantiated_nVec_to_use(b.size_actual()))
-      errorQuda("collapse_mrhs[%d] is enabled but the batch size %lu exceeds the largest instantiated MRHS size %d "
-                "(QUDA_MULTIGRID_MRHS_LIST); reduce the batch size or disable collapse_mrhs",
-                param.level + 1, static_cast<size_t>(b.size_actual()), instantiated_nVec_to_use(b.size_actual()));
+
+    // The number of lanes in each packed (super) vector.  A packed vector holds at most the largest instantiated
+    // MRHS size, so a larger batch is split into the fewest, evenly sized packed vectors that fit.  If the source is
+    // already a set of packed vectors, we follow its structure.
+    std::vector<int> chunks;
+    if (collapse) {
+      if (b[0].Nvec() > 1) {
+        for (auto k = 0u; k < b.size(); k++) chunks.push_back(b[k].Nvec_actual());
+      } else {
+        const size_t max_size = instantiated_nVec_to_use(b.size());
+        const size_t n_chunk = (b.size() + max_size - 1) / max_size;
+        for (size_t k = 0; k < n_chunk; k++) chunks.push_back(b.size() / n_chunk + (k < b.size() % n_chunk ? 1 : 0));
+      }
+    }
+
     auto csParam_mma = ColorSpinorParam(r_coarse[0]);
-    csParam_mma.nVec = instantiated_nVec_to_use(b.size_actual());
+    csParam_mma.nVec = collapse ? instantiated_nVec_to_use(*std::max_element(chunks.begin(), chunks.end())) : 1;
     csParam_mma.nColor = r_coarse[0].Ncolor() * csParam_mma.nVec;
-    csParam_mma.nVec_actual = b.size_actual();
+    csParam_mma.nVec_actual = collapse ? chunks[0] : b.size_actual();
     csParam_mma.fieldOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
 
-    auto r_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? 1 : 0, csParam_mma);
-    auto x_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? 1 : 0, csParam_mma);
+    auto r_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? chunks.size() : 0, csParam_mma);
+    auto x_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? chunks.size() : 0, csParam_mma);
+    if (collapse) {
+      // the packed vectors can have different numbers of lanes
+      cvector_ref<ColorSpinorField> rv {r_coarse_mma}, xv {x_coarse_mma};
+      for (auto k = 0u; k < chunks.size(); k++) {
+        for (ColorSpinorField *f : {&rv[k], &xv[k]}) {
+          f->Nvec_actual(chunks[k]);
+          if (f->SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+            f->Even().Nvec_actual(chunks[k]);
+            f->Odd().Nvec_actual(chunks[k]);
+          }
+        }
+      }
+    }
 
     if (!collapse) {
       resize(r_coarse, b.size_actual(), QUDA_NULL_FIELD_CREATE);

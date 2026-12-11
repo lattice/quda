@@ -385,17 +385,24 @@ namespace quda {
        vectors of b to persistent workspace fields.  Workspace fields
        are only recreated when they become incompatible with b, and
        compatibility ignores Nvec_actual, so without this they retain
-       the value from the first solve (e.g., from a larger tile).
-       @param[in] b Source field whose Nvec_actual we propagate
+       the value from the first solve (e.g., from a larger tile).  If b
+       is a set of packed (super) vectors, each can have a different
+       Nvec_actual, so this is propagated field by field.
+       @param[in] b Source fields whose Nvec_actual we propagate
        @param[in,out] vs Workspace field vectors (or vectors of vectors) to update
     */
-    template <typename... Vs> static void update_nvec_actual(const ColorSpinorField &b, Vs &...vs)
+    template <typename... Vs>
+    static void update_nvec_actual(cvector_ref<const ColorSpinorField> &b, Vs &...vs)
     {
-      auto set = [n = b.Nvec_actual()](auto &&self, auto &v) -> void {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(v)>, ColorSpinorField>)
-          v.Nvec_actual(n);
-        else
+      auto set = [&b](auto &&self, auto &v) -> void {
+        using V = std::remove_cvref_t<decltype(v)>;
+        if constexpr (std::is_same_v<V, ColorSpinorField>) {
+          v.Nvec_actual(b[0].Nvec_actual());
+        } else if constexpr (std::is_same_v<typename V::value_type, ColorSpinorField>) {
+          for (auto i = 0u; i < v.size(); i++) v[i].Nvec_actual(b[v.size() == b.size() ? i : 0].Nvec_actual());
+        } else {
           for (auto &w : v) self(self, w);
+        }
       };
       (set(set, vs), ...);
     }
