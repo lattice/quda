@@ -13,7 +13,11 @@ namespace quda
     constexpr CommKey() = default;
     constexpr CommKey(int k0, int k1, int k2, int k3) noexcept : key(k0, k1, k2, k3) { }
 
-    constexpr int product() { return key[0] * key[1] * key[2] * key[3]; }
+    /**
+       @brief Product of the key components
+       @return Total number of partitions described by this key
+    */
+    constexpr int product() const { return key[0] * key[1] * key[2] * key[3]; }
 
     constexpr int &operator[](int d) { return key[d]; }
 
@@ -25,7 +29,12 @@ namespace quda
 
     constexpr bool is_valid() const { return (key[0] > 0) && (key[1] > 0) && (key[2] > 0) && (key[3] > 0); }
 
-    bool operator==(const CommKey &other) const
+    /**
+       @brief Component-wise equality comparison
+       @param[in] other Key to compare against
+       @return True if all components are equal
+    */
+    constexpr bool operator==(const CommKey &other) const
     {
       bool is_same = true;
       for (auto i = 0; i < n_dim; i++)
@@ -64,18 +73,31 @@ namespace quda
     return mod;
   }
 
+  /**
+     @brief Strict lexicographic ordering (first differing dimension decides),
+     as required for use as a std::map key
+     @param[in] lhs Left-hand key
+     @param[in] rhs Right-hand key
+     @return True if lhs orders before rhs
+  */
   constexpr bool inline operator<(const CommKey &lhs, const CommKey &rhs)
   {
     for (int d = 0; d < CommKey::n_dim; d++) {
-      if (lhs[d] < rhs[d]) { return true; }
+      if (lhs[d] != rhs[d]) return lhs[d] < rhs[d];
     }
     return false;
   }
 
+  /**
+     @brief Strict lexicographic ordering (first differing dimension decides)
+     @param[in] lhs Left-hand key
+     @param[in] rhs Right-hand key
+     @return True if lhs orders after rhs
+  */
   constexpr bool inline operator>(const CommKey &lhs, const CommKey &rhs)
   {
     for (int d = 0; d < CommKey::n_dim; d++) {
-      if (lhs[d] > rhs[d]) { return true; }
+      if (lhs[d] != rhs[d]) return lhs[d] > rhs[d];
     }
     return false;
   }
