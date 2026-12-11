@@ -34,15 +34,46 @@ namespace
     constexpr int size() const { return 4; }
   };
 
+  /// @brief The checks both host projectors of this file share: the field has to be
+  /// a host field of the layout of the test fields (see dd_utils.h) and a single
+  /// vector per site (the projectors of the framework are per-site ones, see
+  /// ProjectDDArg in domain_decomposition_helper.cuh)
+  void check_project_field(const quda::ColorSpinorField &a)
+  {
+    if (a.Location() != QUDA_CPU_FIELD_LOCATION)
+      errorQuda("The host projector of the domain decomposition needs a host field");
+    if (a.Nvec() != 1)
+      errorQuda("Nvec = %d is not supported by the host projector of the domain decomposition", a.Nvec());
+  }
+
+  /// @brief Whether the site of the global coordinates @a x lies in the block
+  /// @a block of the decomposition @a dd, i.e. whether its per-direction block
+  /// indices gx[d] / dd.block_dim[d] are the ones of that block.  A direction whose
+  /// block size is zero is not decomposed at all: its whole extent is one block,
+  /// with the index zero (see DDRedBlack::block_parity, which indexes the blocks of
+  /// a site the same way, and DDRedBlack::on_border, which drops a hop iff its two
+  /// sites lie in blocks that differ in one of these indices).
+  bool in_dd_block(const DDHostCoord &x, const quda::DDParam &dd, const int *block)
+  {
+    for (int d = 0; d < 4; d++) {
+      const int index = dd.block_dim[d] > 0 ? x.gx[d] / dd.block_dim[d] : 0;
+      if (index != block[d]) return false;
+    }
+    return true;
+  }
+
   /**
-     @brief Zero every site of the host field @a a that @a site_test calls
-     inactive, i.e. apply the projector of the decomposition of @a site_test to it.
+     @brief Zero every site of the host field @a a that @a outside calls a site
+     outside of the domain of the projection, i.e. apply the projector the predicate
+     stands for to it.
 
      @param[in,out] a The field to project
-     @param[in] site_test The site test of the decomposition (see
-                          DDRedBlack::isZero and DDTime::isZero)
+     @param[in] outside The predicate of the projection: it is called with the
+                        global coordinates of a site and returns whether the site
+                        lies outside of the domain the projector keeps (see
+                        DDRedBlack::isZero, DDTime::isZero and in_dd_block)
    */
-  template <typename DDArg> void project_dd_sites(quda::ColorSpinorField &a, const DDArg &site_test)
+  template <typename Predicate> void project_dd_sites(quda::ColorSpinorField &a, const Predicate &outside)
   {
     // The sites of the host layout: a full field holds the sites of the two
     // parities one after the other and a single-parity field the ones of a single
@@ -87,7 +118,7 @@ namespace
       DDHostCoord coord;
       for (int d = 0; d < 4; d++) coord.gx[d] = quda::comm_coord(d) * X[d] + x[d];
 
-      if (site_test.isZero(coord)) memset(data + s * site_size, 0, site_size);
+      if (outside(coord)) memset(data + s * site_size, 0, site_size);
     }
   }
 
@@ -97,20 +128,25 @@ void projectDDHost(quda::ColorSpinorField &a, const quda::DDParam &dd)
 {
   if (dd.type == QUDA_DD_NO) return; // no decomposition: no site is outside of the domain
 
-  if (a.Location() != QUDA_CPU_FIELD_LOCATION)
-    errorQuda("The host projector of the domain decomposition needs a host field");
-  if (a.Nvec() != 1) errorQuda("Nvec = %d is not supported by the host projector of the domain decomposition", a.Nvec());
+  check_project_field(a);
 
   switch (dd.type) {
   case QUDA_DD_RED_BLACK:
     // The red-black framework of the dslash test: a site is in the active domain if
     // its block has one of the two colours the decomposition makes active (the
     // blocks alternate with the parity of the sum of their global block indices,
-    // see DDRedBlack::block_parity).
-    if constexpr (quda::is_enabled(QUDA_DD_RED_BLACK))
-      project_dd_sites(a, quda::DDRedBlack(dd));
-    else
+    // see DDRedBlack::block_parity).  The active domain is therefore a union of
+    // whole blocks, and the block projector below drops and keeps exactly those
+    // blocks (the two projectors of this file both classify a site by the block it
+    // lies in, the one by its colour and the other by its index).
+    if constexpr (quda::is_enabled(QUDA_DD_RED_BLACK)) {
+      const quda::DDRedBlack site_test(dd);
+      // the predicate the device code projects with, i.e. the one the projector
+      // kernel of the framework and the operators of a decomposed solve use
+      project_dd_sites(a, [&](const DDHostCoord &x) { return site_test.isZero(x); });
+    } else {
       errorQuda("QUDA_DOMAIN_DECOMPOSITION = %d does not enable the red-black DD", QUDA_DOMAIN_DECOMPOSITION);
+    }
     break;
   case QUDA_DD_TIME_BASIC:
   case QUDA_DD_TIME_EVEN_ODD:
@@ -119,11 +155,23 @@ void projectDDHost(quda::ColorSpinorField &a, const quda::DDParam &dd)
     // around one of them) and the basic variant, i.e. the case DDParam::time_case
     // selects (see DDTimeCase and DDTime::slice_active, which classifies a site by
     // its global time coordinate).
-    if constexpr (quda::is_enabled(QUDA_DD_TIME_BASIC))
-      project_dd_sites(a, quda::DDTime(dd));
-    else
+    if constexpr (quda::is_enabled(QUDA_DD_TIME_BASIC)) {
+      const quda::DDTime site_test(dd);
+      project_dd_sites(a, [&](const DDHostCoord &x) { return site_test.isZero(x); });
+    } else {
       errorQuda("QUDA_DOMAIN_DECOMPOSITION = %d does not enable the time-based DD", QUDA_DOMAIN_DECOMPOSITION);
+    }
     break;
   default: errorQuda("DD type %d is not implemented by the host projector", static_cast<int>(dd.type));
   }
+}
+
+void projectDDBlockHost(quda::ColorSpinorField &a, const quda::DDParam &dd, const int *block)
+{
+  if (dd.type != QUDA_DD_RED_BLACK)
+    errorQuda("The block projector of the domain decomposition needs a red-black decomposition");
+
+  check_project_field(a);
+
+  project_dd_sites(a, [&](const DDHostCoord &x) { return !in_dd_block(x, dd, block); });
 }

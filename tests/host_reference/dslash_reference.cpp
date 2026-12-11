@@ -473,9 +473,10 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     //     make the host column the residual of the operator of the solve itself, which
     //     the solve computes as well, i.e. the host check would agree with QUDA by
     //     construction instead of checking it with its own operator.  The check below
-    //     therefore leaves the host value of a solve that is not decomposed alone, and
-    //     a normop solve that is decomposed is checked like any other decomposed solve
-    //     (with the normal system of the restricted operator, see below), and
+    //     therefore leaves the host value of a solve that carries no decomposition
+    //     alone, while a normop solve that is decomposed is checked like any other
+    //     decomposed solve (with the normal system of the restricted operator, see
+    //     below), and
     //   * a decomposed solve inverts the operator restricted to the active domain of
     //     its decomposition, where the two systems differ as well: the solution of the
     //     restricted system is zero outside of the domain, so the whole-lattice
@@ -501,10 +502,13 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     // The host reference is the operator of the solve there for every decomposition
     // the block-Schwarz solvers request except the red-black one whose two block
     // colours are active: its operator is block diagonal (it drops the hops between
-    // the blocks, and they couple active sites there), which no host reference of the
-    // coupled operator forms (see host_operator).  tests/dd_invert_test measures the
-    // residual of its solves with the operator of the solve itself instead (MatQuda
-    // with the decomposition attached).
+    // the blocks, and they couple active sites there), so no single apply of the
+    // coupled operator forms it.  The check forms that operator out of applies of the
+    // host reference instead, one per block of the decomposition (see block_local and
+    // apply_A below): the operator of the whole lattice, applied to a field that is
+    // restricted to one block of the decomposition, is the operator of that block (the
+    // hops the solve drops lead out of the block and back in from zero), and the
+    // operator of the solve is the sum of the operators of its independent blocks.
     //
     // The fields of the check are restricted to the active domain with the projector
     // of the decomposition, applied on the host (projectDDHost, see dd_utils.h): it
@@ -531,7 +535,8 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     // SolverParam::block_schwarz_dd), i.e. the one the host projection below has to
     // reproduce and the one whose operator the check below forms: through the host
     // reference of the branches above wherever that is the operator of the solve on
-    // the active domain (see host_operator), and through the interface otherwise,
+    // the active domain (see host_operator), block by block where the operator of the
+    // solve is block diagonal (see block_local), and through the interface otherwise,
     // which acts on the equivalent request of the solve (QudaInvertParam::dd, from
     // which the solver derives this decomposition, see SolverParam).
     const quda::SolverParam dparam(inv_param);
@@ -539,27 +544,37 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
                                 || inv_param.inv_type == QUDA_MR_INVERTER)
       && dparam.do_block_schwarz();
     const quda::DDParam solve_dd = block_schwarz ? dparam.block_schwarz_dd() : quda::DDParam();
-    // The operator of such a solve is the restricted one iff its decomposition drops
-    // a hop: a decomposition that keeps every hop (e.g. the time-based one whose
-    // regions are all active, see --dd-regions 0 without a frozen region) leaves the
-    // operator undecomposed, so the host reference above is the one of the system the
-    // solve inverted and taking it out would only replace it by the same value.
-    const bool decomposed = solve_dd.drops_hopping();
-    // Whether the fields of the solve are zero outside of the active domain, i.e.
-    // whether the source and the residual have to be projected: a decomposition can
-    // drop hops while every site stays active (the red-black one whose two block
-    // colours are active, whose blocks are independent of each other), in which case
-    // there is no site to take out.
-    const bool restricted = solve_dd.active_fraction() < 1.0;
     // The system the check below describes, i.e. the one the host reference of the
     // branches above is not the one of: the system a decomposed solve inverts on the
-    // active domain of its decomposition.  Every solve that is not decomposed keeps
-    // its host value, i.e. the value the branches formed with their host operator from
-    // the solution the solve returned (the system of the solution_type, see above):
-    // the check below would report the residual of the operator of the solve itself
-    // there instead - for a normop solve the one of the normal system, which the solve
-    // computes as well - and not a residual the host formed with its own operator.
-    const bool solve_check = single_solve && decomposed;
+    // active domain of its decomposition.  Every solve that carries no decomposition
+    // keeps its host value, i.e. the value the branches formed with their host operator
+    // from the solution the solve returned (the system of the solution_type over the
+    // whole lattice, see above), while every solve that carries one is described below,
+    // whatever its decomposition is.
+    //
+    // The check forms the residual of that system as
+    //
+    //   r_host = P (A x - b),
+    //
+    // the operator of the system applied by the host reference to the solution of the
+    // solve, minus the source of that system (A^dag b for the normal system of a solve
+    // of A x = b, see the comment above), of which the inactive sites of the
+    // decomposition are taken out: P is the projector of the active domain, applied to
+    // the two fields the check reads before the operator is (see projectDDHost below),
+    // so that
+    //
+    //   x = P x    and    b = P b
+    //
+    // hold for them - as they do for the fields of the solve, which projects its source
+    // onto the active domain and keeps its solution there, where the solution of the
+    // restricted system is zero by definition (see solve() in lib/solve.cpp).  The
+    // projection is idempotent, so the value of the check depends on neither what the
+    // inactive sites hold nor on the region selection of the pattern: a decomposition
+    // that keeps every site active (e.g. the time-based one whose pattern leaves no
+    // slice inactive, see --dd-regions 0 without a frozen region) has the identity as
+    // its projector, i.e. the check reduces to the whole-lattice residual of the system
+    // of the solution_type there, which is the value the branches above form as well.
+    const bool solve_check = single_solve && solve_dd.type != QUDA_DD_NO;
 
     // Whether the host reference of the branches above is the operator of the solve on
     // the active domain of its decomposition, i.e. whether the check below can form
@@ -580,8 +595,11 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     //     has the other colour, i.e. is inactive (see DDRedBlack::block_parity): the
     //     reference is the operator of the solve there as well
     //   * the red-black one with both block colours active drops the hops between its
-    //     blocks too, i.e. between two active sites, and its operator is block
-    //     diagonal: no apply of the coupled operator forms it
+    //     blocks too, i.e. between two active sites, so its operator is block
+    //     diagonal: the check forms it block by block (see apply_A below), the sum of
+    //     the operators of its blocks, each of which the host reference forms from a
+    //     field restricted to that block - the hops the solve drops then lead out of
+    //     that field and back in from zero
     //
     // The same holds for a decomposition that drops the spatial hopping (see
     // DD::no_spatial_hopping, which the block-Schwarz solvers do not request) and for
@@ -598,7 +616,19 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
     const bool block_decoupled
       = solve_dd.type == QUDA_DD_RED_BLACK && solve_dd.is(quda::DD::red_active) && solve_dd.is(quda::DD::black_active);
     const bool distance_pc = inv_param.distance_pc_alpha0 != 0.0 && inv_param.distance_pc_t0 >= 0;
-    const bool host_operator = !block_decoupled && !solve_dd.is(quda::DD::no_spatial_hopping) && !distance_pc;
+    const bool host_operator = !solve_dd.is(quda::DD::no_spatial_hopping) && !distance_pc;
+    // Whether the check below forms the operator of the solve block by block, i.e.
+    // whether that operator hops within the blocks of the decomposition only and the
+    // host reference forms it at all (see host_operator and the comment above): the
+    // red-black decomposition whose blocks are independent (no_block_hopping, which
+    // the block-Schwarz solvers request) with both of its block colours active.  A
+    // decomposition with a single active block colour drops the same hops, but they
+    // lead into the inactive blocks, where the fields of the solve hold zero (see
+    // lib/solve.cpp): the projection of the fields of the check leaves the operator
+    // of the solve there, and forming its blocks would give the same value (at the
+    // cost of one apply per block), so the check keeps the single apply of the host
+    // reference for that case.
+    const bool block_local = host_operator && block_decoupled && solve_dd.is(quda::DD::no_block_hopping);
 
     if (solve_check) {
       // the parameters of the applies below: the ones of the solve, in place
@@ -664,28 +694,18 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
       // applies below take a projected field, see there) and the intermediate of the
       // two applies a composed system is formed of
       quda::ColorSpinorField spinorAx(cs_param), spinorSrc(cs_param), spinorProj(cs_param), spinorTmp(cs_param);
+      // the input and the output of a block-local apply below: the input restricted to
+      // a block of the decomposition and the operator applied to it, restricted to the
+      // same block as well (see apply_A)
+      quda::ColorSpinorField spinorBlock(cs_param), spinorBlockOut(cs_param);
       const int len = vol * spinor_site_size * inv_param.Ls;
 
-      // One step of the operator of the solve, A for a MAT system and A_pc for a MATPC
-      // one, applied to a host field in the normal (QUDA_DAG_NO) and the daggered
-      // (QUDA_DAG_YES) form, with the mass normalization of the system applied.  The
-      // host reference of the branches above forms it wherever that is the operator of
-      // the solve on the active domain of its decomposition (see host_operator) and the
-      // interface forms it otherwise: MatQuda applies one step of the operator of the
-      // solution type as well (see setDiracParam, which turns the two solution types
-      // into whether the fields are preconditioned) and scales its output by the same
-      // factor (see MatQuda), so the two describe the same operator.
-      auto apply_A = [&](void *out, const void *in, QudaDagType dag, bool pc_step) {
-        if (!host_operator) {
-          QudaInvertParam param = solve_param;
-          param.solution_type = pc_step ? QUDA_MATPC_SOLUTION : QUDA_MAT_SOLUTION;
-          param.dagger = dag;
-          // the interface reads its input, so the constness of the host fields of the
-          // check is not part of its interface
-          MatQuda(out, const_cast<void *>(in), &param);
-          return;
-        }
-
+      // One step of the operator of the solve as the host reference of the branches
+      // above forms it: the host routine of the operator, applied in the normal
+      // (QUDA_DAG_NO) and the daggered (QUDA_DAG_YES) form.  The routine drops no hop,
+      // i.e. it is the operator of the whole lattice: apply_A below restricts it to
+      // where the operator of the solve drops hops.
+      auto apply_host = [&](void *out, const void *in, QudaDagType dag, bool pc_step) {
         const int d = dag == QUDA_DAG_YES ? 1 : 0;
         if (dslash_type == QUDA_TWISTED_MASS_DSLASH) {
           if (inv_param.twist_flavor == QUDA_TWIST_SINGLET) {
@@ -731,6 +751,80 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
         } else {
           errorQuda("Unsupported dslash_type=%s", get_dslash_str(dslash_type));
         }
+      };
+
+      // One step of the operator of the solve, A for a MAT system and A_pc for a MATPC
+      // one, applied to a host field in the normal (QUDA_DAG_NO) and the daggered
+      // (QUDA_DAG_YES) form, with the mass normalization of the system applied.  The
+      // host reference of the branches above forms it wherever that is the operator of
+      // the solve on the active domain of its decomposition (see host_operator), block
+      // by block where the operator hops within the blocks of the decomposition only
+      // (see block_local), and the interface forms it otherwise: MatQuda applies one
+      // step of the operator of the solution type as well (see setDiracParam, which
+      // turns the two solution types into whether the fields are preconditioned) and
+      // scales its output by the same factor (see MatQuda), so the two describe the
+      // same operator.
+      auto apply_A = [&](void *out, const void *in, QudaDagType dag, bool pc_step) {
+        if (!host_operator) {
+          QudaInvertParam param = solve_param;
+          param.solution_type = pc_step ? QUDA_MATPC_SOLUTION : QUDA_MAT_SOLUTION;
+          param.dagger = dag;
+          // the interface reads its input, so the constness of the host fields of the
+          // check is not part of its interface
+          MatQuda(out, const_cast<void *>(in), &param);
+          return;
+        }
+
+        if (block_local) {
+          // The blocks of the decomposition, as the operator of the solve forms them
+          // (see DDRedBlack::block_parity and DDRedBlack::on_border): the block of a
+          // site is its coordinate divided by the block size, per direction, in the
+          // global lattice the decomposition is defined in.  A rank therefore holds a
+          // part of every block, and a direction whose block size is zero is not
+          // decomposed at all, i.e. its whole extent is one block.
+          int nblock[4], nblock_total = 1;
+          for (int i = 0; i < 4; i++) {
+            // the blocks of the direction: the last one is a partial block where the
+            // block size does not divide the extent, which the integer division of
+            // the block index of a site above does as well
+            const int extent = Z[i] * comm_dim(i);
+            nblock[i] = solve_dd.block_dim[i] > 0 ? (extent + solve_dd.block_dim[i] - 1) / solve_dd.block_dim[i] : 1;
+            nblock_total *= nblock[i];
+          }
+
+          // The operator of the solve is the sum of the operators of its blocks: it
+          // hops within a block only (no_block_hopping, see DDRedBlack::doHopping), so
+          // the operator of the whole lattice applied to a field that is zero outside
+          // of one block, taken on that block as well, is the operator of that block -
+          // the hops the solve drops lead out of the block the apply acts on and back
+          // in from zero, while the hops it keeps are the ones within the block.  The
+          // blocks are independent of one another, so their sum is the operator of the
+          // solve - and so is the composition of two of these applies, which the
+          // normal system and the composed one are formed of: the summands of the two
+          // applies do not mix the blocks (each one acts within one block).
+          ax(0, out, len, inv_param.cpu_prec);
+          for (int n = 0; n < nblock_total; n++) {
+            // the block the apply acts on: its index per direction, decoded from the
+            // number the loop enumerates the blocks with (the first direction is the
+            // fastest one)
+            int block[4];
+            int rest = n;
+            for (int i = 0; i < 4; i++) {
+              block[i] = rest % nblock[i];
+              rest /= nblock[i];
+            }
+
+            // the block-local apply: the input restricted to the block, the host
+            // routine applied to it and its output restricted to that block as well
+            memcpy(spinorBlock.data(), in, spinorAx.Bytes());
+            projectDDBlockHost(spinorBlock, solve_dd, block);
+            apply_host(spinorBlockOut.data(), spinorBlock.data(), dag, pc_step);
+            projectDDBlockHost(spinorBlockOut, solve_dd, block);
+            axpy(1.0, spinorBlockOut.data(), out, len, inv_param.cpu_prec);
+          }
+        } else {
+          apply_host(out, in, dag, pc_step);
+        }
 
         // the mass normalization of the system, as the branches above and MatQuda apply
         // it: A by 1/2kappa and the preconditioned A_pc by 1/(2kappa)^2, or by 1/2kappa
@@ -758,7 +852,7 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
       auto apply_system = [&](void *out, const void *in, QudaDagType dag) {
         if (composed) {
           apply_A(spinorTmp.data(), in, QUDA_DAG_NO, pc);
-          if (restricted) projectDDHost(spinorTmp, solve_dd);
+          projectDDHost(spinorTmp, solve_dd);
           apply_A(out, spinorTmp.data(), QUDA_DAG_YES, pc);
         } else {
           apply_A(out, in, dag, pc);
@@ -770,13 +864,13 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
       // decomposition (the solve holds no source outside of it, see lib/solve.cpp, and
       // the applies below take a projected field).
       memcpy(spinorSrc.data(), spinorIn, spinorAx.Bytes());
-      if (restricted) projectDDHost(spinorSrc, solve_dd);
+      projectDDHost(spinorSrc, solve_dd); // b = P b, see above
       if (normal_solve && mat_solution) {
         // A^dag (P b): the adjoint of the operator of the solve, applied to the
         // projected source, of which the operator zeroes the inactive sites as well
         memcpy(spinorProj.data(), spinorSrc.data(), spinorAx.Bytes());
         apply_A(spinorSrc.data(), spinorProj.data(), dagger_adj, pc);
-        if (restricted) projectDDHost(spinorSrc, solve_dd);
+        projectDDHost(spinorSrc, solve_dd);
       }
 
       // A x, and A^dag (A x) for the normal system: the operator acts on the projected
@@ -785,10 +879,10 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
       // intermediate of the normal system is projected as well, exactly as the two
       // applies of the solve leave it
       memcpy(spinorProj.data(), spinorOut, spinorAx.Bytes());
-      if (restricted) projectDDHost(spinorProj, solve_dd);
+      projectDDHost(spinorProj, solve_dd); // x = P x, see above
       apply_system(spinorAx.data(), spinorProj.data(), dagger);
       if (normal_solve && mat_solution) {
-        if (restricted) projectDDHost(spinorAx, solve_dd);
+        projectDDHost(spinorAx, solve_dd);
         memcpy(spinorProj.data(), spinorAx.data(), spinorAx.Bytes());
         apply_system(spinorAx.data(), spinorProj.data(), dagger_adj);
       }
@@ -797,7 +891,7 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
       // taken out (the solve holds no solution there): both sides of the ratio
       // below are restricted to the active domain
       axpy(-1.0, spinorSrc.data(), spinorAx.data(), len, inv_param.cpu_prec);
-      if (restricted) projectDDHost(spinorAx, solve_dd);
+      projectDDHost(spinorAx, solve_dd); // r = P (A x - b), see above
 
       auto nrm2_solve = norm_2(spinorAx.data(), len, inv_param.cpu_prec);
       auto src2_solve = norm_2(spinorSrc.data(), len, inv_param.cpu_prec);
@@ -816,10 +910,10 @@ std::array<double, 2> verifyWilsonTypeInversion(void *spinorOut, void **spinorOu
 
     // The residual of the system the solve inverts, which is the value the caller
     // checks against the tolerance (see l2r_max): the host reference of the branches
-    // above for a solve of the solution_type system over the whole lattice (its host
-    // value, computed with the host operator routines from the solution the solve
-    // returned), and the check above for the system a decomposed solve inverts on the
-    // active domain of its decomposition.
+    // above for a solve that carries no decomposition, i.e. the solution_type system
+    // over the whole lattice (its host value, computed with the host operator routines
+    // from the solution the solve returned), and the check above for the system a solve
+    // that carries a decomposition inverts on the active domain of that decomposition.
     printfQuda("Residuals: (L2 relative) tol %9.6e, QUDA = %9.6e, host = %9.6e; (heavy-quark) tol %9.6e, QUDA = %9.6e\n",
                inv_param.tol, inv_param.true_res[src_idx], l2r_max, inv_param.tol_hq, inv_param.true_res_hq[src_idx]);
   }

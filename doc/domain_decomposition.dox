@@ -510,24 +510,45 @@
      the active domain of the decomposition, where it is the restricted operator of
      the solve (the hops it keeps that the solve drops lead into the sites that
      hold zero), and it takes the inactive sites out of the heavy-quark residual
-     with `quda::hq_residual_active` (see `host_operator` and `projectDDHost`).  The
-     "host" column of `invert_test --verify` is therefore the residual of the system
-     the solve inverted, and the host value is a whole-lattice one only where the
-     solve inverts the whole-lattice system.  It is the host reference of the
-     branches of `verifyWilsonTypeInversion` itself - the host operator applied to
-     the solution the solve returned, i.e. a value the host code computes - wherever
-     the solve is not decomposed, and that includes a normop solve: it inverts the
+     with `quda::hq_residual_active` (see `host_operator` and `projectDDHost`).  A
+     red-black decomposition whose two block colours are active is the one case
+     where that projection does not describe the operator of the solve: it drops
+     the hops between its blocks, i.e. between two active sites, so its operator is
+     block diagonal.  The check forms that operator block by block there instead,
+     the sum of the operators of the blocks of the decomposition, each of which is
+     the host reference applied to a field restricted to that block - the hops the
+     solve drops lead out of the block the apply acts on and back in from zero (see
+     `projectDDBlockHost` and `block_local` in `verifyWilsonTypeInversion`).  Every
+     solve that carries a decomposition is described by the check, whatever the
+     decomposition is: the projector of its active domain is applied to the two
+     fields the check reads - the solution and the source of the solve - before the
+     operator is, i.e. `x = P x` and `b = P b` hold for them, and the residual the
+     check forms is `r_host = P (A x - b)`.  A decomposition that keeps every site
+     active (a time-based pattern that leaves no slice inactive, `--dd-regions 0`
+     without a frozen region, whose operator is the undecomposed one) has the
+     identity as its projector, so the host value the check forms is the
+     whole-lattice one of the same system there (see `solve_check` in
+     `verifyWilsonTypeInversion`).
+
+     The "host" column of `invert_test --verify` is therefore the residual of the
+     system the solve inverted, formed by host code with the projector of its
+     decomposition, and the host value is a whole-lattice one only where the solve
+     inverts the whole-lattice system.  It is the host reference of the branches of
+     `verifyWilsonTypeInversion` itself - the host operator applied to the solution
+     the solve returned, i.e. a value the host code computes - wherever the solve
+     carries no decomposition, and that includes a normop solve: it inverts the
      normal system `A^dag A x = A^dag b` of its system `A x = b` over the whole
      lattice, and the check would form that very system, i.e. the residual of the
      operator of the solve itself - the one the solve reports as
      `QudaInvertParam::true_res`, the value the column is the independent reference
      of - rather than the residual of `A x = b` the branches compute with their host
-     operator.  The one decomposition whose operator
-     no apply of the coupled host operator forms is the red-black one whose two
-     block colours are active: it drops the hops between its blocks, i.e. between
-     two active sites, so the check forms its system through the interface (with the
-     decomposition attached, see `QudaInvertParam::dd` and `MatQuda`) instead, which
-     is the operator of the solve but not an independent host reference.
+     operator.  Two decompositions keep the interface operator instead - the
+     decomposition of the solve attached to both fields of the apply (see
+     `QudaInvertParam::dd` and `MatQuda`), i.e. the operator of the solve formed on
+     the device rather than by the host code: a solve that drops the spatial
+     hopping (which the block-Schwarz solvers do not request) and one with the
+     distance preconditioning, whose operator the host dslash of the tests does not
+     implement.  The host column is not an independent reference for those two.
 
      To decompose the operator instead of the solver, use the dslash test, e.g.
      `./dslash_test --dd-red-black 1 --dd-block-size 4 8 8 8 --dim 8 16 16 16`.

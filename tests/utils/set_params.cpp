@@ -229,6 +229,71 @@ void setInvertParam(QudaInvertParam &inv_param)
   inv_param.schwarz_type = precon_schwarz_type;
   inv_param.accelerator_type_precondition = precon_accelerator_type;
 
+  // Only the GCR and the PCG solvers build the inner solver of --precon-type: their
+  // constructors call Solver::createPreconditioner (every other constructor ignores
+  // QudaInvertParam::inv_type_precondition), and that factory only knows the CG,
+  // CA-CG, MR, SD and CA-GCR inner solvers (see Solver::createPreconditioner in
+  // lib/solver.cpp, whose MADWF accelerator case in front of it knows only the first
+  // two).  Another type aborts there with "Unknown inner solver", once the outer
+  // solver has been constructed and its preconditioner operator has been prepared,
+  // i.e. with no hint of what to change - e.g. --precon-type gcr, the type the
+  // block-Schwarz documentation recommends as the preconditioner of a decomposed
+  // solve: the cycles are the CA-GCR and the MR inner solvers, while the GCR is no
+  // inner solver at all (it is the outer solver of a block-Schwarz solve, see the
+  // --dd-schwarz-block check below).  MG is no inner solver either: the accelerator
+  // marks the multigrid preconditioner with QudaInvertParam::preconditioner (see the
+  // GCR and the PCG cases of Solver::create), which the drivers set up with
+  // --inv-multigrid and setMultigridInvertParam instead of this function, so a
+  // --precon-type mg here is a request no factory builds.
+  auto builds_inner_solver = [](QudaInverterType t) {
+    return t == QUDA_GCR_INVERTER || t == QUDA_PCG_INVERTER;
+  };
+  auto inner_solver_of_preconditioner = [](QudaInverterType t) {
+    return t == QUDA_CG_INVERTER || t == QUDA_CA_CG_INVERTER || t == QUDA_MR_INVERTER || t == QUDA_SD_INVERTER
+      || t == QUDA_CA_GCR_INVERTER;
+  };
+  if (builds_inner_solver(inv_type) && precon_type != QUDA_INVALID_INVERTER
+      && !inner_solver_of_preconditioner(precon_type))
+    errorQuda("--inv-type %s with --precon-type %s: the outer solver builds its inner solver with "
+              "Solver::createPreconditioner, which only knows the CG, CA-CG, MR, SD and CA-GCR inner solvers, and the "
+              "library aborts with \"Unknown inner solver\" for any other type, e.g. for the GCR, which is no inner "
+              "solver at all; use --precon-type cg|ca-cg|mr|sd|ca-gcr (CA-GCR and MR are the block-Schwarz cycles of "
+              "--dd-schwarz-block)",
+              get_solver_str(inv_type), get_solver_str(precon_type));
+
+  // The Schwarz preconditioner of a normal-operator solve is formed with
+  // MdagMLocal: an inner solver applies the preconditioner operator to its Krylov
+  // vectors, and solve() swaps DiracMdagMLocal in for that operator when the solve
+  // is a normal-operator one whose preconditioner is a Schwarz one (see solve() in
+  // lib/solve.cpp).  Only the Mobius operator implements MdagMLocal
+  // (DiracMobiusPC::MdagMLocal, which itself needs half or quarter precision),
+  // every other operator falls back to the base class, whose apply aborts with
+  // "Not implemented!" (see Dirac::MdagMLocal in dirac_quda.h) - once the inner
+  // solver has been applied, i.e. after the operator has been prepared and its
+  // kernels tuned, with no hint of what to change.  An inner solver is only built
+  // by the GCR and the PCG solvers, i.e. by the outer solvers the builds_inner_solver
+  // predicate above is true for (see GCR::GCR and PCG::PCG, which call
+  // Solver::createPreconditioner, while every other constructor ignores
+  // QudaInvertParam::inv_type_precondition), so the three parameters that follow
+  // are the case: a normal-operator solve, one of those two solvers and a Schwarz
+  // type, as the condition in solve() reads them.  Say what to change instead of
+  // letting the run abort, the more so as the two fixes are the ones the solve
+  // type suggests: the direct system (whose Schwarz preconditioner is the usual
+  // MdagM one, see solve(), i.e. the direct branches of the solvers) or the
+  // operator that implements MdagMLocal.
+  const bool normal_solve = solve_type == QUDA_NORMOP_SOLVE || solve_type == QUDA_NORMOP_PC_SOLVE;
+  if (normal_solve && builds_inner_solver(inv_type) && precon_type != QUDA_INVALID_INVERTER
+      && precon_schwarz_type != QUDA_INVALID_SCHWARZ && dslash_type != QUDA_MOBIUS_DWF_DSLASH)
+    errorQuda("--solve-type %s with --precon-type %s and --precon-schwarz-type %s forms the Schwarz preconditioner "
+              "of the normal system with MdagMLocal, which the %s operator does not implement (only the Mobius one "
+              "does, see DiracMobiusPC::MdagMLocal): the inner %s solver applies it and would abort with \"Not "
+              "implemented!\" (see Dirac::MdagMLocal in dirac_quda.h); solve the direct system instead "
+              "(--solve-type direct|direct-pc, whose Schwarz preconditioner is the usual MdagM one), or use "
+              "--dslash-type mobius",
+              get_solve_str(solve_type), get_solver_str(precon_type),
+              precon_schwarz_type == QUDA_ADDITIVE_SCHWARZ ? "additive" : "multiplicative", get_dslash_str(dslash_type),
+              get_solver_str(precon_type));
+
   // Block-Schwarz domain decomposition (see DDParam in domain_decomposition.h):
   // a positive block size requests the decomposition and schwarz_blocks selects
   // which domains are inverted (0 = all active domains, 1 = even/red, 2 =
@@ -270,29 +335,68 @@ void setInvertParam(QudaInvertParam &inv_param)
   // are the neighbouring globals of this translation unit
   bool decomposed = false;
   for (int i = 0; i < 4; i++) decomposed = decomposed || dd_schwarz_block[i] > 0;
-  if (decomposed || dd_schwarz_type != QUDA_DD_NO || dd_frozen_width > 0) {
+  // --dd-frozen-width belongs to both option groups (see add_dd_operator_option_group
+  // and add_dd_solver_option_group), while --dd-time is the operator-level request of
+  // the time-based decomposition (test_domain_decomposition in dslash_test_utils.h,
+  // whose fields take the decomposition from time_schwarz_dd_param with this frozen
+  // width): a dslash test with --dd-time is not a solver whose block-Schwarz
+  // description this block completes, so it must not be rejected as one here - the
+  // operator decomposition carries the frozen width itself.  Every other driver does
+  // not register --dd-time (so it is false there) and keeps the check below.
+  if (decomposed || dd_schwarz_type != QUDA_DD_NO || (dd_frozen_width > 0 && !dd_time)) {
     if (precon_schwarz_type == QUDA_INVALID_SCHWARZ)
       errorQuda("--dd-schwarz-block/--dd-schwarz-type/--dd-frozen-width request the block-Schwarz decomposition, "
                 "which is only used together with --precon-schwarz-type additive|multiplicative by a GCR, CA-GCR or "
                 "MR solver, either as the solve itself (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the "
-                "preconditioner (--precon-type gcr|ca-gcr|mr): without a Schwarz type the blocks are ignored (the "
-                "decomposition of the operator, e.g. of dslash_test, is requested with --dd-time / --dd-red-black / "
-                "--dd-block-size instead)");
+                "preconditioner of a GCR or PCG solve (--inv-type gcr|pcg with --precon-type ca-gcr|mr, the two "
+                "inner solvers the block-Schwarz cycles exist for): without a Schwarz type the blocks are ignored "
+                "(the decomposition of the operator, e.g. of dslash_test, is requested with --dd-time / "
+                "--dd-red-black / --dd-block-size instead)");
 
     // The block-Schwarz cycles are implemented by the GCR, CA-GCR and MR solvers
-    // (lib/inv_gcr_quda.cpp, lib/inv_ca_gcr.cpp and lib/inv_mr_quda.cpp), either
-    // as the solve itself (a block-only solve) or as the preconditioner: if
-    // neither role is one of them, the block sizes would be ignored, i.e. the
-    // solve would run undecomposed, so reject that combination
+    // (lib/inv_gcr_quda.cpp, lib/inv_ca_gcr.cpp and lib/inv_mr_quda.cpp), in two
+    // roles the check below has to tell apart, since only they make the request a
+    // used one:
+    //   * as the solve itself: the three solvers attach the decomposition to their
+    //     own fields (the block-only solve of solve(), see lib/solve.cpp), so the
+    //     blocks are used as soon as one of them is the outer solver, whatever
+    //     --precon-type requests, and
+    //   * as the preconditioner: only the GCR and the PCG solvers build one at all
+    //     (GCR::GCR and PCG::PCG call Solver::createPreconditioner, while every
+    //     other constructor ignores QudaInvertParam::inv_type_precondition), and
+    //     of the inner solvers that factory knows (CG, CA-CG, MR, SD and CA-GCR,
+    //     i.e. --precon-type gcr is no inner solver at all, which the check above
+    //     rejects) only the CA-GCR and the MR ones form block-Schwarz cycles.
+    // If neither role can act on the blocks, the whole request is silently
+    // ignored - e.g. --inv-type cg with --precon-type mr, where the CG solver
+    // ignores the inner solver it does not build: the solve would run
+    // undecomposed and without a preconditioner - so reject that combination.
+    // The two roles do not share a predicate: the GCR forms the cycles of a solve
+    // (they are its own preconditioner, see GCR), but it is no inner solver, so
+    // --inv-type gcr|pcg with --precon-type gcr is not a request any role can use
+    // (it aborts in Solver::createPreconditioner, see the check above).
     auto block_schwarz_solver = [](QudaInverterType t) {
       return t == QUDA_GCR_INVERTER || t == QUDA_CA_GCR_INVERTER || t == QUDA_MR_INVERTER;
     };
-    if (!block_schwarz_solver(precon_type) && !block_schwarz_solver(inv_type))
-      errorQuda("--dd-schwarz-block is only used by the block-Schwarz cycles of the GCR, CA-GCR and MR solvers: use "
-                "one of them as the solver (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the preconditioner "
-                "(--precon-type gcr|ca-gcr|mr); the current combination (--inv-type %d, --precon-type %d) would "
-                "ignore the blocks",
-                static_cast<int>(inv_type), static_cast<int>(precon_type));
+    auto block_schwarz_inner_solver = [](QudaInverterType t) {
+      return t == QUDA_CA_GCR_INVERTER || t == QUDA_MR_INVERTER;
+    };
+    const bool cycles_of_solve = block_schwarz_solver(inv_type);
+    const bool cycles_of_preconditioner = builds_inner_solver(inv_type) && block_schwarz_inner_solver(precon_type);
+    if (!cycles_of_solve && !cycles_of_preconditioner) {
+      // the names of the two roles: get_solver_str rejects the invalid type, which
+      // is the one of a role the command line does not set at all
+      const char *outer = inv_type == QUDA_INVALID_INVERTER ? "none" : get_solver_str(inv_type);
+      const char *inner = precon_type == QUDA_INVALID_INVERTER ? "none" : get_solver_str(precon_type);
+      errorQuda("--dd-schwarz-block is only used by the block-Schwarz cycles of the GCR, CA-GCR and MR solvers, "
+                "either as the solve itself (--inv-type gcr|ca-gcr|mr, a block-only solve) or as the preconditioner "
+                "of a GCR or PCG solve (--inv-type gcr|pcg with --precon-type ca-gcr|mr): the current combination "
+                "(--inv-type %s, --precon-type %s) would ignore the blocks, i.e. the solve would run undecomposed "
+                "and without the requested preconditioner (the inner solver of the preconditioner is only built by "
+                "the GCR and PCG outer solvers, and --precon-type gcr is no inner solver at all, see "
+                "Solver::createPreconditioner)",
+                outer, inner);
+    }
 
     // --precon-schwarz-type sets QudaInvertParam::schwarz_type, i.e. the Schwarz
     // type of the solve itself, and the block-Schwarz cycles are the preconditioner
@@ -312,9 +416,10 @@ void setInvertParam(QudaInvertParam &inv_param)
       warningQuda("--precon-schwarz-type without --precon-type builds no preconditioner: the Schwarz type it sets "
                   "applies to the solve itself (QudaInvertParam::schwarz_type), so --dd-schwarz-block describes the "
                   "solve (a block-only solve of the decomposed operator) and not the block-Schwarz preconditioner of "
-                  "an undecomposed solve; add --precon-type gcr|ca-gcr|mr, --precon-schwarz-cycle N, "
-                  "--tol-precondition and --maxiter-precondition to precondition the undecomposed solve with the "
-                  "block-Schwarz cycles");
+                  "an undecomposed solve; add --inv-type gcr|pcg with --precon-type ca-gcr|mr (only the GCR and PCG "
+                  "outer solvers build an inner solver, and only CA-GCR and MR among them form the cycles), "
+                  "--precon-schwarz-cycle N, --tol-precondition and --maxiter-precondition to precondition the "
+                  "undecomposed solve with the block-Schwarz cycles");
 
       // The solve is the decomposed (block-only) one, so the whole-lattice host
       // reference --verify forms of the solution_type system is not a measure of it:
@@ -333,9 +438,14 @@ void setInvertParam(QudaInvertParam &inv_param)
       // --dd-regions 0 with a zero frozen width keeps every slice active, since the
       // even and the odd regions are then adjacent and every hop is kept (see
       // time_schwarz_dd_param): that is the one selection of this test whose operator
-      // is the undecomposed one.  A positive frozen width leaves the frozen slices
-      // inactive for every region selection, and the red-black decomposition always
-      // drops the hopping between its blocks (see block_schwarz_dd_request).
+      // is the undecomposed one (--verify forms the residual of such a solve with the
+      // projector of the decomposition all the same, see verifyWilsonTypeInversion: it
+      // is a decomposed solve, which projects its source and keeps its solution in the
+      // domain, and the projector removes nothing here, so its host value is the
+      // whole-lattice residual of the same system).  A positive frozen width leaves the
+      // frozen slices inactive for every region selection, and the red-black
+      // decomposition always drops the hopping between its blocks (see
+      // block_schwarz_dd_request).
       const bool time_dd = dd_schwarz_type == QUDA_DD_TIME_EVEN_ODD
         || (dd_schwarz_type == QUDA_DD_NO && dd_schwarz_block[3] > 0);
       const bool identity = time_dd && dd_regions == 0 && dd_frozen_width == 0;
