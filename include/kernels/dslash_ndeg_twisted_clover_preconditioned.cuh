@@ -113,6 +113,15 @@ namespace quda
 
       int chirality = flavor; // relabel flavor as chirality
       SharedMemoryCache<HalfVector> cache {*this};
+      const int y = target::thread_idx().y;
+      const int partner_y = y ^ 1; // Adjacent y indices form a flavor pair.
+      const int component = chirality ^ 1;
+      auto swizzle = [&](half_fermion x[2], int write_y, int read_y) {
+        cache.save_y(x[component], write_y);
+	cache.sync();
+        x[component] = cache.load_y(read_y);
+      };
+#if 0
       auto swizzle = [&](HalfVector x[2], int chirality) {
         if (chirality == 0)
           cache.save_y(x[1], target::thread_idx().y);
@@ -124,8 +133,10 @@ namespace quda
         else
           x[0] = cache.load_y(target::thread_idx().y - 1);
       };
+#endif
 
-      swizzle(out_chi, chirality); // apply the flavor-chirality swizzle between threads
+      //swizzle(out_chi, chirality); // apply the flavor-chirality swizzle between threads
+      swizzle(out_chi, y, partner_y); // apply the flavor-chirality swizzle between threads
 
       if (!allthreads || alive) {
         if (isComplete<mykernel_type>(arg, coord) && active) {
@@ -160,8 +171,9 @@ namespace quda
         }
       }
 
-      cache.sync(); // partner may still be reading our slot from the first swizzle
-      swizzle(out_chi, chirality); // undo the flavor-chirality swizzle
+      //cache.sync(); // partner may still be reading our slot from the first swizzle
+      //swizzle(out_chi, chirality); // undo the flavor-chirality swizzle
+      swizzle(out_chi, partner_y, y); // undo the flavor-chirality swizzle
 
       if (!allthreads || alive) {
         if (isComplete<mykernel_type>(arg, coord) && active) {
