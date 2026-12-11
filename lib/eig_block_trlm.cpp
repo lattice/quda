@@ -211,11 +211,11 @@ namespace quda
       if (eig_param->require_convergence) {
         errorQuda("BLOCK TRLM failed to compute the requested %d vectors with a %d search space, %d block size, "
                   "and %d Krylov space in %d restart steps. Exiting.",
-                  n_conv, n_ev, n_kr, block_size, max_restarts);
+                  n_conv, n_ev, block_size, n_kr, max_restarts);
       } else {
         warningQuda("BLOCK TRLM failed to compute the requested %d vectors with a %d search space, %d block size, "
                     "and %d Krylov space in %d restart steps. Continuing with current lanczos factorisation.",
-                    n_conv, n_ev, n_kr, block_size, max_restarts);
+                    n_conv, n_ev, block_size, n_kr, max_restarts);
       }
     } else {
       logQuda(QUDA_SUMMARIZE,
