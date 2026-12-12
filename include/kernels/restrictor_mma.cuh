@@ -131,7 +131,8 @@ namespace quda
 
           scale_inv = a_gmem.get_scale_inv();
         } else {
-          assert(0);
+          // K entries past the end of the aggregate (aggregate size not a multiple of
+          // aggregate_per_block) contribute zero
           scale_inv = 0;
 #pragma unroll
           for (int i = 0; i < elements_per_thread; i++) {
