@@ -734,18 +734,32 @@ namespace quda
   {
     pushLevel(param.level);
 
-    QudaPrecision prec
-      = std::min(param.mg_global.precision_null[param.level], param.mg_global.invert_param->cuda_prec_sloppy);
-    double tol = multigrid_check::tolerance(prec);
+    auto results = multigrid_check::check_level(param, *transfer, *diracResidual, *diracSmoother, *diracCoarseResidual,
+                                                *diracCoarseSmoother, *rng);
+    for (const auto &r : results) {
+      if (!multigrid_check::exceeds(r.deviation, r.tol)) continue;
+      if (r.required)
+        errorQuda("%s failed: %e > %e", r.name.c_str(), r.deviation, r.tol);
+      else
+        warningQuda("%s failed: %e > %e", r.name.c_str(), r.deviation, r.tol);
+    }
 
-    // temporary fields used for verification
-    std::vector<ColorSpinorField> fine_tmp(param.Nvec);
+    // the remaining diagnostics are informational, and need workspace and the coarse solver
+    bool oblique = param.transfer_type == QUDA_TRANSFER_AGGREGATE && param.mg_global.run_oblique_proj_check;
+    bool low_mode = param.transfer_type == QUDA_TRANSFER_AGGREGATE && param.mg_global.run_low_mode_check;
+    if (!oblique && !low_mode) {
+      if (recursively && param.level < param.Nlevel - 2) coarse->verify(true);
+      popLevel();
+      return;
+    }
+
     ColorSpinorParam fine_param(param.B[0]);
     fine_param.setPrecision(param.mg_global.invert_param->cuda_prec_sloppy, QUDA_INVALID_PRECISION,
                             fine_param.location == QUDA_CUDA_FIELD_LOCATION ? true : false);
     fine_param.gammaBasis
       = (param.level > 0 || param.B[0].Nspin() == 1) ? QUDA_DEGRAND_ROSSI_GAMMA_BASIS : QUDA_UKQCD_GAMMA_BASIS;
-    for (auto &f : fine_tmp) f = ColorSpinorField(fine_param);
+    ColorSpinorField tmp1(fine_param);
+    ColorSpinorField tmp2(fine_param);
 
     // create coarse residual and solution vectors if not already created
     for (auto *v : {&r_coarse, &x_coarse}) {
@@ -757,181 +771,81 @@ namespace quda
       }
     }
 
-    std::vector<ColorSpinorField> coarse_tmp(param.Nvec);
-    ColorSpinorParam coarse_param(r_coarse[0]);
-    for (auto &c : coarse_tmp) c = ColorSpinorField(coarse_param);
+    vector<real_t> B_norm = norm2(param.B);
 
-    auto &tmp1 = fine_tmp[0];
-    auto &tmp2 = fine_tmp[1];
-    auto &tmp_coarse = coarse_tmp[0];
+    if (oblique) {
+      sprintf(prefix, "MG level %d (%s): Null vector Oblique Projections : ", param.level + 1,
+              param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
 
-    vector<real_t> B_norm;
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) B_norm = norm2(param.B);
+      // Oblique projections
+      logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for %d vectors\n", param.Nvec);
 
-    // No need to check (projector) v_k for staggered case
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) {
-
-      logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P P^\\dagger) v_k for %d vectors\n", param.Nvec);
-      auto dev = multigrid_check::projector(*transfer, param.B, fine_tmp, coarse_tmp);
-      for (auto i = 0; i < param.Nvec; i++) {
-        if (multigrid_check::exceeds(dev[i].l2, tol))
-          errorQuda("k=%d orthonormality failed: L2 relative deviation %e > %e", i, dev[i].l2, tol);
-        if (multigrid_check::exceeds(dev[i].max, tol))
-          errorQuda("k=%d orthonormality failed: max deviation %e > %e", i, dev[i].max, tol);
+      for (int i = 0; i < param.Nvec; i++) {
+        transfer->R(r_coarse[0], param.B[i]);
+        (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
+        setOutputPrefix(prefix);                    // restore prefix after return from coarse grid
+        transfer->P(tmp2, x_coarse[0]);
+        (*param.matResidual)(tmp1, tmp2);
+        tmp2 = param.B[i];
+        logQuda(QUDA_SUMMARIZE, "Vector %d: norms %e %e\n", i, B_norm[i], norm2(tmp1));
+        logQuda(QUDA_SUMMARIZE, "relative residual = %e\n", sqrt(xmyNorm(tmp2, tmp1) / B_norm[i]));
       }
 
-      // the oblique check
-      if (param.mg_global.run_oblique_proj_check) {
-        sprintf(prefix, "MG level %d (%s): Null vector Oblique Projections : ", param.level + 1,
-                param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-        setOutputPrefix(prefix);
+      sprintf(prefix, "MG level %d (%s): ", param.level + 1, param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
+    }
 
-        // Oblique projections
-        logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for %d vectors\n", param.Nvec);
+    // Not useful for staggered op since it's a unitary transform
+    if (low_mode) {
 
-        for (int i = 0; i < param.Nvec; i++) {
+      sprintf(prefix, "MG level %d (%s): eigenvector overlap : ", param.level + 1,
+              param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
+
+      // Reuse the space for the Null vectors. By this point,
+      // the coarse grid has already been constructed.
+      generateEigenVectors();
+
+      for (int i = 0; i < param.Nvec; i++) {
+
+        // Restrict Evec, place result in r_coarse
+        transfer->R(r_coarse[0], param.B[i]);
+        // Prolong r_coarse, place result in tmp2
+        transfer->P(tmp2, r_coarse[0]);
+
+        printfQuda("Vector %d: norms v_k = %e P^dag v_k = %e PP^dag v_k = %e\n", i, B_norm[i], norm2(r_coarse[0]),
+                   norm2(tmp2));
+
+        // Compare v_k and PP^dag v_k.
+        auto max_deviation = blas::max_deviation(tmp2, param.B[i]);
+        auto l2_deviation = sqrt(xmyNorm(param.B[i], tmp2) / B_norm[i]);
+        printfQuda("L2 relative deviation = %e max deviation = %e\n", l2_deviation, max_deviation[0]);
+
+        if (param.mg_global.run_oblique_proj_check) {
+
+          sprintf(prefix, "MG level %d (%s): eigenvector Oblique Projections : ", param.level + 1,
+                  param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+          setOutputPrefix(prefix);
+
+          // Oblique projections
+          logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for vector %d\n", i);
+
           transfer->R(r_coarse[0], param.B[i]);
           (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
           setOutputPrefix(prefix);                // restore prefix after return from coarse grid
           transfer->P(tmp2, x_coarse[0]);
           (*param.matResidual)(tmp1, tmp2);
-          tmp2 = param.B[i];
-          logQuda(QUDA_SUMMARIZE, "Vector %d: norms %e %e\n", i, B_norm[i], norm2(tmp1));
-          logQuda(QUDA_SUMMARIZE, "relative residual = %e\n", sqrt(xmyNorm(tmp2, tmp1) / B_norm[i]));
+
+          logQuda(QUDA_SUMMARIZE, "Vector %d: norms v_k %e DP(P^dagDP)P^dag v_k %e\n", i, B_norm[i], norm2(tmp1));
+          max_deviation = blas::max_deviation(tmp1, param.B[i]);
+          logQuda(QUDA_SUMMARIZE, "L2 relative deviation = %e, max deviation = %e\n",
+                  sqrt(xmyNorm(param.B[i], tmp1) / B_norm[i]), max_deviation[0]);
         }
 
-        sprintf(prefix, "MG level %d (%s): ", param.level + 1, param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-        setOutputPrefix(prefix);
-      }
-    }
-
-    {
-      logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P^\\dagger P) eta_c\n");
-      spinorNoise(x_coarse[0], *rng, QUDA_NOISE_UNIFORM);
-      auto dev = multigrid_check::restrict_prolong(*transfer, x_coarse[0], tmp2, r_coarse[0]);
-      if (multigrid_check::exceeds(dev.l2, tol))
-        errorQuda("coarse span failed: L2 relative deviation = %e > %e", dev.l2, tol);
-      if (multigrid_check::exceeds(dev.max, tol))
-        errorQuda("coarse span failed: max deviation = %e > %e", dev.max, tol);
-    }
-
-    logQuda(QUDA_SUMMARIZE, "Checking 0 = (D_c - P^\\dagger D P) (native coarse operator to emulated operator)\n");
-    zero(tmp_coarse);
-    zero(r_coarse);
-    spinorNoise(tmp_coarse, *rng, QUDA_NOISE_UNIFORM);
-
-    // the three-hop terms in ASQTAD can break the verification depending on how we're coarsening the operator
-    // and if the aggregate size is too small in a direction
-    std::string reason;
-    if (multigrid_check::can_check_coarse_op(param.transfer_type, diracSmoother->getDiracType(),
-                                             param.mg_global.geo_block_size[param.level], &reason)) {
-      bool preconditioned
-        = param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE;
-      double delta_mu_factor = param.mg_global.mu_factor[param.level + 1] - param.mg_global.mu_factor[param.level];
-      if (std::fabs(delta_mu_factor) <= tol) delta_mu_factor = 0.0;
-
-      auto dev = multigrid_check::coarse_op(*transfer, *param.matResidual, *diracSmoother,
-                                            *static_cast<DiracCoarse *>(diracCoarseResidual), preconditioned,
-                                            param.level, delta_mu_factor, tmp_coarse, tmp1, tmp2, x_coarse[0],
-                                            r_coarse[0]);
-      if (multigrid_check::exceeds(dev.l2, tol))
-        errorQuda("Coarse operator failed: L2 relative deviation = %e > %e", dev.l2, tol);
-      if (multigrid_check::exceeds(dev.max, tol))
-        warningQuda("Coarse operator failed: max deviation = %e > %e", dev.max, tol);
-    } else {
-      logQuda(QUDA_VERBOSE, "Skipping the coarse operator check: %s\n", reason.c_str());
-      // put a non-trivial vector on the fine level for the normality checks below
-      transfer->P(tmp1, tmp_coarse);
-    }
-
-    // check the preconditioned operator construction on the lower level if applicable
-    bool coarse_was_preconditioned = (param.mg_global.coarse_grid_solution_type[param.level + 1] == QUDA_MATPC_SOLUTION
-                                      && param.mg_global.smoother_solve_type[param.level + 1] == QUDA_DIRECT_PC_SOLVE);
-    if (coarse_was_preconditioned) {
-      for (auto parity : {QUDA_EVEN_PARITY, QUDA_ODD_PARITY}) {
-        const char *name = parity == QUDA_EVEN_PARITY ? "Deo" : "Doe";
-        logQuda(QUDA_SUMMARIZE, "Checking %s of preconditioned operator 0 = \\hat{D}_c - A^{-1} D_c\n", name);
-        auto dev = multigrid_check::coarse_pc_dslash(*static_cast<DiracCoarse *>(diracCoarseResidual),
-                                                     *static_cast<DiracCoarsePC *>(diracCoarseSmoother), tmp_coarse,
-                                                     x_coarse[0], r_coarse[0], parity);
-        if (multigrid_check::exceeds(dev.l2, tol))
-          errorQuda("Preconditioned %s failed: L2 relative deviation = %e > %e", name, dev.l2, tol);
-        if (multigrid_check::exceeds(dev.max, tol))
-          errorQuda("Preconditioned %s failed: max deviation = %e > %e", name, dev.max, tol);
-      }
-    }
-
-    // here we check that the Hermitian conjugate operator is working
-    // as expected for both the smoother and residual Dirac operators
-    if (param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE) {
-      logQuda(QUDA_SUMMARIZE, "Checking normality of preconditioned operator\n");
-      // if the outer op is the staggered op, just use M
-      auto dev = multigrid_check::normality(*diracSmoother, tmp2.Nspin() != 1, tmp1.Odd(), tmp2.Even());
-      if (multigrid_check::exceeds(dev, tol))
-        errorQuda("Smoother operator normality failed: deviation = %e > %e", dev, tol);
-    }
-
-    { // normal operator check for residual operator
-      logQuda(QUDA_SUMMARIZE, "Checking normality of residual operator\n");
-      // for the staggered preconditioned op, just use M
-      bool normal_op = tmp2.Nspin() != 1 || tmp2.SiteSubset() == QUDA_FULL_SITE_SUBSET;
-      auto dev = multigrid_check::normality(*diracResidual, normal_op, tmp1, tmp2);
-      if (multigrid_check::exceeds(dev, tol))
-        errorQuda("Residual operator normality failed: deviation = %e > %e", dev, tol);
-    }
-
-    // Not useful for staggered op since it's a unitary transform
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) {
-      if (param.mg_global.run_low_mode_check) {
-
-        sprintf(prefix, "MG level %d (%s): eigenvector overlap : ", param.level + 1,
+        sprintf(prefix, "MG level %d (%s): ", param.level + 1,
                 param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
         setOutputPrefix(prefix);
-
-        // Reuse the space for the Null vectors. By this point,
-        // the coarse grid has already been constructed.
-        generateEigenVectors();
-
-        for (int i = 0; i < param.Nvec; i++) {
-
-          // Restrict Evec, place result in r_coarse
-          transfer->R(r_coarse[0], param.B[i]);
-          // Prolong r_coarse, place result in tmp2
-          transfer->P(tmp2, r_coarse[0]);
-
-          printfQuda("Vector %d: norms v_k = %e P^dag v_k = %e PP^dag v_k = %e\n", i, B_norm[i], norm2(r_coarse[0]),
-                     norm2(tmp2));
-
-          // Compare v_k and PP^dag v_k.
-          auto max_deviation = blas::max_deviation(tmp2, param.B[i]);
-          auto l2_deviation = sqrt(xmyNorm(param.B[i], tmp2) / B_norm[i]);
-          printfQuda("L2 relative deviation = %e max deviation = %e\n", l2_deviation, max_deviation[0]);
-
-          if (param.mg_global.run_oblique_proj_check) {
-
-            sprintf(prefix, "MG level %d (%s): eigenvector Oblique Projections : ", param.level + 1,
-                    param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-            setOutputPrefix(prefix);
-
-            // Oblique projections
-            logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for vector %d\n", i);
-
-            transfer->R(r_coarse[0], param.B[i]);
-            (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
-            setOutputPrefix(prefix);                // restore prefix after return from coarse grid
-            transfer->P(tmp2, x_coarse[0]);
-            (*param.matResidual)(tmp1, tmp2);
-
-            logQuda(QUDA_SUMMARIZE, "Vector %d: norms v_k %e DP(P^dagDP)P^dag v_k %e\n", i, B_norm[i], norm2(tmp1));
-            max_deviation = blas::max_deviation(tmp1, param.B[i]);
-            logQuda(QUDA_SUMMARIZE, "L2 relative deviation = %e, max deviation = %e\n",
-                    sqrt(xmyNorm(param.B[i], tmp1) / B_norm[i]), max_deviation[0]);
-          }
-
-          sprintf(prefix, "MG level %d (%s): ", param.level + 1,
-                  param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-          setOutputPrefix(prefix);
-        }
       }
     }
 

@@ -13,12 +13,16 @@
    transfer operator and the coarse-grid operators).  Each check
    returns the deviations it measures rather than erroring, so it can
    be used both by MG::verify (which decides what is fatal) and by
-   unit tests.  The checks only use their arguments; workspace fields
-   are supplied by the caller.
+   unit tests.  The individual checks only use their arguments;
+   workspace fields are supplied by the caller.  check_level runs the
+   whole sequence on one level.
 */
 
 namespace quda
 {
+
+  struct MGParam;
+  class RNG;
 
   namespace multigrid_check
   {
@@ -150,6 +154,39 @@ namespace quda
        @return |Im(eta^dag A eta)| / |Re(eta^dag A eta)|
     */
     double normality(const Dirac &dirac, bool normal_op, const ColorSpinorField &eta, ColorSpinorField &tmp);
+
+    /**
+       @brief The outcome of one check in check_level
+    */
+    struct result {
+      std::string name;     /** Which check, e.g. "coarse span (L2 relative deviation)" */
+      double deviation = 0; /** The measured deviation */
+      double tol = 0;       /** The tolerance it is compared against */
+      bool required = true; /** Whether exceeding tol is a failure; if false it is diagnostic only */
+    };
+
+    /**
+       @brief Run the full sequence of consistency checks on one
+       multigrid level, using the checks above: the near-null vector
+       projector (aggregation only), the coarse span, the coarse
+       operator (where possible, see can_check_coarse_op), the coarse
+       preconditioned hopping terms (if the coarse level is
+       preconditioned), and the normality of the smoother and residual
+       operators.  All checks run; nothing is fatal here, the caller
+       decides what to do with the results.  Workspace is allocated
+       internally and released on return.
+       @param[in] param The level's parameters
+       @param[in] T The level's transfer operator
+       @param[in] residual The fine residual Dirac operator
+       @param[in] smoother The fine smoother Dirac operator
+       @param[in] coarse The coarse residual Dirac operator (a DiracCoarse)
+       @param[in] coarse_smoother The coarse smoother Dirac operator
+       (a DiracCoarsePC if the coarse level is preconditioned)
+       @param[in,out] rng Random number generator for the test vectors
+       @return The result of each check, in the order run
+    */
+    std::vector<result> check_level(const MGParam &param, const Transfer &T, const Dirac &residual,
+                                    const Dirac &smoother, const Dirac &coarse, const Dirac &coarse_smoother, RNG &rng);
 
   } // namespace multigrid_check
 

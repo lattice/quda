@@ -1,5 +1,7 @@
 #include <cmath>
 #include <multigrid_check.h>
+#include <multigrid.h>
+#include <random_quda.h>
 #include <blas_quda.h>
 #include <util_quda.h>
 
@@ -200,6 +202,117 @@ namespace quda
               "Normal operator test (eta^dag M^dag M eta): real=%e imag=%e, relative imaginary deviation=%e\n",
               (double)real(dot), (double)imag(dot), dev);
       return dev;
+    }
+
+    std::vector<result> check_level(const MGParam &param, const Transfer &T, const Dirac &residual,
+                                    const Dirac &smoother, const Dirac &coarse, const Dirac &coarse_smoother, RNG &rng)
+    {
+      const auto &mg_global = param.mg_global;
+      const auto *inv = mg_global.invert_param;
+
+      QudaPrecision prec = std::min(mg_global.precision_null[param.level], inv->cuda_prec_sloppy);
+      double tol = tolerance(prec);
+
+      std::vector<result> results;
+      auto record = [&](const std::string &name, double deviation, bool required = true) {
+        results.push_back({name, deviation, tol, required});
+      };
+
+      // workspace fields
+      ColorSpinorParam fine_param(param.B[0]);
+      fine_param.setPrecision(inv->cuda_prec_sloppy, QUDA_INVALID_PRECISION,
+                              fine_param.location == QUDA_CUDA_FIELD_LOCATION);
+      fine_param.gammaBasis
+        = (param.level > 0 || param.B[0].Nspin() == 1) ? QUDA_DEGRAND_ROSSI_GAMMA_BASIS : QUDA_UKQCD_GAMMA_BASIS;
+      std::vector<ColorSpinorField> fine(param.Nvec);
+      for (auto &f : fine) f = ColorSpinorField(fine_param);
+
+      ColorSpinorParam coarse_param(param.B[0].create_coarse(param.geoBlockSize, param.spinBlockSize, param.Nvec,
+                                                             inv->cuda_prec_sloppy, mg_global.location[param.level + 1]));
+      std::vector<ColorSpinorField> coarse_tmp(param.Nvec);
+      for (auto &c : coarse_tmp) c = ColorSpinorField(coarse_param);
+      ColorSpinorField x_coarse(coarse_param);
+      ColorSpinorField r_coarse(coarse_param);
+
+      auto &tmp1 = fine[0];
+      auto &tmp2 = fine[1];
+      auto &tmp_coarse = coarse_tmp[0];
+
+      // No need to check (projector) v_k for staggered case
+      if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) {
+        logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P P^\\dagger) v_k for %d vectors\n", param.Nvec);
+        auto dev = projector(T, param.B, fine, coarse_tmp);
+        for (auto i = 0u; i < dev.size(); i++) {
+          record("k=" + std::to_string(i) + " orthonormality (L2 relative deviation)", dev[i].l2);
+          record("k=" + std::to_string(i) + " orthonormality (max deviation)", dev[i].max);
+        }
+      }
+
+      {
+        logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P^\\dagger P) eta_c\n");
+        spinorNoise(x_coarse, rng, QUDA_NOISE_UNIFORM);
+        auto dev = restrict_prolong(T, x_coarse, tmp2, r_coarse);
+        record("coarse span (L2 relative deviation)", dev.l2);
+        record("coarse span (max deviation)", dev.max);
+      }
+
+      logQuda(QUDA_SUMMARIZE, "Checking 0 = (D_c - P^\\dagger D P) (native coarse operator to emulated operator)\n");
+      zero(tmp_coarse);
+      zero(r_coarse);
+      spinorNoise(tmp_coarse, rng, QUDA_NOISE_UNIFORM);
+
+      // the three-hop terms in ASQTAD can break the verification depending on how we're coarsening the operator
+      // and if the aggregate size is too small in a direction
+      std::string reason;
+      if (can_check_coarse_op(param.transfer_type, smoother.getDiracType(), mg_global.geo_block_size[param.level],
+                              &reason)) {
+        bool preconditioned
+          = param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE;
+        double delta_mu_factor = mg_global.mu_factor[param.level + 1] - mg_global.mu_factor[param.level];
+        if (std::fabs(delta_mu_factor) <= tol) delta_mu_factor = 0.0;
+
+        auto dev = coarse_op(T, *param.matResidual, smoother, static_cast<const DiracCoarse &>(coarse), preconditioned,
+                             param.level, delta_mu_factor, tmp_coarse, tmp1, tmp2, x_coarse, r_coarse);
+        record("coarse operator (L2 relative deviation)", dev.l2);
+        // the max deviation of the coarse operator is diagnostic only
+        record("coarse operator (max deviation)", dev.max, false);
+      } else {
+        logQuda(QUDA_VERBOSE, "Skipping the coarse operator check: %s\n", reason.c_str());
+        // put a non-trivial vector on the fine level for the normality checks below
+        T.P(tmp1, tmp_coarse);
+      }
+
+      // check the preconditioned operator construction on the lower level if applicable
+      bool coarse_preconditioned = (mg_global.coarse_grid_solution_type[param.level + 1] == QUDA_MATPC_SOLUTION
+                                    && mg_global.smoother_solve_type[param.level + 1] == QUDA_DIRECT_PC_SOLVE);
+      if (coarse_preconditioned) {
+        for (auto parity : {QUDA_EVEN_PARITY, QUDA_ODD_PARITY}) {
+          std::string name = parity == QUDA_EVEN_PARITY ? "Deo" : "Doe";
+          logQuda(QUDA_SUMMARIZE, "Checking %s of preconditioned operator 0 = \\hat{D}_c - A^{-1} D_c\n", name.c_str());
+          auto dev = coarse_pc_dslash(static_cast<const DiracCoarse &>(coarse),
+                                      static_cast<const DiracCoarsePC &>(coarse_smoother), tmp_coarse, x_coarse,
+                                      r_coarse, parity);
+          record("preconditioned " + name + " (L2 relative deviation)", dev.l2);
+          record("preconditioned " + name + " (max deviation)", dev.max);
+        }
+      }
+
+      // here we check that the Hermitian conjugate operator is working
+      // as expected for both the smoother and residual Dirac operators
+      if (param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE) {
+        logQuda(QUDA_SUMMARIZE, "Checking normality of preconditioned operator\n");
+        // if the outer op is the staggered op, just use M
+        record("smoother operator normality", normality(smoother, tmp2.Nspin() != 1, tmp1.Odd(), tmp2.Even()));
+      }
+
+      { // normal operator check for residual operator
+        logQuda(QUDA_SUMMARIZE, "Checking normality of residual operator\n");
+        // for the staggered preconditioned op, just use M
+        bool normal_op = tmp2.Nspin() != 1 || tmp2.SiteSubset() == QUDA_FULL_SITE_SUBSET;
+        record("residual operator normality", normality(residual, normal_op, tmp1, tmp2));
+      }
+
+      return results;
     }
 
   } // namespace multigrid_check
