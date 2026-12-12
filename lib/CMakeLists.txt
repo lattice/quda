@@ -23,7 +23,7 @@ set (QUDA_OBJS
   eig_iram.cpp eig_trlm.cpp eig_block_trlm.cpp
   eig_trlm_3d.cpp blas_3d.cu
   vector_io.cpp eigensolve_quda.cpp quda_arpack_interface.cpp
-  multigrid.cpp transfer.cpp block_orthogonalize.cpp
+  multigrid.cpp multigrid_check.cpp transfer.cpp block_orthogonalize.cpp
   prolongator.cpp restrictor.cpp staggered_prolong_restrict.cu
   gauge_phase.cu timer.cpp
   solver.cpp inv_bicgstab_quda.cpp inv_cg_quda.cpp inv_bicgstabl_quda.cpp
