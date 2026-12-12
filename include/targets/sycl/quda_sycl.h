@@ -1,15 +1,18 @@
 #pragma once
 
-#include <sycl/sycl.hpp>
-#include <cstddef>
-#include <sstream>
-#include <sycl/ext/oneapi/experimental/builtins.hpp>
-
 #include "shortvec.h"
 
 #define __host__
 #define __device__
 #define __forceinline__ __attribute__((always_inline)) inline
+
+#ifdef SYCL_LANGUAGE_VERSION
+
+#include <sycl/sycl.hpp>
+#include <sycl/ext/oneapi/experimental/builtins.hpp>
+#include <cstddef>
+#include <sstream>
+
 
 #define RANGE_X 2
 #define RANGE_Y 1
@@ -156,3 +159,5 @@ namespace quda
     unsigned int max_parameter_size();
   }
 } // namespace quda
+
+#endif // SYCL_LANGUAGE_VERSION

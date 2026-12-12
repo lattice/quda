@@ -218,7 +218,9 @@ endif()
 # add SYCL include and lib directories
 
 target_include_directories(quda PRIVATE ${CMAKE_SOURCE_DIR}/include/targets/sycl)
-target_include_directories(quda PUBLIC $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include/targets/sycl>
+target_include_directories(quda_cpp PRIVATE ${CMAKE_SOURCE_DIR}/include/targets/sycl)
+target_include_directories(quda PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include/targets/sycl>
+                                       $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include/targets/sycl>
                                        $<INSTALL_INTERFACE:include/targets/sycl>)
 
 add_subdirectory(targets/sycl)
