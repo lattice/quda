@@ -129,7 +129,7 @@ namespace quda
     if (size <= instantiated_nVec) {
       op(out, in, instantiated_nVec);
     } else {
-      // divide and conquer not supported for fields already in mma order
+      // packed (mma ordered) fields were handled above, so here we must have plain fields with one lane each
       if (in.size() != in.size_actual()) errorQuda("Unexpected sizes %lu != %lu", in.size(), in.size_actual());
       if (out.size() != out.size_actual()) errorQuda("Unexpected sizes %lu != %lu", out.size(), out.size_actual());
 
