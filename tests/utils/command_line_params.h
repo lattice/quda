@@ -310,6 +310,8 @@ extern bool unit_gauge;
 extern std::string gauge_input;
 extern double gauge_input_width;
 extern bool gauge_input_width_explicit;
+extern double gauge_heatbath_beta;
+extern int gauge_heatbath_steps;
 extern double gaussian_sigma;
 extern std::string gauge_outfile;
 extern int Nsrc;

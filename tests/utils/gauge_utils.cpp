@@ -2,6 +2,12 @@
 #include <quda.h>
 #include <gauge_field.h>
 #include <qio_field.h>
+#include <gauge_tools.h>
+#include <pgauge_monte.h>
+#include <random_quda.h>
+#include <comm_quda.h>
+#include <algorithm>
+#include <cstring>
 
 #include "command_line_params.h"
 #include "host_utils.h"
@@ -465,12 +471,81 @@ void constructGaussianSU3GaugeField(void *const *gauge, QudaPrecision precision,
   instantiate_host<ConstructGaussianSU3GaugeField>(precision, gauge, width);
 }
 
+void constructHeatbathGaugeField(void *const *gauge, const QudaGaugeParam &gauge_param, double beta, int steps,
+                                 unsigned long long seed)
+{
+  using namespace quda;
+  if (steps < 0) errorQuda("Invalid number of heatbath steps %d", steps);
+
+  // generate in the device precision (at least single), periodic and isotropic: the caller applies any
+  // boundary conditions, anisotropy or phases, as it would to a loaded field
+  QudaGaugeParam param = gauge_param;
+  param.t_boundary = QUDA_PERIODIC_T;
+  param.anisotropy = 1.0;
+  param.type = QUDA_WILSON_LINKS;
+  param.reconstruct = QUDA_RECONSTRUCT_NO;
+  QudaPrecision prec = std::max(gauge_param.cuda_prec, QUDA_SINGLE_PRECISION);
+
+  GaugeFieldParam device_param(param);
+  device_param.location = QUDA_CUDA_FIELD_LOCATION;
+  device_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  device_param.create = QUDA_NULL_FIELD_CREATE;
+  device_param.link_type = QUDA_WILSON_LINKS;
+  device_param.reconstruct = QUDA_RECONSTRUCT_NO;
+  device_param.setPrecision(prec, true);
+  GaugeField device(device_param);
+
+  // the heatbath updates an extended field, with a halo of 2 in each partitioned dimension
+  lat_dim_t R = {0, 0, 0, 0};
+  lat_dim_t x_ex;
+  for (int d = 0; d < 4; d++) {
+    if (comm_dim_partitioned(d)) R[d] = 2;
+    x_ex[d] = gauge_param.X[d] + 2 * R[d];
+  }
+  GaugeFieldParam extended_param(x_ex, prec, QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY,
+                                 QUDA_GHOST_EXCHANGE_EXTENDED);
+  extended_param.create = QUDA_ZERO_FIELD_CREATE;
+  extended_param.location = QUDA_CUDA_FIELD_LOCATION;
+  extended_param.order = device.Order();
+  extended_param.siteSubset = QUDA_FULL_SITE_SUBSET;
+  extended_param.t_boundary = QUDA_PERIODIC_T;
+  extended_param.nFace = 1;
+  for (int d = 0; d < 4; d++) extended_param.r[d] = R[d];
+  GaugeField extended(extended_param);
+
+  {
+    RNG rng(extended, seed);
+    InitGaugeField(extended, rng); // hot start
+    for (int step = 0; step < steps; step++) Monte(extended, rng, beta, 5, 5);
+    PGaugeExchangeFree();
+  }
+
+  auto plaq = plaquette(extended);
+  printfQuda("Heatbath gauge field: beta = %g, %d steps, plaquette = %e (spatial = %e, temporal = %e)\n", beta, steps,
+             plaq[0], plaq[1], plaq[2]);
+
+  copyExtendedGauge(device, extended, QUDA_CUDA_FIELD_LOCATION);
+
+  GaugeFieldParam host_param(param);
+  host_param.location = QUDA_CPU_FIELD_LOCATION;
+  host_param.order = QUDA_QDP_GAUGE_ORDER;
+  host_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  host_param.create = QUDA_NULL_FIELD_CREATE;
+  host_param.setPrecision(gauge_param.cpu_prec);
+  GaugeField host(host_param);
+  host.copy(device);
+
+  for (int d = 0; d < 4; d++)
+    std::memcpy(gauge[d], host.data(d), V * gauge_site_size * host_param.Precision());
+}
+
 const char *getGaugeInputStr(GaugeInputMode mode)
 {
   switch (mode) {
   case GaugeInputMode::HAAR: return "haar";
   case GaugeInputMode::UNIT: return "unit";
   case GaugeInputMode::GAUSSIAN_SU3: return "gaussian-su3";
+  case GaugeInputMode::HEATBATH: return "heatbath";
   case GaugeInputMode::LOAD: return "load";
   }
   errorQuda("Invalid gauge input mode %d", static_cast<int>(mode));
@@ -499,6 +574,8 @@ GaugeInputMode resolveGaugeInputMode(GaugeInputMode default_mode)
       mode = GaugeInputMode::UNIT;
     else if (gauge_input == "gaussian-su3")
       mode = GaugeInputMode::GAUSSIAN_SU3;
+    else if (gauge_input == "heatbath")
+      mode = GaugeInputMode::HEATBATH;
     else if (gauge_input == "load")
       mode = GaugeInputMode::LOAD;
 
@@ -535,6 +612,9 @@ void constructHostGaugeInputField(void *const *gauge, const QudaGaugeParam &gaug
   case GaugeInputMode::UNIT: constructIdentityGaugeField(gauge, gauge_param.cpu_prec); break;
   case GaugeInputMode::GAUSSIAN_SU3:
     constructGaussianSU3GaugeField(gauge, gauge_param.cpu_prec, gauge_input_width);
+    break;
+  case GaugeInputMode::HEATBATH:
+    constructHeatbathGaugeField(gauge, gauge_param, gauge_heatbath_beta, gauge_heatbath_steps);
     break;
   case GaugeInputMode::LOAD:
     logQuda(QUDA_VERBOSE, "Loading the gauge field in %s\n", latfile.c_str());

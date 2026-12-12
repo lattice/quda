@@ -124,20 +124,31 @@ void constructFatLongGaugeField(void *const *fatlink, void *const *longlink, Gau
 }
 
 void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, void **qdp_fatlink,
-                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu)
+                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu,
+                                      GaugeInputMode default_mode)
 {
   gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  // load a field WITHOUT PHASES
-  if (latfile.size() > 0) {
-    // load in the command line supplied gauge field using QIO and LIME
-    read_gauge_field(latfile.c_str(), qdp_inlink, gauge_param.cpu_prec, gauge_param.X, argc, argv);
+  auto mode = resolveGaugeInputMode(default_mode);
+  bool generated = mode == GaugeInputMode::HEATBATH || mode == GaugeInputMode::GAUSSIAN_SU3;
+
+  // load or generate a field WITHOUT PHASES
+  if (latfile.size() > 0 || generated) {
+    if (mode == GaugeInputMode::HEATBATH) {
+      constructHeatbathGaugeField(qdp_inlink, gauge_param, gauge_heatbath_beta, gauge_heatbath_steps);
+    } else if (mode == GaugeInputMode::GAUSSIAN_SU3) {
+      constructGaussianSU3GaugeField(qdp_inlink, gauge_param.cpu_prec, gauge_input_width);
+    } else {
+      // load in the command line supplied gauge field using QIO and LIME
+      read_gauge_field(latfile.c_str(), qdp_inlink, gauge_param.cpu_prec, gauge_param.X, argc, argv);
+    }
     if (dslash_type != QUDA_LAPLACE_DSLASH) {
       applyGaugeFieldScaling_long(qdp_inlink, Vh, gauge_param, QUDA_STAGGERED_DSLASH, gauge_param.cpu_prec);
     }
   } else {
-    GaugeFieldConstructionType construct_type
-      = (unit_gauge) ? GaugeFieldConstructionType::UNIT_GAUGE : GaugeFieldConstructionType::RANDOM_GAUGE;
+    GaugeFieldConstructionType construct_type = (mode == GaugeInputMode::UNIT) ?
+      GaugeFieldConstructionType::UNIT_GAUGE :
+      GaugeFieldConstructionType::RANDOM_GAUGE;
     if (dslash_type == QUDA_LAPLACE_DSLASH) {
       constructQudaGaugeField(qdp_inlink, construct_type, gauge_param, gauge_param.cpu_prec);
     } else {

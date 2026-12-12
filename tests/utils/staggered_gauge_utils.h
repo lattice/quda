@@ -1,6 +1,7 @@
 #pragma once
 #include <quda_internal.h>
 #include <color_spinor_field.h>
+#include "gauge_utils.h"
 
 extern int Z[4];
 extern int Vh;
@@ -8,8 +9,24 @@ extern int V;
 
 void setDims(int *);
 
+/**
+ * @brief Construct the host staggered links: the thin links (loaded, generated or unit/random), and from them the
+ * fat and long links
+ *
+ * @param[out] qdp_inlink Thin links, without phases
+ * @param[out] qdp_longlink Long links
+ * @param[out] qdp_fatlink Fat links
+ * @param[in,out] gauge_param Gauge parameters
+ * @param[in] argc Command-line argument count, used when loading a file
+ * @param[in] argv Command-line arguments, used when loading a file
+ * @param[in] compute_on_gpu Whether to compute the fat and long links on the GPU
+ * @param[in] default_mode Gauge input mode used when none is requested on the command line.  Generated modes
+ * (heatbath, gaussian-su3) produce thin links that are treated like a loaded field; otherwise the legacy
+ * --load-gauge / --unit-gauge selection applies.
+ */
 void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, void **qdp_fatlink,
-                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu);
+                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu,
+                                      GaugeInputMode default_mode = GaugeInputMode::HAAR);
 
 // Wrap everything for the GPU construction of fat/long links here
 void computeHISQLinksGPU(void **qdp_fatlink, void **qdp_longlink, void **qdp_fatlink_eps, void **qdp_longlink_eps,
