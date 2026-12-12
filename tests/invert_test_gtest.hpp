@@ -140,7 +140,7 @@ TEST_P(InvertTest, verify)
   tol_hq *= (1 + log(quda::comm_size()) / log(dof));
 
   // needed for MultiShiftEvenOdd/InvertTest.verify/double_half_cg_mat_pc_dag_mat_pc_normop_pc_shift10_solution_accumulator_pipeline8_l2 on SYCL CPU
-  tol *= 1.1;
+  //tol *= 1.1;
 
   // account for distance preconditioning error since cosh * 1//cosh != 1.0 (assume 1 ulp error per dof)
   if (distance_pc_alpha0 != 0.0 && distance_pc_t0 >= 0) {

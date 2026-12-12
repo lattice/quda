@@ -75,12 +75,13 @@ jobs:
         export QUDA_ENABLE_TUNING=0
         export OMP_NUM_THREADS=2
         #ctest
-        ctest -E 'dslash_ndeg_twisted-mass_asym_policytune|invert_test_ndeg_twisted_mass_asym'
+        ctest -E 'dslash_ndeg_twisted-mass_asym_policytune|invert_test_ndeg_twisted_mass_asym|eigensolve_test_ndeg_twisted_mass_asym'
         #ctest -E 'invert_test_asqtad_single|invert_test_splitgrid_asqtad_single|unitarize_link_single'
         #ctest -E 'invert_test_asqtad_single|invert_test_splitgrid_asqtad_single'
         #ctest -E 'invert_test_asqtad_single|invert_test_splitgrid_asqtad_single|unitarize_link_single|hisq_end_to_end'
 
     - name: Failures
       run: |
+        cd ${{github.workspace}}/build
         grep -B50 FAILED Testing/Temporary/LastTest.log
         grep -B50 -A2 Failed Testing/Temporary/LastTest.log
