@@ -1151,6 +1151,17 @@ namespace quda
 
     ColorSpinorParam csParam(b[0]);
     auto r = getFieldTmp<ColorSpinorField>(presmoother ? b.size() : 0, csParam);
+    if (presmoother && b[0].Nvec() > 1) {
+      // b is a set of packed (super) vectors, which can each have a different number of lanes
+      cvector_ref<ColorSpinorField> rv {r};
+      for (auto k = 0u; k < b.size(); k++) {
+        rv[k].Nvec_actual(b[k].Nvec_actual());
+        if (rv[k].SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+          rv[k].Even().Nvec_actual(b[k].Nvec_actual());
+          rv[k].Odd().Nvec_actual(b[k].Nvec_actual());
+        }
+      }
+    }
 
     // are we collapsing the MRHS system to super systems?
     auto collapse = param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
