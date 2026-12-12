@@ -55,6 +55,8 @@ namespace quda {
       init = true;
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
     } // init
+
+    update_nvec_actual(b, y, r, p, v, t, r_sloppy, r0, x_sloppy);
   }
 
   cvector_ref<const ColorSpinorField> BiCGstab::get_residual()

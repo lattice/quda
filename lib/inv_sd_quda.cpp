@@ -20,6 +20,8 @@ namespace quda {
       resize(Ar, b.size(), QUDA_NULL_FIELD_CREATE, b[0]);
       init = true;
     }
+
+    update_nvec_actual(b, r, Ar);
   }
 
   cvector_ref<const ColorSpinorField> SD::get_residual()

@@ -42,6 +42,8 @@ namespace quda {
 
       init = true;
     }
+
+    update_nvec_actual(b, r, y, ArS, rS_old, rS, xS, xS_old, tmp);
   }
 
   /**

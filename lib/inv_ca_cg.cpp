@@ -75,6 +75,8 @@ namespace quda
 
       init = true;
     } // init
+
+    update_nvec_actual(b, r, AS, Q, AQ, Qtmp, S);
   }
 
   // template!

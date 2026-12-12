@@ -463,6 +463,8 @@ namespace quda {
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
       init = true;
     }
+
+    update_nvec_actual(b, r_full, y, x_sloppy, r0, temp, r, u);
   }
 
   void BiCGstabL::operator()(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b)

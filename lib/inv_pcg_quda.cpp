@@ -96,6 +96,8 @@ namespace quda
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
       init = true;
     }
+
+    update_nvec_actual(b, r, y, Ap, x_sloppy, r_sloppy, minvr_sloppy, r_pre, minvr_pre);
   }
 
   void PCG::solve_and_collect(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,

@@ -51,6 +51,8 @@ namespace quda
 
       init = true;
     } // init
+
+    update_nvec_actual(b, r, Ar, x_sloppy, r_sloppy);
   }
 
   cvector_ref<const ColorSpinorField> MR::get_residual()
