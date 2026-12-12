@@ -785,7 +785,7 @@ namespace quda
       auto max_deviation = blas::max_deviation(param.B, fine_tmp);
       auto deviation = xmyNorm(param.B, fine_tmp);
       auto coarse_norm = norm2(coarse_tmp);
-      auto fine_norm = norm2(coarse_tmp);
+      auto fine_norm = norm2(fine_tmp);
       for (auto i = 0; i < param.Nvec; i++) {
         auto l2_deviation = sqrt(deviation[i]) / B_norm[i];
         logQuda(
