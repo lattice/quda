@@ -273,8 +273,8 @@ namespace quda
     mg_param.n_level = mg_levels; // set from file
 
     // QUDA_MILC_MG_COLLAPSE_MRHS is a comma separated list of levels (e.g., "1,2") on which to opt in to collapsed MRHS
-    // fields.  Collapsing level i (i > 0) requires the MMA dslash on level i and the MMA transfer on level i - 1, which
-    // we enable here.  By default (unset) we make no change.
+    // fields.  Collapsing level i (i > 0) requires the MMA dslash on level i and the MMA transfer on level i - 1 (and on
+    // level i if it is not the coarsest), which we enable here.  By default (unset) we make no change.
     std::array<bool, QUDA_MAX_MG_LEVEL> collapse_env = {};
     if (const char *env = getenv("QUDA_MILC_MG_COLLAPSE_MRHS")) {
       std::stringstream ss(env);
@@ -316,6 +316,8 @@ namespace quda
       if (collapse_env[i]) {
         if (input_struct.dslash_use_mma[i]) {
           mg_param.transfer_use_mma[i - 1] = QUDA_BOOLEAN_TRUE;
+          // a collapsed level that is not the coarsest restricts packed fields, which needs the MMA transfer
+          if (i < mg_param.n_level - 1) mg_param.transfer_use_mma[i] = QUDA_BOOLEAN_TRUE;
           mg_param.collapse_mrhs[i] = true;
         } else {
           warningQuda("QUDA_MILC_MG_COLLAPSE_MRHS requested level %d but the MMA dslash is not enabled on it (use_mma)", i);
