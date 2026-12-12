@@ -180,6 +180,23 @@ if(QUDA_MULTIGRID)
   quda_checkbuildtest(multigrid_evolve_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS multigrid_evolve_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  if(QUDA_DIRAC_WILSON
+     OR QUDA_DIRAC_CLOVER
+     OR QUDA_DIRAC_TWISTED_MASS
+     OR QUDA_DIRAC_TWISTED_CLOVER)
+    add_executable(multigrid_test multigrid_test.cpp)
+    target_link_libraries(multigrid_test ${TEST_LIBS})
+    quda_checkbuildtest(multigrid_test QUDA_BUILD_ALL_TESTS)
+    install(TARGETS multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+
+  if(QUDA_DIRAC_STAGGERED)
+    add_executable(staggered_multigrid_test staggered_multigrid_test.cpp)
+    target_link_libraries(staggered_multigrid_test ${TEST_LIBS})
+    quda_checkbuildtest(staggered_multigrid_test QUDA_BUILD_ALL_TESTS)
+    install(TARGETS staggered_multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+
 endif()
 
 if(QUDA_BUILD_NATIVE_LAPACK)
@@ -1746,3 +1763,24 @@ endif()
 add_test(NAME tune_test
          COMMAND  ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:tune_test> ${MPIEXEC_POSTFLAGS}
                    --gtest_output=xml:tune_test.xml)
+
+# Multigrid tests: the default configurations use 24 null-space vectors on the aggregation levels, and need a
+# double/single precision pair, so only register them when the build instantiates those
+if(QUDA_MULTIGRID AND double_prec AND single_prec)
+  string(REPLACE "," ";" MG_TEST_NVEC_LIST "${QUDA_MULTIGRID_NVEC_LIST}")
+  if("24" IN_LIST MG_TEST_NVEC_LIST)
+    if(QUDA_DIRAC_WILSON)
+      add_test(NAME multigrid_test_wilson
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type wilson
+        --gtest_output=xml:multigrid_test_wilson.xml)
+    endif()
+
+    if(QUDA_DIRAC_STAGGERED)
+      add_test(NAME multigrid_test_staggered
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type asqtad
+        --gtest_output=xml:multigrid_test_staggered.xml)
+    endif()
+  endif()
+endif()
