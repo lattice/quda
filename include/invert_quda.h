@@ -376,12 +376,14 @@ namespace quda {
       if (madwf_param.madwf_param_load) madwf_param.madwf_param_infile = std::string(param.madwf_param_infile);
       if (madwf_param.madwf_param_save) madwf_param.madwf_param_outfile = std::string(param.madwf_param_outfile);
 
-      // The decomposition the interface requests (QudaInvertParam::dd, see
-      // @ref domain_decomposition).  Unless there is none it defines the
-      // decomposition of the solvers, and the legacy description that follows is
-      // derived from it, so that both describe the same decomposition for the
-      // rest of the code.  The two descriptions must not be mixed.
-      dd = quda::dd_param(param.dd);
+      // The decomposition the interface requests (QudaInvertParam::dd or, if it is
+      // switched on, the block-local request of QudaInvertParam::dd_enable; both
+      // are turned into a QudaDDParam by dd_request, see @ref
+      // domain_decomposition).  Unless there is none it defines the decomposition
+      // of the solvers, and the legacy description that follows is derived from it,
+      // so that both describe the same decomposition for the rest of the code.  The
+      // two descriptions must not be mixed.
+      dd = quda::dd_param(quda::dd_request(param));
       if (dd.type != QUDA_DD_NO && param.schwarz_blocks != 0)
         errorQuda("QudaInvertParam::dd and the legacy schwarz_blocks = %d describe different domain decompositions "
                   "(use one of the two)",

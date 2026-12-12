@@ -472,6 +472,53 @@ extern "C" {
         dslashMultiSrcQuda reject that combination). */
     QudaDDParam dd;
 
+    /** The block-local red-black decomposition of the operator: the shorthand the
+        domain-decomposed operators of the qcd library request (see
+        @ref domain_decomposition), which the other members of this struct describe
+        in full.  With dd_enable set (non-zero) the operator reads its input in the
+        blocks of one colour and writes its output in the blocks of one colour
+        (see QudaDomainDecompositionColor) and the hopping between the blocks of
+        the two colours is switched off, so that the blocks are independent, i.e.
+        the operator is the one of the block-local (Schwarz) problem: the links
+        that connect two different blocks are effectively dropped.  A site is red
+        if the sum of its global block indices is even and black otherwise, and the
+        sites outside the colour of the result are zero.
+
+        The request replaces the one of QudaInvertParam::dd above, i.e. with
+        dd_enable set that member is ignored, and it is applied by the same entry
+        points (dslashQuda, dslashMultiSrcQuda, MatQuda, MatDagMatQuda and
+        projectDDQuda) and, like it, by the solvers: QudaInvertParam::dd can only
+        describe one domain, while the colour pair selects the colour of the input
+        and of the output separately (QUDA_DD_COLOR_RED_RED, the default, uses the
+        red blocks for both).  The two are the same decomposition, e.g. for
+        QUDA_DD_COLOR_RED_RED
+
+          QudaInvertParam::dd.type             = QUDA_DD_RED_BLACK
+          QudaInvertParam::dd.block_dim        = dd_block_size
+          QudaInvertParam::dd.red_active       = QUDA_BOOLEAN_TRUE
+          QudaInvertParam::dd.black_active     = QUDA_BOOLEAN_FALSE
+          QudaInvertParam::dd.no_block_hopping = QUDA_BOOLEAN_TRUE
+
+        and the colour of the output instead of red_active for the output field;
+        like every other member of the struct the setting stays in effect until it
+        is changed again.  */
+    int dd_enable;
+
+    /** The block size of the block-local decomposition (QudaInvertParam::dd_enable)
+        per direction, in the QUDA order x, y, z, t.  A zero entry means that the
+        direction is not decomposed, i.e. it is a single, fully connected block;
+        every entry has to divide the corresponding global lattice extent (see the
+        constraint DDParam::check verifies for QudaDDParam::block_dim).  Ignored if
+        dd_enable is zero.  */
+    int dd_block_size[QUDA_MAX_DIM];
+
+    /** The colours of the input and of the output of the block-local decomposition
+        (QudaInvertParam::dd_enable), see QudaDomainDecompositionColor: the first
+        colour of the pair is the one of the blocks the input is read from and the
+        second the one of the blocks the output is written to.  Ignored if
+        dd_enable is zero.  */
+    QudaDomainDecompositionColor dd_color;
+
     /**
      * The following parameters are the ones used to perform the adaptive MADWF in MSPCG
      * See section 3.3 of [arXiv:2104.05615]

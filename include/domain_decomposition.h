@@ -672,6 +672,93 @@ namespace quda
   }
 
   /**
+     @brief The decomposition an interface call acts on: the request of
+     QudaInvertParam::dd or, if it is switched on, the block-local red-black request
+     of QudaInvertParam::dd_enable (see the two descriptions in quda.h and
+     @ref domain_decomposition).
+
+     The block-local request is the shorthand the domain-decomposed operators of
+     the qcd library use (see _setQudaDD of that library): the block size is
+     dd_block_size, the hopping between the blocks of the two colours is switched
+     off (so that the blocks are independent, i.e. the operator is the one of the
+     block-local, Schwarz, problem) and both block colours are part of the
+     decomposition, since which of them the input is read from and the output is
+     written to is a property of the two fields of the call and not of the request
+     itself (QudaDDParam describes one domain, see dd_field_request).
+
+     The block-local request therefore describes the same decomposition as a
+     QudaDDParam with `type = QUDA_DD_RED_BLACK`, `block_dim = dd_block_size`,
+     `no_block_hopping = QUDA_BOOLEAN_TRUE` and both block colours active, which is
+     what the solvers act on; the operators additionally restrict the input and the
+     output to the two colours of dd_color (see dd_field_request).
+
+     @param[in] param Parameters of the call
+     @return The request of the call, as a QudaDDParam (the default request, i.e.
+             no decomposition, if neither member requests one)
+   */
+  inline QudaDDParam dd_request(const QudaInvertParam &param)
+  {
+    if (!param.dd_enable) return param.dd; // no block-local request: QudaInvertParam::dd
+
+    // the block sizes of the block-local request: the same checks the interface
+    // applies to QudaDDParam::block_dim, but named after the members that carry
+    // them here, so that a request without a block size is rejected with the
+    // member that is missing
+    bool decomposed = false;
+    for (int i = 0; i < QUDA_MAX_DIM; i++) {
+      if (param.dd_block_size[i] < 0)
+        errorQuda("Invalid QudaInvertParam::dd_block_size[%d] = %d (must be non-negative)", i, param.dd_block_size[i]);
+      decomposed = decomposed || param.dd_block_size[i] > 0;
+    }
+    if (!decomposed)
+      errorQuda("QudaInvertParam::dd_enable is set, but QudaInvertParam::dd_block_size has no positive entry (a "
+                "block-local decomposition needs a block size)");
+    if (param.dd_color != QUDA_DD_COLOR_RED_RED && param.dd_color != QUDA_DD_COLOR_RED_BLACK
+        && param.dd_color != QUDA_DD_COLOR_BLACK_RED && param.dd_color != QUDA_DD_COLOR_BLACK_BLACK)
+      errorQuda("Invalid QudaInvertParam::dd_color %d (see QudaDomainDecompositionColor)",
+                static_cast<int>(param.dd_color));
+
+    QudaDDParam out = {};
+    out.type = QUDA_DD_RED_BLACK;
+    for (int i = 0; i < QUDA_MAX_DIM; i++) out.block_dim[i] = param.dd_block_size[i];
+    // both colours are part of the decomposition: which of them the input comes
+    // from and the output goes to is selected per field (see dd_field_request)
+    out.red_active = QUDA_BOOLEAN_TRUE;
+    out.black_active = QUDA_BOOLEAN_TRUE;
+    // the block-local operator: the hopping between the blocks of the two colours
+    // is switched off, so that the blocks are independent (see DDRedBlack)
+    out.no_block_hopping = QUDA_BOOLEAN_TRUE;
+    return out;
+  }
+
+  /**
+     @brief The decomposition of one field of an interface call, i.e. dd_request()
+     restricted to the blocks of the colour that field has (see
+     QudaDomainDecompositionColor): the input is read in the blocks of the first
+     colour of the pair and the output is written in the blocks of the second, so
+     that the same-colour pairs act on the blocks of that colour only.
+
+     A request of QudaInvertParam::dd describes one decomposition, which both the
+     input and the output carry, so it is returned unchanged; only the block-local
+     request of QudaInvertParam::dd_enable has a colour per field.
+
+     @param[in] param Parameters of the call
+     @param[in] input Whether the field is the input (true) or the output (false)
+     @return The request of the field (the default request for no request)
+   */
+  inline QudaDDParam dd_field_request(const QudaInvertParam &param, bool input)
+  {
+    QudaDDParam out = dd_request(param);
+    if (!param.dd_enable) return out; // one decomposition for both fields
+
+    const bool red = input ? (param.dd_color == QUDA_DD_COLOR_RED_RED || param.dd_color == QUDA_DD_COLOR_RED_BLACK) :
+                             (param.dd_color == QUDA_DD_COLOR_RED_RED || param.dd_color == QUDA_DD_COLOR_BLACK_RED);
+    out.red_active = red ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
+    out.black_active = red ? QUDA_BOOLEAN_FALSE : QUDA_BOOLEAN_TRUE;
+    return out;
+  }
+
+  /**
      @brief The decomposition request (QudaDDParam) of a block-Schwarz
      decomposition whose type is selected explicitly.
 

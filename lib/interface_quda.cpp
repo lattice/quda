@@ -77,6 +77,30 @@ static bool redundant_comms = false;
 
 #include <blas_lapack.h>
 
+/**
+   @brief Set the decomposition of one field of an operator call (see the request
+   helpers in domain_decomposition.h).
+
+   QudaInvertParam::dd describes one decomposition, which both the input and the
+   output of a call carry (it is set on the field parameters, see dd_param), while
+   the block-local request of QudaInvertParam::dd_enable names the colour per
+   field: the input is read in the blocks of the first colour of
+   QudaInvertParam::dd_color and the output is written in the blocks of the second
+   (see QudaDomainDecompositionColor).  The decomposition is set on the field
+   where it is created, so that a copy into it already projects onto the domain it
+   describes, i.e. the sites outside of it are zero (see
+   ColorSpinorField::projectDD).
+
+   @param[in,out] field Field of the call; its decomposition is set
+   @param[in] param Parameters of the call
+   @param[in] input Whether @a field is the input (true) or the output (false)
+ */
+static void set_dd_field(ColorSpinorField &field, const QudaInvertParam &param, bool input)
+{
+  if (!param.dd_enable) return; // one decomposition for both fields (cudaParam.dd)
+  field.DD(quda::dd_param(quda::dd_field_request(param, input)));
+}
+
 GaugeField *gaugePrecise = nullptr;
 GaugeField *gaugeSloppy = nullptr;
 GaugeField *gaugePrecondition = nullptr;
@@ -1943,9 +1967,10 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
   ColorSpinorField in_h(cpuParam);
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
   // the operator acts on the active domain of the decomposition the parameters
-  // request (see QudaInvertParam::dd): the fields of the operation carry it.  A
-  // request for no decomposition (the default) leaves them as they are.
-  cudaParam.dd = quda::dd_param(inv_param->dd);
+  // request (QudaInvertParam::dd, or the block-local request of
+  // QudaInvertParam::dd_enable): the fields of the operation carry it.  A request
+  // for no decomposition (the default) leaves them as they are.
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
 
   cpuParam.v = h_out;
   cpuParam.location = inv_param->output_location;
@@ -1953,6 +1978,9 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
 
   ColorSpinorField in(cudaParam);
   ColorSpinorField out(cudaParam);
+  // the colours of the input and of the output of a block-local request
+  set_dd_field(in, *inv_param, true);
+  set_dd_field(out, *inv_param, false);
 
   bool pc = true;
   DiracParam diracParam;
@@ -2024,8 +2052,11 @@ void projectDDQuda(void *h_in, QudaInvertParam *inv_param)
   ColorSpinorParam cpuParam(h_in, *inv_param, gauge.X(), pc, inv_param->input_location);
   ColorSpinorField in_h(cpuParam);
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
-  cudaParam.dd = quda::dd_param(inv_param->dd);
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
   ColorSpinorField in(cudaParam);
+  // the field is the input of an operation, so a block-local request projects it
+  // onto the blocks of the colour its first colour names
+  set_dd_field(in, *inv_param, true);
 
   in = in_h;
 
@@ -2482,9 +2513,12 @@ void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
 
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
   // the operator acts on the active domain of the decomposition the parameters
-  // request (see QudaInvertParam::dd), if any, so both fields carry it
-  cudaParam.dd = quda::dd_param(inv_param->dd);
+  // request (QudaInvertParam::dd, or the block-local request of
+  // QudaInvertParam::dd_enable), if any, so both fields carry it
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
   ColorSpinorField in(cudaParam);
+  // the colours of the input and of the output of a block-local request
+  set_dd_field(in, *inv_param, true);
   in = in_h;
 
   logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
@@ -2492,6 +2526,7 @@ void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   cudaParam.create = QUDA_NULL_FIELD_CREATE;
   cudaParam.location = QUDA_CUDA_FIELD_LOCATION;
   ColorSpinorField out(cudaParam);
+  set_dd_field(out, *inv_param, false);
 
   DiracParam diracParam;
   setDiracParam(diracParam, inv_param, pc);
@@ -2549,15 +2584,19 @@ void MatDagMatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
 
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
   // the operator acts on the active domain of the decomposition the parameters
-  // request (see QudaInvertParam::dd), if any, so both fields carry it
-  cudaParam.dd = quda::dd_param(inv_param->dd);
+  // request (QudaInvertParam::dd, or the block-local request of
+  // QudaInvertParam::dd_enable), if any, so both fields carry it
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
   ColorSpinorField in(cudaParam);
+  // the colours of the input and of the output of a block-local request
+  set_dd_field(in, *inv_param, true);
   in = in_h;
 
   logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
 
   cudaParam.create = QUDA_NULL_FIELD_CREATE;
   ColorSpinorField out(cudaParam);
+  set_dd_field(out, *inv_param, false);
 
   //  double kappa = inv_param->kappa;
   //  if (inv_param->dirac_order == QUDA_CPS_WILSON_DIRAC_ORDER) kappa *= gaugePrecise->anisotropy;
@@ -3535,8 +3574,11 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
   // (DDParam::check verifies the block sizes against it), so it cannot be
   // re-distributed over the sub-partitions of a split-grid solve: the
   // decomposition of the sub-partition geometry would not be the requested one.
-  if (num_sub_partition != 1 && quda::dd_param(param->dd).type != QUDA_DD_NO)
-    errorQuda("A domain decomposition (QudaInvertParam::dd) cannot be combined with split-grid");
+  // The block-local request (QudaInvertParam::dd_enable) is such a decomposition,
+  // so it is rejected here in the same way.
+  if (num_sub_partition != 1 && quda::dd_request(*param).type != QUDA_DD_NO)
+    errorQuda("A domain decomposition (QudaInvertParam::dd, or the block-local request of "
+              "QudaInvertParam::dd_enable) cannot be combined with split-grid");
 
   checkInvertParam(param, _hp_x[0], _hp_b[0]);
 

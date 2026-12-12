@@ -666,6 +666,26 @@ typedef enum QudaDDTimeCase_s {
   QUDA_DD_TIME_CASE_INVALID = QUDA_INVALID_ENUM
 } QudaDDTimeCase;
 
+/** The colour selection of the red-black domain decomposition of the block-local
+    request (QudaInvertParam::dd_enable together with QudaInvertParam::dd_color,
+    see @ref domain_decomposition): the decomposition splits the lattice into
+    blocks (QudaInvertParam::dd_block_size) and colours these blocks like a
+    checkerboard, i.e. a site is red if the sum of its global block indices is
+    even and black otherwise (see the block_parity of the red-black DD in
+    domain_decomposition_helper.cuh).  The colour pair names the colour of the
+    input (the first) and of the output (the second) of the operator: the operator
+    reads its input in the blocks of the first and writes its output in the blocks
+    of the second colour, and the hopping between the blocks of the two colours is
+    switched off (see QudaDDParam::no_block_hopping), so that the blocks the
+    operator acts on are independent. */
+typedef enum QudaDomainDecompositionColor_s {
+  QUDA_DD_COLOR_RED_RED,     // input and output in the red blocks
+  QUDA_DD_COLOR_RED_BLACK,   // input in the red blocks, output in the black ones
+  QUDA_DD_COLOR_BLACK_RED,   // input in the black blocks, output in the red ones
+  QUDA_DD_COLOR_BLACK_BLACK, // input and output in the black blocks
+  QUDA_DD_COLOR_INVALID = QUDA_INVALID_ENUM
+} QudaDomainDecompositionColor;
+
 typedef enum QudaWFlowStepType_s {
   WFLOW_STEP_W1,
   WFLOW_STEP_W2,

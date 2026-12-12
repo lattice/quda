@@ -656,6 +656,29 @@ void printQudaInvertParam(QudaInvertParam *param) {
   quda::check_dd_param(param->dd);
 #endif
 
+  // The block-local request of the red-black decomposition (QudaInvertParam::
+  // dd_enable, see the members in quda.h and @ref domain_decomposition), the
+  // shorthand the domain-decomposed operators of the qcd library use.  The values
+  // newQudaInvertParam() sets (dd_enable = 0, dd_block_size = 4 and
+  // dd_color = QUDA_DD_COLOR_RED_RED) are legal settings: an application that does
+  // not use the block-local decomposition keeps them and then acts on the request
+  // of QudaInvertParam::dd, and 4 is the default block size of the domain
+  // decomposition tests in tests/.  They can therefore not serve as the "the
+  // application has not set this parameter" markers of the CHECK_PARAM pass (a
+  // solve with the decomposition switched off could then never pass the check);
+  // they are validated where they are turned into a request instead (see
+  // dd_request in domain_decomposition.h), which every pass that uses them goes
+  // through.
+#if defined INIT_PARAM
+  P(dd_enable, 0);
+  for (int i = 0; i < QUDA_MAX_DIM; i++) P(dd_block_size[i], 4);
+  P(dd_color, QUDA_DD_COLOR_RED_RED);
+#elif defined PRINT_PARAM
+  P(dd_enable, 0);
+  for (int i = 0; i < QUDA_MAX_DIM; i++) P(dd_block_size[i], 0);
+  P(dd_color, 0);
+#endif
+
 #ifndef INIT_PARAM
   if (param->accelerator_type_precondition == QUDA_MADWF_ACCELERATOR) {
 #endif

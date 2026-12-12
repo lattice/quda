@@ -312,6 +312,16 @@ module quda_fortran
      QudaBoolean :: dd_black_active
      QudaBoolean :: dd_no_block_hopping
      QudaBoolean :: dd_no_spatial_hopping
+     ! The block-local request of the red-black decomposition, the shorthand the
+     ! domain-decomposed operators of the qcd library use (QudaInvertParam::
+     ! dd_enable in quda.h): the block size per direction and the colours of the
+     ! input (the first) and of the output (the second), see
+     ! QudaDomainDecompositionColor
+     integer(4) :: dd_enable
+     integer(4), dimension(QUDA_MAX_DIM) :: dd_block_size
+     QudaDomainDecompositionColor :: dd_color
+
+
 
      ! The diagonal constant to suppress the low modes when performing 5D transfer
      real(8):: madwf_diagonal_suppressor

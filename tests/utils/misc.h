@@ -65,9 +65,8 @@ typedef enum QudaDomainDecompositionType_s {
   QUDA_DDBLOCK_HALFLOCALL,
   QUDA_DDBLOCK_HALFGLOBALL
 } QudaDomainDecompositionType;
-typedef enum QudaDomainDecompositionColor_s {
-  QUDA_DD_COLOR_RED_RED,
-  QUDA_DD_COLOR_RED_BLACK,
-  QUDA_DD_COLOR_BLACK_RED,
-  QUDA_DD_COLOR_BLACK_BLACK
-} QudaDomainDecompositionColor;
+
+// The colour selection of the red-black DD is part of the public interface (see
+// QudaDomainDecompositionColor in enum_quda.h and QudaInvertParam::dd_color), so
+// the tests use the enumeration the library defines.
+
