@@ -1,3 +1,4 @@
+#include <array>
 #include <memory>
 #include <algorithm>
 #include <tune_quda.h>

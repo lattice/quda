@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "block_orthogonalize_decl.hpp"
 #include <color_spinor_field.h>
 #include <uint_to_char.h>
