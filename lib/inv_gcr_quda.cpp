@@ -347,7 +347,7 @@ namespace quda {
 
       // update since n_krylov or maxiter reached, converged or reliable update required
       // note that the heavy quark residual will by definition only be checked every n_krylov steps
-      if (k == n_krylov || total_iter == param.maxiter || (r2[0] < stop[0] && !l2_converge)
+      if (k == n_krylov || total_iter == param.maxiter || (r2 < stop && !l2_converge)
           || sqrt(r2[0] / r2_old[0]) < param.delta) {
 
         // update the solution vector
