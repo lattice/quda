@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <blas_quda.h>
+#include <command_line_params.h>
 #include <color_spinor_field.h>
 #include <comm_quda.h>
 #include <dirac_quda.h>
@@ -437,6 +439,69 @@ namespace mg_test
                                            << "\"";
     return ::testing::AssertionSuccess() << text << " raised: " << what;
   }
+
+  /**
+     The command-line globals a named multigrid configuration (MultigridConfig, StaggeredMultigridConfig) may
+     change.  They are saved before, and restored after, each configuration, so configurations are independent of
+     each other and of the other tests, which run with the defaults and whatever the command line overrides.
+  */
+#define MG_TEST_CONFIG_GLOBALS(X)                                                                                      \
+  X(solve_type)                                                                                                        \
+  X(matpc_type)                                                                                                        \
+  X(niter)                                                                                                             \
+  X(mg_levels)                                                                                                         \
+  X(staggered_transfer_type)                                                                                           \
+  X(mg_allow_truncation)                                                                                               \
+  X(mg_staggered_kd_dagger_approximation)                                                                              \
+  X(geo_block_size)                                                                                                    \
+  X(nvec)                                                                                                              \
+  X(coarse_solve_type)                                                                                                 \
+  X(smoother_solve_type)                                                                                               \
+  X(smoother_type)                                                                                                     \
+  X(smoother_tol)                                                                                                      \
+  X(nu_pre)                                                                                                            \
+  X(nu_post)                                                                                                           \
+  X(mg_schwarz_type)                                                                                                   \
+  X(mg_schwarz_cycle)                                                                                                  \
+  X(setup_inv)                                                                                                         \
+  X(setup_tol)                                                                                                         \
+  X(setup_maxiter)                                                                                                     \
+  X(mg_setup_use_mma)                                                                                                  \
+  X(n_block_ortho)                                                                                                     \
+  X(coarse_solver)                                                                                                     \
+  X(coarse_solver_tol)                                                                                                 \
+  X(coarse_solver_maxiter)                                                                                             \
+  X(prec_precondition)                                                                                                 \
+  X(prec_null)                                                                                                         \
+  X(smoother_halo_prec)                                                                                                \
+  X(mg_eig)                                                                                                            \
+  X(mg_eig_n_ev)                                                                                                       \
+  X(mg_eig_n_kr)                                                                                                       \
+  X(mg_eig_tol)                                                                                                        \
+  X(mg_eig_max_restarts)                                                                                               \
+  X(mg_eig_use_poly_acc)                                                                                               \
+  X(mg_eig_use_normop)                                                                                                 \
+  X(mg_eig_use_dagger)
+
+  struct config_globals {
+#define MG_TEST_CONFIG_DECLARE(g) std::remove_reference_t<decltype(g)> g##_;
+    MG_TEST_CONFIG_GLOBALS(MG_TEST_CONFIG_DECLARE)
+#undef MG_TEST_CONFIG_DECLARE
+
+    void save()
+    {
+#define MG_TEST_CONFIG_SAVE(g) g##_ = g;
+      MG_TEST_CONFIG_GLOBALS(MG_TEST_CONFIG_SAVE)
+#undef MG_TEST_CONFIG_SAVE
+    }
+
+    void restore()
+    {
+#define MG_TEST_CONFIG_RESTORE(g) g = g##_;
+      MG_TEST_CONFIG_GLOBALS(MG_TEST_CONFIG_RESTORE)
+#undef MG_TEST_CONFIG_RESTORE
+    }
+  };
 
 } // namespace mg_test
 

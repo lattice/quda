@@ -1782,6 +1782,27 @@ if(QUDA_MULTIGRID AND double_prec AND single_prec)
         --gtest_output=xml:multigrid_test_wilson.xml)
     endif()
 
+    if(QUDA_DIRAC_CLOVER)
+      add_test(NAME multigrid_test_clover
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type clover
+        --gtest_output=xml:multigrid_test_clover.xml)
+    endif()
+
+    if(QUDA_DIRAC_TWISTED_MASS)
+      add_test(NAME multigrid_test_twisted_mass
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type twisted-mass
+        --gtest_output=xml:multigrid_test_twisted_mass.xml)
+    endif()
+
+    if(QUDA_DIRAC_TWISTED_CLOVER)
+      add_test(NAME multigrid_test_twisted_clover
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type twisted-clover
+        --gtest_output=xml:multigrid_test_twisted_clover.xml)
+    endif()
+
     if(QUDA_DIRAC_STAGGERED)
       add_test(NAME multigrid_test_staggered
         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}

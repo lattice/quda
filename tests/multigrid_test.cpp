@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <quda.h>
@@ -184,6 +186,79 @@ namespace
     }
   }
 
+  /**
+     @brief A named Wilson multigrid configuration: a change to the command-line globals, relative to the defaults
+     (set_default_params) and whatever the command line overrides
+  */
+  struct wilson_config {
+    std::string name;
+    std::function<void()> apply;
+  };
+
+  void PrintTo(const wilson_config &config, std::ostream *os) { *os << config.name; }
+
+  /**
+     @brief The configurations MultigridConfig tests, relative to the default three-level hierarchy, which solves
+     the even-even preconditioned system at every level, so restricts and prolongates a single parity throughout,
+     with even-odd preconditioned smoothers.  set_params derives each level's coarse_grid_solution_type from the
+     coarse (and outer) solve type: a direct solve restricts the full field, a preconditioned one a single parity.
+  */
+  std::vector<wilson_config> wilson_configs()
+  {
+    auto all_levels = [](auto &array, auto value) {
+      for (int i = 0; i < mg_levels; i++) array[i] = value;
+    };
+    auto coarse_levels = [](auto &array, auto value) {
+      for (int i = 1; i < mg_levels; i++) array[i] = value;
+    };
+
+    return {
+      // full outer solve and full smoothers throughout: full-field residual coarsening everywhere
+      {"outer_direct",
+       [=] {
+         solve_type = QUDA_DIRECT_SOLVE;
+         all_levels(coarse_solve_type, QUDA_DIRECT_SOLVE);
+         all_levels(smoother_solve_type, QUDA_DIRECT_SOLVE);
+       }},
+      // full outer solve with even-odd preconditioned smoothers: the full residual is reconstructed after the
+      // pre-smoother for restriction, and the correction projected back for the post-smoother
+      {"outer_direct_pc_smoother",
+       [=] {
+         solve_type = QUDA_DIRECT_SOLVE;
+         all_levels(coarse_solve_type, QUDA_DIRECT_SOLVE);
+       }},
+      // preconditioned outer solve, with full-field coarsening and even-odd smoothers on the coarse levels
+      {"coarse_direct", [=] { coarse_levels(coarse_solve_type, QUDA_DIRECT_SOLVE); }},
+      // preconditioned outer solve, with full-field coarsening and full smoothers on the coarse levels
+      {"coarse_direct_smoother_direct",
+       [=] {
+         coarse_levels(coarse_solve_type, QUDA_DIRECT_SOLVE);
+         coarse_levels(smoother_solve_type, QUDA_DIRECT_SOLVE);
+       }},
+      // the odd-odd preconditioned system, which changes the parity restricted on the fine level (the coarsening
+      // supports only the symmetric preconditioned systems)
+      {"matpc_odd", [] { matpc_type = QUDA_MATPC_ODD_ODD; }},
+      // communication-avoiding GCR smoothers
+      {"ca_gcr_smoother", [=] { all_levels(smoother_type, QUDA_CA_GCR_INVERTER); }},
+      // additive Schwarz smoothing on the coarse levels: the smoother operator does not communicate between ranks
+      {"coarse_schwarz", [=] { coarse_levels(mg_schwarz_type, QUDA_ADDITIVE_SCHWARZ); }},
+      // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
+      {"coarsest_deflation",
+       [] {
+         int c = mg_levels - 1;
+         mg_eig[c] = true;
+         nvec[c] = 16;
+         mg_eig_n_ev[c] = 18;
+         mg_eig_n_kr[c] = 48;
+         mg_eig_tol[c] = 1e-4;
+         mg_eig_max_restarts[c] = 1000;
+         mg_eig_use_poly_acc[c] = false;
+         mg_eig_use_normop[c] = true;
+         mg_eig_use_dagger[c] = false;
+       }},
+    };
+  }
+
 } // namespace
 
 /**
@@ -330,16 +405,30 @@ std::vector<size_t> batch_solve_sizes()
 }
 
 /**
+   @return The MultigridBatchSolve parameters: every MMA mode with every batch_solve_sizes source count, except a
+   single source without MMA, which is the single-source Converges test
+*/
+std::vector<batch_solve_param> batch_solve_params()
+{
+  std::vector<batch_solve_param> params;
+  for (auto mode : {mg_test::mma_mode::none, mg_test::mma_mode::mma, mg_test::mma_mode::collapse_coarsest,
+                    mg_test::mma_mode::collapse_all})
+    for (auto nsrc : batch_solve_sizes())
+      if (!(mode == mg_test::mma_mode::none && nsrc == 1)) params.emplace_back(mode, nsrc);
+  return params;
+}
+
+/**
    Solve one source, batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes), and
    one batch larger than twice the largest of them (see batch_solve_sizes), without MMA, with the MMA dslash and
    transfer, and with the sources collapsed onto packed fields on the coarsest level or on every level that allows it,
-   and verify each solution.  A single source must not be collapsed, whatever the parameters say, a batch one larger
-   than a multi-rhs size is split unevenly over two packed fields, and the largest batch over more than two.
+   and verify each solution (see batch_solve_params).  A single source must not be collapsed, whatever the parameters
+   say, a batch one larger than a multi-rhs size is split unevenly over two packed fields, and the largest batch over
+   more than two.
 */
 TEST_P(MultigridBatchSolve, Converges)
 {
   auto [mode, nsrc] = GetParam();
-  if (mode == mg_test::mma_mode::none && nsrc == 1) MG_TEST_SKIP("same as the single-source Converges test");
   if (mode != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
@@ -349,14 +438,50 @@ TEST_P(MultigridBatchSolve, Converges)
   solve_and_verify(mg.mg, nsrc);
 }
 
-INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve,
-                         ::testing::Combine(::testing::Values(mg_test::mma_mode::none, mg_test::mma_mode::mma,
-                                                              mg_test::mma_mode::collapse_coarsest,
-                                                              mg_test::mma_mode::collapse_all),
-                                            ::testing::ValuesIn(batch_solve_sizes())),
+INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve, ::testing::ValuesIn(batch_solve_params()),
                          [](const ::testing::TestParamInfo<batch_solve_param> &info) {
                            return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
                          });
+
+/**
+   Build and check the hierarchy, and solve a random source, for each of the Wilson multigrid configurations (see
+   wilson_configs): full and even-odd preconditioned outer, coarse and smoother solves, and so full-field and
+   single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, and coarsest-level deflation.
+*/
+class MultigridConfig : public ::testing::TestWithParam<wilson_config>
+{
+  mg_test::config_globals globals;
+
+protected:
+  void SetUp() override { globals.save(); }
+  void TearDown() override { globals.restore(); }
+};
+
+TEST_P(MultigridConfig, Converges)
+{
+  GetParam().apply();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_handle mg(mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+  solve_and_verify(mg.mg, 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridConfig, ::testing::ValuesIn(wilson_configs()),
+                         [](const ::testing::TestParamInfo<wilson_config> &info) { return info.param.name; });
+
+/**
+   A level that solves the preconditioned system (restricting a single parity) needs an even-odd preconditioned
+   smoother, so a full smoother there must be rejected.
+*/
+TEST(MultigridParams, PreconditionedCoarseRequiresPreconditionedSmoother)
+{
+  set_params();
+  mg_param.smoother_solve_type[0] = QUDA_DIRECT_SOLVE;
+  EXPECT_QUDA_ERROR(newMultigridQuda(&mg_param),
+                    "Cannot use preconditioned coarse grid solution without preconditioned smoother solve");
+}
 
 struct multigrid_test : quda_test {
   void add_command_line_group(std::shared_ptr<QUDAApp> app) const override

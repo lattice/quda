@@ -233,66 +233,6 @@ namespace
     inv_param.tol = tol;
   }
 
-
-  /**
-     The command-line globals a staggered_config may change.  They are saved before, and restored after, each
-     configuration, so configurations are independent of each other and of the command line's other tests.
-  */
-#define STAGGERED_CONFIG_GLOBALS(X)                                                                                    \
-  X(solve_type)                                                                                                        \
-  X(niter)                                                                                                             \
-  X(mg_levels)                                                                                                         \
-  X(staggered_transfer_type)                                                                                           \
-  X(mg_allow_truncation)                                                                                               \
-  X(mg_staggered_kd_dagger_approximation)                                                                              \
-  X(geo_block_size)                                                                                                    \
-  X(nvec)                                                                                                              \
-  X(coarse_solve_type)                                                                                                 \
-  X(smoother_solve_type)                                                                                               \
-  X(smoother_type)                                                                                                     \
-  X(smoother_tol)                                                                                                      \
-  X(nu_pre)                                                                                                            \
-  X(nu_post)                                                                                                           \
-  X(setup_inv)                                                                                                         \
-  X(setup_tol)                                                                                                         \
-  X(setup_maxiter)                                                                                                     \
-  X(mg_setup_use_mma)                                                                                                  \
-  X(n_block_ortho)                                                                                                     \
-  X(coarse_solver)                                                                                                     \
-  X(coarse_solver_tol)                                                                                                 \
-  X(coarse_solver_maxiter)                                                                                             \
-  X(prec_precondition)                                                                                                 \
-  X(prec_null)                                                                                                         \
-  X(smoother_halo_prec)                                                                                                \
-  X(mg_eig)                                                                                                            \
-  X(mg_eig_n_ev)                                                                                                       \
-  X(mg_eig_n_kr)                                                                                                       \
-  X(mg_eig_tol)                                                                                                        \
-  X(mg_eig_max_restarts)                                                                                               \
-  X(mg_eig_use_poly_acc)                                                                                               \
-  X(mg_eig_use_normop)                                                                                                 \
-  X(mg_eig_use_dagger)
-
-  struct config_globals {
-#define STAGGERED_CONFIG_DECLARE(g) std::remove_reference_t<decltype(g)> g##_;
-    STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_DECLARE)
-#undef STAGGERED_CONFIG_DECLARE
-
-    void save()
-    {
-#define STAGGERED_CONFIG_SAVE(g) g##_ = g;
-      STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_SAVE)
-#undef STAGGERED_CONFIG_SAVE
-    }
-
-    void restore()
-    {
-#define STAGGERED_CONFIG_RESTORE(g) g = g##_;
-      STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_RESTORE)
-#undef STAGGERED_CONFIG_RESTORE
-    }
-  };
-
   /**
      @brief A named staggered multigrid configuration: a change to the command-line globals, relative to the
      defaults (set_default_params) and whatever the command line overrides
@@ -343,7 +283,7 @@ namespace
      saves).  Single precision is used where the build enables it, else half.
   */
   struct typical_settings {
-    config_globals saved;
+    mg_test::config_globals saved;
     typical_settings()
     {
       saved.save();
@@ -606,7 +546,7 @@ INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve,
 */
 class StaggeredMultigridConfig : public ::testing::TestWithParam<staggered_config>
 {
-  config_globals globals;
+  mg_test::config_globals globals;
 
 protected:
   void SetUp() override { globals.save(); }
