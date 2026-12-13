@@ -83,6 +83,6 @@ jobs:
     - name: Failures
       run: |
         cd ${{github.workspace}}/build
-        ls -al
+        ls -al Testing
         #grep -B50 FAILED Testing/Temporary/LastTest.log
         #grep -B50 -A2 Failed Testing/Temporary/LastTest.log

@@ -30,6 +30,7 @@
 namespace quda
 {
 
+  inline __host__ __device__ int abs(const int a) { return ::abs(a); }
   inline __host__ __device__ float abs(const float a) { return fabsf(a); }
   inline __host__ __device__ double abs(const double a) { return ::fabs(a); }
 
