@@ -22,6 +22,38 @@
 namespace quda
 {
 
+  namespace
+  {
+    /**
+       @brief Unpack each field of a set of packed (MMA-ordered) fields into consecutive native-ordered fields, as
+       created by create_color_spinor_expand.  Fields that are not packed are references to the native set, so are
+       left alone.
+    */
+    void expand_packed(cvector_ref<const ColorSpinorField> &packed, cvector_ref<ColorSpinorField> &native)
+    {
+      size_t offset = 0;
+      for (auto k = 0u; k < packed.size(); k++) {
+        size_t n = packed[k].Nvec() > 1 ? packed[k].Nvec_actual() : 1;
+        BlockTransposeBackward(packed[k], {native.begin() + offset, native.begin() + offset + n});
+        offset += n;
+      }
+    }
+
+    /**
+       @brief Pack consecutive native-ordered fields into each field of a set of packed fields: the inverse of
+       expand_packed
+    */
+    void collapse_packed(cvector_ref<ColorSpinorField> &packed, cvector_ref<const ColorSpinorField> &native)
+    {
+      size_t offset = 0;
+      for (auto k = 0u; k < packed.size(); k++) {
+        size_t n = packed[k].Nvec() > 1 ? packed[k].Nvec_actual() : 1;
+        BlockTransposeForward(packed[k], {native.begin() + offset, native.begin() + offset + n});
+        offset += n;
+      }
+    }
+  } // namespace
+
   // Eigensolver class
   //-----------------------------------------------------------------------------
   EigenSolver::EigenSolver(const DiracMatrix &mat, QudaEigParam *eig_param) : mat(mat), eig_param(eig_param)
@@ -575,8 +607,8 @@ namespace quda
     // Deflation cannot be done directly on collapsed vectors so we need to expand these
     auto src = create_color_spinor_expand(src_, evecs.Ncolor());
     auto sol = create_color_spinor_expand(sol_, evecs.Ncolor());
-    BlockTransposeBackward(src_[0], src);
-    if (accumulate) BlockTransposeBackward(sol_[0], sol);
+    expand_packed(src_, src);
+    if (accumulate) expand_packed(sol_, sol);
 
     // number of evecs
     if (n_ev_deflate == 0) {
@@ -609,7 +641,7 @@ namespace quda
     if (!accumulate) blas::zero(sol);
     blas::block::caxpy(s, {evecs.begin(), evecs.begin() + n_defl}, {sol.begin(), sol.end()});
 
-    BlockTransposeForward(sol_[0], sol);
+    collapse_packed(sol_, sol);
   }
 
   void EigenSolver::computeEvals(std::vector<ColorSpinorField> &evecs, std::vector<complex_t> &evals, int size)
@@ -665,8 +697,8 @@ namespace quda
     // Deflation cannot be done directly on collapsed vectors so we need to expand these
     auto src = create_color_spinor_expand(src_, evecs.Ncolor());
     auto sol = create_color_spinor_expand(sol_, evecs.Ncolor());
-    BlockTransposeBackward(src_[0], src);
-    if (accumulate) BlockTransposeBackward(sol_[0], sol);
+    expand_packed(src_, src);
+    if (accumulate) expand_packed(sol_, sol);
 
     // number of evecs
     if (n_ev_deflate == 0) {
@@ -692,7 +724,7 @@ namespace quda
     if (!accumulate) blas::zero(sol);
     blas::block::caxpy(s, {evecs.begin(), evecs.begin() + n_defl}, {sol.begin(), sol.end()});
 
-    BlockTransposeForward(sol_[0], sol);
+    collapse_packed(sol_, sol);
   }
 
   void EigenSolver::loadFromFile(std::vector<ColorSpinorField> &kSpace, std::vector<complex_t> &evals)

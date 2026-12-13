@@ -69,23 +69,27 @@ namespace quda
 
   /**
      @brief Create a temporary vector container of native-ordered
-     ColorSpinorFields from the MMA-ordered input set.  If the input
-     set is not in the expected order, or its true number of colors
-     doesn't match the requested, then we instead create a reference
-     wrapper around the input.  This function is the inverse of
+     ColorSpinorFields from the MMA-ordered input set, with one field
+     for each lane of each packed field in the set, in order.  If the
+     input set is not packed, or its true number of colors doesn't
+     match the requested, then we instead create a reference wrapper
+     around the input.  This function is the inverse of
      create_color_spinor_collapse.
      @param[in,out] fs The input vector set
      @param[in] nColor The true number of colors of an unpacked field
    */
   template <class F> auto create_color_spinor_expand(cvector_ref<F> &fs, int nColor)
   {
-    if (fs.size() == 1 && fs.FieldOrder() == QUDA_SPACE_SPIN_COLOR_FIELD_ORDER
+    if (fs.FieldOrder() == QUDA_SPACE_SPIN_COLOR_FIELD_ORDER && fs[0].Nvec() > 1
         && fs[0].Ncolor() / fs[0].Nvec() == nColor) {
       ColorSpinorParam param(fs[0]);
       param.nColor = nColor;
       param.nVec = 1;
+      param.nVec_actual = 1;
       param.setPrecision(param.Precision(), param.Precision(), true);
-      return getFieldTmp<ColorSpinorField>(fs[0].Nvec_actual(), param);
+      size_t n = 0;
+      for (auto k = 0u; k < fs.size(); k++) n += fs[k].Nvec_actual();
+      return getFieldTmp<ColorSpinorField>(n, param);
     } else {
       // if already in the right order, then we can just wrap it
       return getFieldTmp(fs, true);
