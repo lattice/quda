@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -365,6 +366,19 @@ namespace mg_test
   }
 
   /**
+     @brief A batch-solve test's parameters: the MMA features, the number of sources, and whether to deflate the
+     coarsest solve (see deflate_coarsest)
+  */
+  using batch_solve_param = std::tuple<mma_mode, size_t, bool>;
+
+  /** @return The name of a batch-solve test, e.g., collapse_all_nsrc17_deflated */
+  inline std::string batch_solve_name(const ::testing::TestParamInfo<batch_solve_param> &info)
+  {
+    auto [mode, nsrc, deflate] = info.param;
+    return to_string(mode) + "_nsrc" + std::to_string(nsrc) + (deflate ? "_deflated" : "");
+  }
+
+  /**
      @brief Enable the MMA features of a mode.  The collapse modes enable collapse on each level where the parameter
      checks allow it: the transfer from the next finer level, and to the next coarser level if any, must use MMA.
      @param[in,out] param The multigrid parameters to modify
@@ -502,6 +516,25 @@ namespace mg_test
 #undef MG_TEST_CONFIG_RESTORE
     }
   };
+
+  /**
+     @brief Deflate the coarsest solve with 16 singular vectors, from a thick-restarted Lanczos on the normal operator,
+     by setting the command-line globals (so save and restore them with config_globals).  The coarse solver deflates
+     native-ordered fields, so a batch collapsed onto packed fields is expanded for the deflation and packed again.
+  */
+  inline void deflate_coarsest()
+  {
+    int c = mg_levels - 1;
+    mg_eig[c] = true;
+    nvec[c] = 16;
+    mg_eig_n_ev[c] = 18;
+    mg_eig_n_kr[c] = 48;
+    mg_eig_tol[c] = 1e-4;
+    mg_eig_max_restarts[c] = 1000;
+    mg_eig_use_poly_acc[c] = false;
+    mg_eig_use_normop[c] = true;
+    mg_eig_use_dagger[c] = false;
+  }
 
 } // namespace mg_test
 

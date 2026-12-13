@@ -243,19 +243,7 @@ namespace
       // additive Schwarz smoothing on the coarse levels: the smoother operator does not communicate between ranks
       {"coarse_schwarz", [=] { coarse_levels(mg_schwarz_type, QUDA_ADDITIVE_SCHWARZ); }},
       // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
-      {"coarsest_deflation",
-       [] {
-         int c = mg_levels - 1;
-         mg_eig[c] = true;
-         nvec[c] = 16;
-         mg_eig_n_ev[c] = 18;
-         mg_eig_n_kr[c] = 48;
-         mg_eig_tol[c] = 1e-4;
-         mg_eig_max_restarts[c] = 1000;
-         mg_eig_use_poly_acc[c] = false;
-         mg_eig_use_normop[c] = true;
-         mg_eig_use_dagger[c] = false;
-       }},
+      {"coarsest_deflation", mg_test::deflate_coarsest},
     };
   }
 
@@ -386,10 +374,13 @@ TEST(MultigridMma, SetupIterations)
   solve_and_verify(mg.mg, 5);
 }
 
-using batch_solve_param = std::tuple<mg_test::mma_mode, size_t>;
-
-class MultigridBatchSolve : public ::testing::TestWithParam<batch_solve_param>
+class MultigridBatchSolve : public ::testing::TestWithParam<mg_test::batch_solve_param>
 {
+  mg_test::config_globals globals;
+
+protected:
+  void SetUp() override { globals.save(); }
+  void TearDown() override { globals.restore(); }
 };
 
 /**
@@ -405,16 +396,18 @@ std::vector<size_t> batch_solve_sizes()
 }
 
 /**
-   @return The MultigridBatchSolve parameters: every MMA mode with every batch_solve_sizes source count, except a
-   single source without MMA, which is the single-source Converges test
+   @return The MultigridBatchSolve parameters: every MMA mode with every batch_solve_sizes source count, with and
+   without coarsest-level deflation, except a single source without MMA, which the single-source Converges test and
+   MultigridConfig's coarsest_deflation solve
 */
-std::vector<batch_solve_param> batch_solve_params()
+std::vector<mg_test::batch_solve_param> batch_solve_params()
 {
-  std::vector<batch_solve_param> params;
-  for (auto mode : {mg_test::mma_mode::none, mg_test::mma_mode::mma, mg_test::mma_mode::collapse_coarsest,
-                    mg_test::mma_mode::collapse_all})
-    for (auto nsrc : batch_solve_sizes())
-      if (!(mode == mg_test::mma_mode::none && nsrc == 1)) params.emplace_back(mode, nsrc);
+  std::vector<mg_test::batch_solve_param> params;
+  for (bool deflate : {false, true})
+    for (auto mode : {mg_test::mma_mode::none, mg_test::mma_mode::mma, mg_test::mma_mode::collapse_coarsest,
+                      mg_test::mma_mode::collapse_all})
+      for (auto nsrc : batch_solve_sizes())
+        if (!(mode == mg_test::mma_mode::none && nsrc == 1)) params.emplace_back(mode, nsrc, deflate);
   return params;
 }
 
@@ -422,14 +415,16 @@ std::vector<batch_solve_param> batch_solve_params()
    Solve one source, batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes), and
    one batch larger than twice the largest of them (see batch_solve_sizes), without MMA, with the MMA dslash and
    transfer, and with the sources collapsed onto packed fields on the coarsest level or on every level that allows it,
-   and verify each solution (see batch_solve_params).  A single source must not be collapsed, whatever the parameters
-   say, a batch one larger than a multi-rhs size is split unevenly over two packed fields, and the largest batch over
-   more than two.
+   with and without deflating the coarsest solve, and verify each solution (see batch_solve_params).  A single source
+   must not be collapsed, whatever the parameters say, a batch one larger than a multi-rhs size is split unevenly over
+   two packed fields, and the largest batch over more than two.  Deflating a collapsed batch expands the packed
+   fields to native order and packs the result again.
 */
 TEST_P(MultigridBatchSolve, Converges)
 {
-  auto [mode, nsrc] = GetParam();
+  auto [mode, nsrc, deflate] = GetParam();
   if (mode != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
+  if (deflate) mg_test::deflate_coarsest();
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
@@ -439,9 +434,7 @@ TEST_P(MultigridBatchSolve, Converges)
 }
 
 INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve, ::testing::ValuesIn(batch_solve_params()),
-                         [](const ::testing::TestParamInfo<batch_solve_param> &info) {
-                           return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
-                         });
+                         mg_test::batch_solve_name);
 
 /**
    Build and check the hierarchy, and solve a random source, for each of the Wilson multigrid configurations (see

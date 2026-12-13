@@ -352,18 +352,7 @@ namespace
          smoother_solve_type[1] = QUDA_DIRECT_PC_SOLVE;
        }},
       // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
-      {"coarsest_deflation",
-       [] {
-         mg_eig[2] = true;
-         nvec[2] = 16;
-         mg_eig_n_ev[2] = 18;
-         mg_eig_n_kr[2] = 48;
-         mg_eig_tol[2] = 1e-4;
-         mg_eig_max_restarts[2] = 1000;
-         mg_eig_use_poly_acc[2] = false;
-         mg_eig_use_normop[2] = true;
-         mg_eig_use_dagger[2] = false;
-       }},
+      {"coarsest_deflation", mg_test::deflate_coarsest},
     };
     for (auto prec : {QUDA_HALF_PRECISION, QUDA_SINGLE_PRECISION}) {
       if (!mg_test::precision_enabled(prec)) continue;
@@ -501,27 +490,42 @@ TEST(StaggeredMultigridMma, SetupIterations)
   solve_and_verify(mg.mg, 5);
 }
 
-using batch_solve_param = std::tuple<mg_test::mma_mode, size_t>;
-
-class StaggeredMultigridBatchSolve : public ::testing::TestWithParam<batch_solve_param>
+class StaggeredMultigridBatchSolve : public ::testing::TestWithParam<mg_test::batch_solve_param>
 {
 };
 
 /**
+   @return The StaggeredMultigridBatchSolve parameters: each MMA mode with each mg_test::mrhs_batch_sizes source
+   count, with and without coarsest-level deflation.  Without MMA the batch size does not change the path taken, so
+   only the smallest multi-source batch is solved (a single source is the single-source Converges test, and
+   StaggeredMultigridConfig's coarsest_deflation).
+*/
+std::vector<mg_test::batch_solve_param> batch_solve_params()
+{
+  std::vector<mg_test::batch_solve_param> params;
+  auto sizes = mg_test::mrhs_batch_sizes(1);
+  for (bool deflate : {false, true}) {
+    params.emplace_back(mg_test::mma_mode::none, sizes[1], deflate);
+    for (auto mode : {mg_test::mma_mode::mma, mg_test::mma_mode::collapse_coarsest, mg_test::mma_mode::collapse_all})
+      for (auto nsrc : sizes) params.emplace_back(mode, nsrc, deflate);
+  }
+  return params;
+}
+
+/**
    Solve one source, and batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes),
    without MMA, with the MMA dslash and transfer, and with the sources collapsed onto packed fields on the coarsest
-   level or on every level that allows it, and verify each solution, with the typical settings.  A single source must
-   not be collapsed, whatever the parameters say, and a batch one larger than a multi-rhs size is split unevenly over
-   packed fields.  Without MMA the batch size does not change the path taken, so only the smallest batch is solved.
+   level or on every level that allows it, with and without deflating the coarsest solve, and verify each solution,
+   with the typical settings (see batch_solve_params).  A single source must not be collapsed, whatever the parameters
+   say, and a batch one larger than a multi-rhs size is split unevenly over packed fields.  Deflating a collapsed
+   batch expands the packed fields to native order and packs the result again.
 */
 TEST_P(StaggeredMultigridBatchSolve, Converges)
 {
-  auto [mode, nsrc] = GetParam();
-  if (mode == mg_test::mma_mode::none && nsrc == 1) MG_TEST_SKIP("same as the single-source Converges test");
-  if (mode == mg_test::mma_mode::none && nsrc != mg_test::mrhs_batch_sizes(2).front())
-    MG_TEST_SKIP("without MMA, only the smallest batch is solved");
+  auto [mode, nsrc, deflate] = GetParam();
   if (mode != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
   typical_settings typical;
+  if (deflate) mg_test::deflate_coarsest();
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
@@ -530,14 +534,8 @@ TEST_P(StaggeredMultigridBatchSolve, Converges)
   solve_and_verify(mg.mg, nsrc);
 }
 
-INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve,
-                         ::testing::Combine(::testing::Values(mg_test::mma_mode::none, mg_test::mma_mode::mma,
-                                                              mg_test::mma_mode::collapse_coarsest,
-                                                              mg_test::mma_mode::collapse_all),
-                                            ::testing::ValuesIn(mg_test::mrhs_batch_sizes(1))),
-                         [](const ::testing::TestParamInfo<batch_solve_param> &info) {
-                           return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
-                         });
+INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve, ::testing::ValuesIn(batch_solve_params()),
+                         mg_test::batch_solve_name);
 
 /**
    Build and check the hierarchy, and solve a random source, for each of the staggered multigrid configurations
