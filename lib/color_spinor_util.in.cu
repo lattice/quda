@@ -407,11 +407,12 @@ namespace quda {
 
   void resize(std::vector<ColorSpinorField> &v, size_t new_size, QudaFieldCreate create, const ColorSpinorField &src)
   {
+    // the meta data come from src if one is passed, so that existing elements that do not match it are replaced
     ColorSpinorParam param;
-    if (v.size()) {
-      param = ColorSpinorParam(v[0]);
-    } else if (src.Volume() > 0) {
+    if (src.Volume() > 0) {
       param = ColorSpinorParam(src);
+    } else if (v.size()) {
+      param = ColorSpinorParam(v[0]);
     } else {
       errorQuda("Cannot resize an empty vector unless a src is passed");
     }

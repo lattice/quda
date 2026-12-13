@@ -147,8 +147,8 @@ namespace quda {
       csParam.setPrecision(param.precision_sloppy);
       p.resize(n_krylov + 1);
       Ap.resize(n_krylov);
-      for (auto &p_ : p) resize(p_, b.size(), QUDA_NULL_FIELD_CREATE, csParam);
-      for (auto &ap : Ap) resize(ap, b.size(), QUDA_NULL_FIELD_CREATE, csParam);
+      for (auto &p_ : p) resize(p_, b.size(), csParam);
+      for (auto &ap : Ap) resize(ap, b.size(), csParam);
 
       csParam.setPrecision(param.precision);
       if (K || mixed()) {

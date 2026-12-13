@@ -990,9 +990,10 @@ namespace quda
   /**
      @brief Helper function to resize a std::vector of
      ColorSpinorFields.  This should be favored over using
-     std::vector::resize, since it avoids unnecessary copies.  If no
-     src vector is passed, the meta data for the newly constructed
-     fields will be sourced from element 0.
+     std::vector::resize, since it avoids unnecessary copies.  The
+     meta data for the fields are sourced from src if it is passed,
+     with existing elements that do not match it replaced, else from
+     element 0.
 
      @param[in,out] v The vector we are resizing
      @param[in] new_size The size we are resizing the vector to

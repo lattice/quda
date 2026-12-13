@@ -22,7 +22,7 @@ namespace quda
   void CGNR::create(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b)
   {
     Solver::create(x, b);
-    if (!init || br.size() != b.size()) {
+    if (!init || br.size() != b.size() || !ColorSpinorField::are_compatible(br[0], b[0])) {
       ColorSpinorParam csParam(b[0]);
       csParam.create = QUDA_ZERO_FIELD_CREATE;
       resize(br, b.size(), csParam);
