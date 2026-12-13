@@ -180,12 +180,17 @@ if(QUDA_MULTIGRID)
   quda_checkbuildtest(multigrid_evolve_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS multigrid_evolve_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  # the multigrid drivers adapt to the null-space and multi-rhs sizes this build instantiates
+  set(MG_TEST_DEFINITIONS "MG_TEST_NVEC_LIST=${QUDA_MULTIGRID_NVEC_LIST}"
+                          "MG_TEST_MRHS_LIST=${QUDA_MULTIGRID_MRHS_LIST}")
+
   if(QUDA_DIRAC_WILSON
      OR QUDA_DIRAC_CLOVER
      OR QUDA_DIRAC_TWISTED_MASS
      OR QUDA_DIRAC_TWISTED_CLOVER)
     add_executable(multigrid_test multigrid_test.cpp)
     target_link_libraries(multigrid_test ${TEST_LIBS})
+    target_compile_definitions(multigrid_test PRIVATE ${MG_TEST_DEFINITIONS})
     quda_checkbuildtest(multigrid_test QUDA_BUILD_ALL_TESTS)
     install(TARGETS multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
@@ -193,6 +198,7 @@ if(QUDA_MULTIGRID)
   if(QUDA_DIRAC_STAGGERED)
     add_executable(staggered_multigrid_test staggered_multigrid_test.cpp)
     target_link_libraries(staggered_multigrid_test ${TEST_LIBS})
+    target_compile_definitions(staggered_multigrid_test PRIVATE ${MG_TEST_DEFINITIONS})
     quda_checkbuildtest(staggered_multigrid_test QUDA_BUILD_ALL_TESTS)
     install(TARGETS staggered_multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()

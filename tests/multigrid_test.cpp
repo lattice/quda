@@ -138,6 +138,52 @@ namespace
     mg_handle &operator=(const mg_handle &) = delete;
   };
 
+  /**
+     @brief Solve nsrc random sources with the MG preconditioner (one at a time with invertQuda if nsrc == 1,
+     otherwise together with invertMultiSrcQuda) and verify each true residual on the host
+  */
+  void solve_and_verify(void *mg, int nsrc)
+  {
+    inv_param.preconditioner = mg;
+
+    quda::ColorSpinorParam cs_param;
+    constructWilsonTestSpinorParam(&cs_param, &inv_param, &gauge_param);
+    std::vector<quda::ColorSpinorField> in(nsrc), out(nsrc);
+    quda::ColorSpinorField check(cs_param);
+    quda::RNG rng(check, 1234);
+    for (int i = 0; i < nsrc; i++) {
+      in[i] = quda::ColorSpinorField(cs_param);
+      out[i] = quda::ColorSpinorField(cs_param);
+      spinorNoise(in[i], rng, QUDA_NOISE_GAUSS);
+    }
+
+    if (nsrc == 1) {
+      invertQuda(out[0].data(), in[0].data(), &inv_param);
+      EXPECT_LT(inv_param.iter, inv_param.maxiter) << "solver did not converge";
+    } else {
+      std::vector<void *> x(nsrc), b(nsrc);
+      for (int i = 0; i < nsrc; i++) {
+        x[i] = out[i].data();
+        b[i] = in[i].data();
+      }
+      inv_param.num_src = nsrc;
+      inv_param.num_src_per_sub_partition = nsrc;
+      invertMultiSrcQuda(x.data(), b.data(), &inv_param);
+    }
+
+    // account for summation error scaling with number of processors, as invert_test does
+    auto dof = 24lu * dim[0] * dim[1] * dim[2] * dim[3];
+    for (int i = 0; i < nsrc; i++) {
+      SCOPED_TRACE("source " + std::to_string(i));
+      auto res = verifyInversion(out[i].data(), in[i].data(), check.data(), gauge_param, inv_param, gauge.data(),
+                                 clover.data(), clover_inv.data(), i);
+      double expected = inv_param.tol * (1 + log(quda::comm_size()) / log(dof));
+      expected = checkReasonableHostDeviation(res[0], expected, inv_param.cuda_prec);
+      EXPECT_FALSE(std::isnan(res[0])) << "NaN has propagated into the result";
+      EXPECT_LE(res[0], expected);
+    }
+  }
+
 } // namespace
 
 /**
@@ -148,6 +194,7 @@ namespace
 TEST(MultigridSetup, Verify)
 {
   set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE; // we run the checks ourselves
   mg_handle mg(mg_param);
   mg_test::expect_hierarchy_ok(mg.mg);
@@ -159,30 +206,10 @@ TEST(MultigridSetup, Verify)
 TEST(MultigridSolve, Converges)
 {
   set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
   mg_handle mg(mg_param);
-  inv_param.preconditioner = mg.mg;
-
-  quda::ColorSpinorParam cs_param;
-  constructWilsonTestSpinorParam(&cs_param, &inv_param, &gauge_param);
-  quda::ColorSpinorField in(cs_param);
-  quda::ColorSpinorField out(cs_param);
-  quda::ColorSpinorField check(cs_param);
-  quda::RNG rng(check, 1234);
-  spinorNoise(in, rng, QUDA_NOISE_GAUSS);
-
-  invertQuda(out.data(), in.data(), &inv_param);
-  EXPECT_LT(inv_param.iter, inv_param.maxiter) << "solver did not converge";
-
-  auto res = verifyInversion(out.data(), in.data(), check.data(), gauge_param, inv_param, gauge.data(), clover.data(),
-                             clover_inv.data(), 0);
-
-  // account for summation error scaling with number of processors, as invert_test does
-  auto dof = 24lu * dim[0] * dim[1] * dim[2] * dim[3];
-  double expected = inv_param.tol * (1 + log(quda::comm_size()) / log(dof));
-  expected = checkReasonableHostDeviation(res[0], expected, inv_param.cuda_prec);
-  EXPECT_FALSE(std::isnan(res[0])) << "NaN has propagated into the result";
-  EXPECT_LE(res[0], expected);
+  solve_and_verify(mg.mg, 1);
 }
 
 /**
@@ -191,7 +218,7 @@ TEST(MultigridSolve, Converges)
 */
 TEST(MultigridParams, CollapseRequiresMmaTransfer)
 {
-  if (mg_levels < 3) GTEST_SKIP() << "needs at least three levels";
+  if (mg_levels < 3) MG_TEST_SKIP("needs at least three levels");
   set_params();
   // satisfy the general collapse requirements, so that only the coarser-level transfer check can fire
   mg_param.collapse_mrhs[1] = true;
@@ -200,6 +227,125 @@ TEST(MultigridParams, CollapseRequiresMmaTransfer)
   mg_param.transfer_use_mma[1] = QUDA_BOOLEAN_FALSE;
   EXPECT_QUDA_ERROR(newMultigridQuda(&mg_param), "on a level with a coarser level requires transfer_use_mma[1]");
 }
+
+/**
+   Build the hierarchy with the MMA setup, transfer and dslash, and run the setup checks on it (these use the MMA
+   transfer).
+*/
+TEST(MultigridMma, Verify)
+{
+  SKIP_UNLESS_MMA();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_test::set_mma(mg_param, mg_test::mma_mode::mma);
+  mg_handle mg(mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+}
+
+/**
+   The MMA prolongator and restrictor must match the native ones, on a single field and on batches of fields either
+   side of each multi-rhs size the kernels are instantiated for, and a batch larger than twice the largest of them
+   (see mg_test::mrhs_batch_sizes).
+*/
+TEST(MultigridMma, Transfer)
+{
+  SKIP_UNLESS_MMA();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_test::set_mma(mg_param, mg_test::mma_mode::mma);
+  mg_handle mg(mg_param);
+  mg_test::expect_mma_transfer_matches(mg.mg, mg_test::mrhs_batch_sizes(1));
+}
+
+/**
+   The coarse operator applied to a batch of fields (the MMA dslash) must match it applied to each field in turn, for
+   batch sizes either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes).
+*/
+TEST(MultigridMma, Dslash)
+{
+  SKIP_UNLESS_MMA();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_test::set_mma(mg_param, mg_test::mma_mode::mma);
+  mg_handle mg(mg_param);
+  mg_test::expect_mma_dslash_matches(mg.mg, mg_test::mrhs_batch_sizes(2));
+}
+
+/**
+   Regression: resetting the hierarchy (a full, non-thin, updateMultigridQuda) with the MMA transfer enabled used to
+   abort, as the native-ordered null-space vectors were not reallocated, and the coarse operator was rebuilt from
+   the MMA-ordered ones.
+*/
+TEST(MultigridMma, Update)
+{
+  SKIP_UNLESS_MMA();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_test::set_mma(mg_param, mg_test::mma_mode::mma);
+  mg_handle mg(mg_param);
+  mg_param.thin_update_only = QUDA_BOOLEAN_FALSE;
+  updateMultigridQuda(mg.mg, &mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+  solve_and_verify(mg.mg, 5);
+}
+
+/**
+   Regression: as for Update, but the reset is from a second null-space setup iteration on the first coarse level,
+   using the MG solver as the setup solver.
+*/
+TEST(MultigridMma, SetupIterations)
+{
+  SKIP_UNLESS_MMA();
+  if (mg_levels < 3) MG_TEST_SKIP("needs at least three levels");
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_test::set_mma(mg_param, mg_test::mma_mode::mma);
+  mg_param.setup_inv_type[1] = QUDA_MG_INVERTER;
+  mg_param.num_setup_iter[1] = 2;
+  mg_handle mg(mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+  solve_and_verify(mg.mg, 5);
+}
+
+using batch_solve_param = std::tuple<mg_test::mma_mode, int>;
+
+class MultigridBatchSolve : public ::testing::TestWithParam<batch_solve_param>
+{
+};
+
+/**
+   Solve one, a few, and many sources together, without MMA, with the MMA dslash and transfer, and with the
+   sources collapsed onto packed fields on the coarsest level or on every level that allows it, and verify each
+   solution.  A single source must not be collapsed, whatever the parameters say.  The largest count,
+   mg_test::large_batch(), exceeds twice the largest instantiated multi-rhs size, so the collapsed solve is split
+   over several packed fields.
+*/
+TEST_P(MultigridBatchSolve, Converges)
+{
+  auto [mode, nsrc] = GetParam();
+  if (mode == mg_test::mma_mode::none && nsrc == 1) MG_TEST_SKIP("same as the single-source Converges test");
+  if (mode != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  if (!mg_test::set_mma(mg_param, mode)) MG_TEST_SKIP(to_string(mode) + " is redundant for this hierarchy");
+  mg_handle mg(mg_param);
+  solve_and_verify(mg.mg, nsrc);
+}
+
+INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve,
+                         ::testing::Combine(::testing::Values(mg_test::mma_mode::none, mg_test::mma_mode::mma,
+                                                              mg_test::mma_mode::collapse_coarsest,
+                                                              mg_test::mma_mode::collapse_all),
+                                            ::testing::Values(1, 5, mg_test::large_batch())),
+                         [](const ::testing::TestParamInfo<batch_solve_param> &info) {
+                           return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
+                         });
 
 struct multigrid_test : quda_test {
   void add_command_line_group(std::shared_ptr<QUDAApp> app) const override
