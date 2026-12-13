@@ -477,6 +477,7 @@ namespace mg_test
   X(nu_post)                                                                                                           \
   X(mg_schwarz_type)                                                                                                   \
   X(mg_schwarz_cycle)                                                                                                  \
+  X(mu_factor)                                                                                                         \
   X(setup_inv)                                                                                                         \
   X(setup_tol)                                                                                                         \
   X(setup_maxiter)                                                                                                     \

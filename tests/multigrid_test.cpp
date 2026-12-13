@@ -38,6 +38,8 @@ namespace
 
   bool has_clover() { return dslash_type == QUDA_CLOVER_WILSON_DSLASH || dslash_type == QUDA_TWISTED_CLOVER_DSLASH; }
 
+  bool is_twisted() { return dslash_type == QUDA_TWISTED_MASS_DSLASH || dslash_type == QUDA_TWISTED_CLOVER_DSLASH; }
+
   /**
      @brief The canonical configuration: 8^4 lattice with a heatbath gauge field (beta = 6.0), three levels with 2^4
      blocking and 24 null-space vectors on each coarsening, double outer / single sloppy, preconditioned solves
@@ -193,6 +195,9 @@ namespace
   struct wilson_config {
     std::string name;
     std::function<void()> apply;
+    bool needs_twist = false; ///< whether the configuration only differs from the default for twisted operators
+    mg_test::mma_mode mma = mg_test::mma_mode::none; ///< the MMA features to enable
+    int nsrc = 1;                                     ///< the number of sources to solve
   };
 
   void PrintTo(const wilson_config &config, std::ostream *os) { *os << config.name; }
@@ -244,6 +249,27 @@ namespace
       {"coarse_schwarz", [=] { coarse_levels(mg_schwarz_type, QUDA_ADDITIVE_SCHWARZ); }},
       // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
       {"coarsest_deflation", mg_test::deflate_coarsest},
+      // scale the twisted mass on the coarsest level, which pushes the coarsest operator's small eigenvalues away
+      // from zero when its low modes are not deflated: the coarse operator is built with a shifted mu (the
+      // difference in mu_factor from the next finer level), and the hierarchy check accounts for the shift
+      {"coarsest_mu_factor", [] { mu_factor[mg_levels - 1] = 8.0; }, true},
+      // scale the twisted mass on every coarse level, so each coarse operator is built with a different shift
+      {"mu_factor_all_levels",
+       [] {
+         for (int i = 1; i < mg_levels; i++) mu_factor[i] = i == mg_levels - 1 ? 8.0 : 2.0;
+       },
+       true},
+      // scale the twisted mass on the coarsest level, and deflate it too
+      {"coarsest_mu_factor_deflated",
+       [] {
+         mg_test::deflate_coarsest();
+         mu_factor[mg_levels - 1] = 8.0;
+       },
+       true},
+      // scale the twisted mass on the coarsest level, and solve a batch collapsed onto packed fields there, split
+      // over two of them
+      {"coarsest_mu_factor_collapsed", [] { mu_factor[mg_levels - 1] = 8.0; }, true,
+       mg_test::mma_mode::collapse_coarsest, static_cast<int>(mg_test::mrhs_batch_sizes(1).back())},
     };
   }
 
@@ -439,7 +465,8 @@ INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve, ::testing::ValuesIn(bat
 /**
    Build and check the hierarchy, and solve a random source, for each of the Wilson multigrid configurations (see
    wilson_configs): full and even-odd preconditioned outer, coarse and smoother solves, and so full-field and
-   single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, and coarsest-level deflation.
+   single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, coarsest-level deflation, and, for
+   the twisted operators, scaling the twisted mass on the coarse levels.
 */
 class MultigridConfig : public ::testing::TestWithParam<wilson_config>
 {
@@ -452,13 +479,19 @@ protected:
 
 TEST_P(MultigridConfig, Converges)
 {
-  GetParam().apply();
+  auto &config = GetParam();
+  if (config.needs_twist && !is_twisted())
+    MG_TEST_SKIP("only differs from the default for twisted mass and twisted clover");
+  if (config.mma != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
+  config.apply();
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  if (!mg_test::set_mma(mg_param, config.mma))
+    MG_TEST_SKIP(to_string(config.mma) + " is not possible for this hierarchy");
   mg_handle mg(mg_param);
   mg_test::expect_hierarchy_ok(mg.mg);
-  solve_and_verify(mg.mg, 1);
+  solve_and_verify(mg.mg, config.nsrc);
 }
 
 INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridConfig, ::testing::ValuesIn(wilson_configs()),
