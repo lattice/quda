@@ -318,10 +318,23 @@ class MultigridBatchSolve : public ::testing::TestWithParam<batch_solve_param>
 };
 
 /**
-   Solve one source, and batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes),
-   without MMA, with the MMA dslash and transfer, and with the sources collapsed onto packed fields on the coarsest
-   level or on every level that allows it, and verify each solution.  A single source must not be collapsed, whatever
-   the parameters say, and a batch one larger than a multi-rhs size is split unevenly over packed fields.
+   @return The source counts for MultigridBatchSolve: mg_test::mrhs_batch_sizes, and a batch larger than twice the
+   largest instantiated multi-rhs size (16 when none is) and not a multiple of it, so the collapsed solve is split
+   unevenly over more than two packed fields.  Only the Wilson driver solves this many, since its solves are cheap.
+*/
+std::vector<size_t> batch_solve_sizes()
+{
+  auto sizes = mg_test::mrhs_batch_sizes(1);
+  sizes.push_back(2 * (mg_test::mrhs_list().empty() ? 16 : mg_test::mrhs_list().back()) + 8);
+  return sizes;
+}
+
+/**
+   Solve one source, batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes), and
+   one batch larger than twice the largest of them (see batch_solve_sizes), without MMA, with the MMA dslash and
+   transfer, and with the sources collapsed onto packed fields on the coarsest level or on every level that allows it,
+   and verify each solution.  A single source must not be collapsed, whatever the parameters say, a batch one larger
+   than a multi-rhs size is split unevenly over two packed fields, and the largest batch over more than two.
 */
 TEST_P(MultigridBatchSolve, Converges)
 {
@@ -340,7 +353,7 @@ INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve,
                          ::testing::Combine(::testing::Values(mg_test::mma_mode::none, mg_test::mma_mode::mma,
                                                               mg_test::mma_mode::collapse_coarsest,
                                                               mg_test::mma_mode::collapse_all),
-                                            ::testing::ValuesIn(mg_test::mrhs_batch_sizes(1))),
+                                            ::testing::ValuesIn(batch_solve_sizes())),
                          [](const ::testing::TestParamInfo<batch_solve_param> &info) {
                            return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
                          });

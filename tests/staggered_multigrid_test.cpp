@@ -300,6 +300,7 @@ namespace
   struct staggered_config {
     std::string name;
     std::function<void()> apply;
+    bool needs_long_links = false; ///< whether the configuration only differs from the default for asqtad
   };
 
   void PrintTo(const staggered_config &config, std::ostream *os) { *os << config.name; }
@@ -336,6 +337,22 @@ namespace
   }
 
   /**
+     @brief Apply the typical settings (see apply_typical) for the lifetime of this object, restoring the command-line
+     globals afterwards.  The batch solves and Update use these, as their multi-source solves converge in a handful of
+     iterations, where the defaults take several tens (SetupIterations does not: its two setups cost more than that
+     saves).  Single precision is used where the build enables it, else half.
+  */
+  struct typical_settings {
+    config_globals saved;
+    typical_settings()
+    {
+      saved.save();
+      apply_typical(mg_test::precision_enabled(QUDA_SINGLE_PRECISION) ? QUDA_SINGLE_PRECISION : QUDA_HALF_PRECISION);
+    }
+    ~typical_settings() { saved.restore(); }
+  };
+
+  /**
      @brief The configurations StaggeredMultigridConfig tests, relative to the default three-level Kahler-Dirac
      optimized hierarchy on 8^4.  Those with "typical" in the name use apply_typical, once for each of half and
      single precision that the build enables.
@@ -357,7 +374,7 @@ namespace
          smoother_solve_type[0] = QUDA_DIRECT_PC_SOLVE;
        }},
       // the KD-preconditioned naive staggered operator, dropping the asqtad long links
-      {"kd_drop_long", [] { staggered_transfer_type = QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG; }},
+      {"kd_drop_long", [] { staggered_transfer_type = QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG; }, true},
       // an aggregate of 2 in t, too small for the long links, which are dropped in that direction
       {"allow_truncation",
        [] {
@@ -513,6 +530,7 @@ TEST(StaggeredMultigridMma, Dslash)
 TEST(StaggeredMultigridMma, Update)
 {
   SKIP_UNLESS_MMA();
+  typical_settings typical;
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
@@ -552,14 +570,18 @@ class StaggeredMultigridBatchSolve : public ::testing::TestWithParam<batch_solve
 /**
    Solve one source, and batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes),
    without MMA, with the MMA dslash and transfer, and with the sources collapsed onto packed fields on the coarsest
-   level or on every level that allows it, and verify each solution.  A single source must not be collapsed, whatever
-   the parameters say, and a batch one larger than a multi-rhs size is split unevenly over packed fields.
+   level or on every level that allows it, and verify each solution, with the typical settings.  A single source must
+   not be collapsed, whatever the parameters say, and a batch one larger than a multi-rhs size is split unevenly over
+   packed fields.  Without MMA the batch size does not change the path taken, so only the smallest batch is solved.
 */
 TEST_P(StaggeredMultigridBatchSolve, Converges)
 {
   auto [mode, nsrc] = GetParam();
   if (mode == mg_test::mma_mode::none && nsrc == 1) MG_TEST_SKIP("same as the single-source Converges test");
+  if (mode == mg_test::mma_mode::none && nsrc != mg_test::mrhs_batch_sizes(2).front())
+    MG_TEST_SKIP("without MMA, only the smallest batch is solved");
   if (mode != mg_test::mma_mode::none) SKIP_UNLESS_MMA();
+  typical_settings typical;
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
   mg_param.run_verify = QUDA_BOOLEAN_FALSE;
@@ -593,6 +615,8 @@ protected:
 
 TEST_P(StaggeredMultigridConfig, Converges)
 {
+  if (GetParam().needs_long_links && dslash_type != QUDA_ASQTAD_DSLASH)
+    MG_TEST_SKIP("same as the default configuration without long links");
   GetParam().apply();
   set_params();
   SKIP_UNLESS_INSTANTIATED(mg_param);
