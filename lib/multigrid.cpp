@@ -1163,8 +1163,12 @@ namespace quda
       }
     }
 
+    // the coarsest level has no coarse-grid correction, and so no coarse fields: it only runs as a smoother (e.g.,
+    // as the Schwarz preconditioner of the coarsest solve)
+    const bool coarsest = param.level == param.Nlevel - 1;
+
     // are we collapsing the MRHS system to super systems?
-    auto collapse = param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
+    auto collapse = !coarsest && param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
 
     // The number of lanes in each packed (super) vector.  A packed vector holds at most the largest instantiated
     // MRHS size, so a larger batch is split into the fewest, evenly sized packed vectors that fit.  If the source is
@@ -1180,9 +1184,9 @@ namespace quda
       }
     }
 
-    auto csParam_mma = ColorSpinorParam(r_coarse[0]);
+    auto csParam_mma = ColorSpinorParam(coarsest ? b[0] : r_coarse[0]);
     csParam_mma.nVec = collapse ? instantiated_nVec_to_use(*std::max_element(chunks.begin(), chunks.end())) : 1;
-    csParam_mma.nColor = r_coarse[0].Ncolor() * csParam_mma.nVec;
+    csParam_mma.nColor *= csParam_mma.nVec;
     csParam_mma.nVec_actual = collapse ? chunks[0] : b.size_actual();
     csParam_mma.fieldOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
 
@@ -1202,7 +1206,7 @@ namespace quda
       }
     }
 
-    if (!collapse) {
+    if (!collapse && !coarsest) {
       resize(r_coarse, b.size_actual(), QUDA_NULL_FIELD_CREATE);
       resize(x_coarse, b.size_actual(), QUDA_NULL_FIELD_CREATE);
     }
