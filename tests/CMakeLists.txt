@@ -180,9 +180,9 @@ if(QUDA_MULTIGRID)
   quda_checkbuildtest(multigrid_evolve_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS multigrid_evolve_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-  # the multigrid drivers adapt to the null-space and multi-rhs sizes this build instantiates
+  # the multigrid drivers adapt to the null-space and multi-rhs sizes, and the precisions, this build instantiates
   set(MG_TEST_DEFINITIONS "MG_TEST_NVEC_LIST=${QUDA_MULTIGRID_NVEC_LIST}"
-                          "MG_TEST_MRHS_LIST=${QUDA_MULTIGRID_MRHS_LIST}")
+                          "MG_TEST_MRHS_LIST=${QUDA_MULTIGRID_MRHS_LIST}" "MG_TEST_PRECISION=${QUDA_PRECISION}")
 
   if(QUDA_DIRAC_WILSON
      OR QUDA_DIRAC_CLOVER
@@ -1787,6 +1787,10 @@ if(QUDA_MULTIGRID AND double_prec AND single_prec)
         COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}
         --dslash-type asqtad
         --gtest_output=xml:multigrid_test_staggered.xml)
+      add_test(NAME multigrid_test_staggered_naive
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type staggered
+        --gtest_output=xml:multigrid_test_staggered_naive.xml)
     endif()
   endif()
 endif()

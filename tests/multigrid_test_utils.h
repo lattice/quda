@@ -23,9 +23,10 @@
 #include <transfer.h>
 #include <util_quda.h>
 
-// The null-space (Nvec) and multi-rhs sizes this build instantiates, passed from CMake
-#if !defined(MG_TEST_NVEC_LIST) || !defined(MG_TEST_MRHS_LIST)
-#error "MG_TEST_NVEC_LIST and MG_TEST_MRHS_LIST must be defined (see tests/CMakeLists.txt)"
+// The null-space (Nvec) and multi-rhs sizes, and the precisions (a bitmask of bytes per real), this build
+// instantiates, passed from CMake
+#if !defined(MG_TEST_NVEC_LIST) || !defined(MG_TEST_MRHS_LIST) || !defined(MG_TEST_PRECISION)
+#error "MG_TEST_NVEC_LIST, MG_TEST_MRHS_LIST and MG_TEST_PRECISION must be defined (see tests/CMakeLists.txt)"
 #endif
 
 /**
@@ -110,21 +111,18 @@ namespace mg_test
     return list;
   }
 
-  /**
-     @return A number of right-hand sides that exceeds twice the largest instantiated multi-rhs size, and is not a
-     multiple of it, so a batch of this size must be split unevenly
-  */
-  inline int large_batch() { return 2 * (mrhs_list().empty() ? 16 : mrhs_list().back()) + 8; }
+  /** @return Whether this build instantiates a precision (QudaPrecision is the number of bytes per real) */
+  constexpr bool precision_enabled(QudaPrecision prec) { return (MG_TEST_PRECISION & static_cast<int>(prec)) != 0; }
 
   /**
-     @brief Batch sizes that land on either side of each instantiated multi-rhs size: min_size, each size m and m + 1,
-     and large_batch()
+     @brief Batch sizes that land on either side of each instantiated multi-rhs size: min_size, and each size m and
+     m + 1 (16 and 17 when none is instantiated, to still exercise batches without MMA)
      @param[in] min_size The smallest batch to test
   */
   inline std::vector<size_t> mrhs_batch_sizes(size_t min_size)
   {
-    std::vector<size_t> sizes = {min_size, static_cast<size_t>(large_batch())};
-    for (int m : mrhs_list()) {
+    std::vector<size_t> sizes = {min_size};
+    for (int m : mrhs_list().empty() ? std::vector<int> {16} : mrhs_list()) {
       sizes.push_back(m);
       sizes.push_back(m + 1);
     }

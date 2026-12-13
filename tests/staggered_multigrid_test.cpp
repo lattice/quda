@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <quda.h>
@@ -198,6 +200,12 @@ namespace
     quda::RNG rng(in[0], 1234);
     for (int i = 0; i < nsrc; i++) spinorNoise(in[i], rng, QUDA_NOISE_UNIFORM);
 
+    // a Schur-preconditioned solve to a tolerance tol only gives a full-system residual of roughly tol / mass, so
+    // solve the Schur system to mass * tol, and verify the full system against tol
+    double tol = inv_param.tol;
+    if (inv_param.solve_type == QUDA_DIRECT_PC_SOLVE && inv_param.solution_type == QUDA_MAT_SOLUTION)
+      inv_param.tol *= inv_param.mass;
+
     if (nsrc == 1) {
       invertQuda(out[0].data(), in[0].data(), &inv_param);
       EXPECT_LT(inv_param.iter, inv_param.maxiter) << "solver did not converge";
@@ -217,11 +225,195 @@ namespace
     for (int i = 0; i < nsrc; i++) {
       SCOPED_TRACE("source " + std::to_string(i));
       auto res = verifyStaggeredInversion(in[i], out[i], cpuFatQDP, cpuLongQDP, inv_param, laplace3D, i);
-      double expected = inv_param.tol * (1 + log(quda::comm_size()) / log(dof));
+      double expected = tol * (1 + log(quda::comm_size()) / log(dof));
       expected = checkReasonableHostDeviation(res[0], expected, inv_param.cuda_prec);
       EXPECT_FALSE(std::isnan(res[0])) << "NaN has propagated into the result";
       EXPECT_LE(res[0], expected);
     }
+    inv_param.tol = tol;
+  }
+
+
+  /**
+     The command-line globals a staggered_config may change.  They are saved before, and restored after, each
+     configuration, so configurations are independent of each other and of the command line's other tests.
+  */
+#define STAGGERED_CONFIG_GLOBALS(X)                                                                                    \
+  X(solve_type)                                                                                                        \
+  X(niter)                                                                                                             \
+  X(mg_levels)                                                                                                         \
+  X(staggered_transfer_type)                                                                                           \
+  X(mg_allow_truncation)                                                                                               \
+  X(mg_staggered_kd_dagger_approximation)                                                                              \
+  X(geo_block_size)                                                                                                    \
+  X(nvec)                                                                                                              \
+  X(coarse_solve_type)                                                                                                 \
+  X(smoother_solve_type)                                                                                               \
+  X(smoother_type)                                                                                                     \
+  X(smoother_tol)                                                                                                      \
+  X(nu_pre)                                                                                                            \
+  X(nu_post)                                                                                                           \
+  X(setup_inv)                                                                                                         \
+  X(setup_tol)                                                                                                         \
+  X(setup_maxiter)                                                                                                     \
+  X(mg_setup_use_mma)                                                                                                  \
+  X(n_block_ortho)                                                                                                     \
+  X(coarse_solver)                                                                                                     \
+  X(coarse_solver_tol)                                                                                                 \
+  X(coarse_solver_maxiter)                                                                                             \
+  X(prec_precondition)                                                                                                 \
+  X(prec_null)                                                                                                         \
+  X(smoother_halo_prec)                                                                                                \
+  X(mg_eig)                                                                                                            \
+  X(mg_eig_n_ev)                                                                                                       \
+  X(mg_eig_n_kr)                                                                                                       \
+  X(mg_eig_tol)                                                                                                        \
+  X(mg_eig_max_restarts)                                                                                               \
+  X(mg_eig_use_poly_acc)                                                                                               \
+  X(mg_eig_use_normop)                                                                                                 \
+  X(mg_eig_use_dagger)
+
+  struct config_globals {
+#define STAGGERED_CONFIG_DECLARE(g) std::remove_reference_t<decltype(g)> g##_;
+    STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_DECLARE)
+#undef STAGGERED_CONFIG_DECLARE
+
+    void save()
+    {
+#define STAGGERED_CONFIG_SAVE(g) g##_ = g;
+      STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_SAVE)
+#undef STAGGERED_CONFIG_SAVE
+    }
+
+    void restore()
+    {
+#define STAGGERED_CONFIG_RESTORE(g) g = g##_;
+      STAGGERED_CONFIG_GLOBALS(STAGGERED_CONFIG_RESTORE)
+#undef STAGGERED_CONFIG_RESTORE
+    }
+  };
+
+  /**
+     @brief A named staggered multigrid configuration: a change to the command-line globals, relative to the
+     defaults (set_default_params) and whatever the command line overrides
+  */
+  struct staggered_config {
+    std::string name;
+    std::function<void()> apply;
+  };
+
+  void PrintTo(const staggered_config &config, std::ostream *os) { *os << config.name; }
+
+  /**
+     @brief The "typical" production settings for Kahler-Dirac-optimized staggered multigrid (CA-GCR smoothers, CGNR
+     null-space setup and coarsest solver, two block-orthogonalization passes), at a given precondition and null-space
+     precision
+  */
+  void apply_typical(QudaPrecision prec)
+  {
+    prec_precondition = prec;
+    prec_null = prec;
+    smoother_halo_prec = prec; // setQudaPrecisions derived this from prec_null at startup
+    for (int i = 0; i < 3; i++) {
+      smoother_type[i] = QUDA_CA_GCR_INVERTER;
+      smoother_tol[i] = 1e-10;
+      nu_pre[i] = 0;
+    }
+    nu_post[0] = 8;
+    nu_post[1] = 2;
+    smoother_solve_type[0] = QUDA_DIRECT_SOLVE;
+    setup_inv[1] = QUDA_CGNR_INVERTER;
+    setup_tol[1] = 1e-6;
+    setup_maxiter[1] = 1000;
+    n_block_ortho[1] = 2;
+    coarse_solver[1] = QUDA_GCR_INVERTER;
+    coarse_solver_tol[1] = 5e-2;
+    coarse_solver_maxiter[1] = 16;
+    coarse_solve_type[2] = QUDA_DIRECT_PC_SOLVE;
+    coarse_solver[2] = QUDA_CGNR_INVERTER;
+    coarse_solver_tol[2] = 2e-2;
+    coarse_solver_maxiter[2] = 1024;
+  }
+
+  /**
+     @brief The configurations StaggeredMultigridConfig tests, relative to the default three-level Kahler-Dirac
+     optimized hierarchy on 8^4.  Those with "typical" in the name use apply_typical, once for each of half and
+     single precision that the build enables.
+  */
+  std::vector<staggered_config> staggered_configs()
+  {
+    std::vector<staggered_config> configs = {
+      // Schur-preconditioned coarsest level
+      {"coarse_pc",
+       [] {
+         coarse_solve_type[2] = QUDA_DIRECT_PC_SOLVE;
+         smoother_solve_type[2] = QUDA_DIRECT_PC_SOLVE;
+       }},
+      // Schur-preconditioned outer solve, with a full-parity system constructed for the coarse-grid correction
+      {"outer_pc",
+       [] {
+         solve_type = QUDA_DIRECT_PC_SOLVE;
+         coarse_solve_type[0] = QUDA_DIRECT_PC_SOLVE;
+         smoother_solve_type[0] = QUDA_DIRECT_PC_SOLVE;
+       }},
+      // the KD-preconditioned naive staggered operator, dropping the asqtad long links
+      {"kd_drop_long", [] { staggered_transfer_type = QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG; }},
+      // an aggregate of 2 in t, too small for the long links, which are dropped in that direction
+      {"allow_truncation",
+       [] {
+         geo_block_size[1] = {4, 4, 4, 2};
+         mg_allow_truncation = true;
+       }},
+      // approximate the KD block inverse by its dagger
+      {"kd_dagger_approximation", [] { mg_staggered_kd_dagger_approximation = true; }},
+      // the explicit coarse KD operator on 2^4 super-sites, solved with Schur preconditioning
+      {"kd_coarse",
+       [] {
+         staggered_transfer_type = QUDA_TRANSFER_COARSE_KD;
+         geo_block_size[0] = {2, 2, 2, 2};
+         nvec[0] = 24;
+         smoother_solve_type[0] = QUDA_DIRECT_SOLVE;
+         coarse_solve_type[1] = QUDA_DIRECT_PC_SOLVE;
+         smoother_solve_type[1] = QUDA_DIRECT_PC_SOLVE;
+         geo_block_size[1] = {2, 2, 2, 2};
+         coarse_solve_type[2] = QUDA_DIRECT_PC_SOLVE;
+       }},
+      // direct Galerkin coarsening of the staggered operator (not recommended, but supported): two levels, since a
+      // second 8^4 coarsening would leave an odd coarse lattice.  The coarse operator is badly conditioned, so MG
+      // barely accelerates the solve (about 1100 iterations), hence the higher iteration limit.
+      {"aggregate",
+       [] {
+         mg_levels = 2;
+         niter = 2000;
+         staggered_transfer_type = QUDA_TRANSFER_AGGREGATE;
+         geo_block_size[0] = {4, 4, 4, 4};
+         nvec[0] = 24;
+         setup_tol[0] = 1e-5;
+         setup_maxiter[0] = 100;
+         smoother_solve_type[0] = QUDA_DIRECT_SOLVE;
+         coarse_solve_type[1] = QUDA_DIRECT_PC_SOLVE;
+         smoother_solve_type[1] = QUDA_DIRECT_PC_SOLVE;
+       }},
+      // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
+      {"coarsest_deflation",
+       [] {
+         mg_eig[2] = true;
+         nvec[2] = 16;
+         mg_eig_n_ev[2] = 18;
+         mg_eig_n_kr[2] = 48;
+         mg_eig_tol[2] = 1e-4;
+         mg_eig_max_restarts[2] = 1000;
+         mg_eig_use_poly_acc[2] = false;
+         mg_eig_use_normop[2] = true;
+         mg_eig_use_dagger[2] = false;
+       }},
+    };
+    for (auto prec : {QUDA_HALF_PRECISION, QUDA_SINGLE_PRECISION}) {
+      if (!mg_test::precision_enabled(prec)) continue;
+      configs.push_back({std::string("typical_") + (prec == QUDA_HALF_PRECISION ? "half" : "single"),
+                         [prec] { apply_typical(prec); }});
+    }
+    return configs;
   }
 
 } // namespace
@@ -285,8 +477,7 @@ TEST(StaggeredMultigridMma, Verify)
 
 /**
    The MMA prolongator and restrictor must match the native ones, on a single field and on batches of fields either
-   side of each multi-rhs size the kernels are instantiated for, and a batch larger than twice the largest of them
-   (see mg_test::mrhs_batch_sizes).
+   side of each multi-rhs size the kernels are instantiated for (see mg_test::mrhs_batch_sizes).
 */
 TEST(StaggeredMultigridMma, Transfer)
 {
@@ -352,18 +543,17 @@ TEST(StaggeredMultigridMma, SetupIterations)
   solve_and_verify(mg.mg, 5);
 }
 
-using batch_solve_param = std::tuple<mg_test::mma_mode, int>;
+using batch_solve_param = std::tuple<mg_test::mma_mode, size_t>;
 
 class StaggeredMultigridBatchSolve : public ::testing::TestWithParam<batch_solve_param>
 {
 };
 
 /**
-   Solve one, a few, and many sources together, without MMA, with the MMA dslash and transfer, and with the
-   sources collapsed onto packed fields on the coarsest level or on every level that allows it, and verify each
-   solution.  A single source must not be collapsed, whatever the parameters say.  The largest count,
-   mg_test::large_batch(), exceeds twice the largest instantiated multi-rhs size, so the collapsed solve is split
-   over several packed fields.
+   Solve one source, and batches either side of each instantiated multi-rhs size (see mg_test::mrhs_batch_sizes),
+   without MMA, with the MMA dslash and transfer, and with the sources collapsed onto packed fields on the coarsest
+   level or on every level that allows it, and verify each solution.  A single source must not be collapsed, whatever
+   the parameters say, and a batch one larger than a multi-rhs size is split unevenly over packed fields.
 */
 TEST_P(StaggeredMultigridBatchSolve, Converges)
 {
@@ -382,10 +572,38 @@ INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve,
                          ::testing::Combine(::testing::Values(mg_test::mma_mode::none, mg_test::mma_mode::mma,
                                                               mg_test::mma_mode::collapse_coarsest,
                                                               mg_test::mma_mode::collapse_all),
-                                            ::testing::Values(1, 5, mg_test::large_batch())),
+                                            ::testing::ValuesIn(mg_test::mrhs_batch_sizes(1))),
                          [](const ::testing::TestParamInfo<batch_solve_param> &info) {
                            return to_string(std::get<0>(info.param)) + "_nsrc" + std::to_string(std::get<1>(info.param));
                          });
+
+/**
+   Build and check the hierarchy, and solve a random source, for each of the staggered multigrid configurations
+   (see staggered_configs): the Kahler-Dirac variants, Schur-preconditioned outer and coarse solves, direct
+   aggregation, coarsest-level deflation, and typical production settings.
+*/
+class StaggeredMultigridConfig : public ::testing::TestWithParam<staggered_config>
+{
+  config_globals globals;
+
+protected:
+  void SetUp() override { globals.save(); }
+  void TearDown() override { globals.restore(); }
+};
+
+TEST_P(StaggeredMultigridConfig, Converges)
+{
+  GetParam().apply();
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE;
+  mg_handle mg(mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+  solve_and_verify(mg.mg, 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridConfig, ::testing::ValuesIn(staggered_configs()),
+                         [](const ::testing::TestParamInfo<staggered_config> &info) { return info.param.name; });
 
 struct staggered_multigrid_test : quda_test {
   void add_command_line_group(std::shared_ptr<QUDAApp> app) const override
