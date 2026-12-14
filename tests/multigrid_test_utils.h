@@ -255,7 +255,8 @@ namespace mg_test
     auto ref_norm = quda::blas::norm2(ref);
     auto diff = quda::blas::xmyNorm(ref, test);
     for (auto i = 0u; i < ref.size(); i++) {
-      double dev = ref_norm[i] > 0.0 ? sqrt(diff[i] / ref_norm[i]) : sqrt(diff[i]);
+      // the norms are real_t, which may be quad precision
+      double dev = static_cast<double>(ref_norm[i] > 0.0 ? quda::sqrt(diff[i] / ref_norm[i]) : quda::sqrt(diff[i]));
       EXPECT_FALSE(quda::multigrid_check::exceeds(dev, tol))
         << what << ", vector " << i << " of " << ref.size() << ": relative deviation " << dev << " > " << tol;
     }

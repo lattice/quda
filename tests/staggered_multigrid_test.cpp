@@ -226,7 +226,7 @@ namespace
       SCOPED_TRACE("source " + std::to_string(i));
       auto res = verifyStaggeredInversion(in[i], out[i], cpuFatQDP, cpuLongQDP, inv_param, laplace3D, i);
       double expected = tol * (1 + log(quda::comm_size()) / log(dof));
-      expected = checkReasonableHostDeviation(res[0], expected, inv_param.cuda_prec);
+      expected = checkReasonableHostDeviation(static_cast<double>(res[0]), expected, inv_param.cuda_prec);
       EXPECT_FALSE(std::isnan(res[0])) << "NaN has propagated into the result";
       EXPECT_LE(res[0], expected);
     }

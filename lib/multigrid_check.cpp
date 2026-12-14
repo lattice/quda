@@ -52,8 +52,8 @@ namespace quda
 
       std::vector<deviation> dev(B.size());
       for (auto i = 0u; i < B.size(); i++) {
-        dev[i].l2 = sqrt(l2[i]) / B_norm[i];
-        dev[i].max = max_deviation[i][0];
+        dev[i].l2 = static_cast<double>(sqrt(l2[i]) / B_norm[i]);
+        dev[i].max = static_cast<double>(max_deviation[i][0]);
         logQuda(QUDA_VERBOSE,
                 "Vector %u: L2 norms v_k = %e P^\\dagger v_k = %e (1 - P P^\\dagger) v_k = %e; Deviations: L2 relative "
                 "= %e, max = %e\n",
@@ -71,8 +71,8 @@ namespace quda
       T.R(coarse, fine);
       auto r2 = norm2(coarse);
       deviation dev;
-      dev.max = blas::max_deviation(coarse, eta)[0];
-      dev.l2 = sqrt(xmyNorm(eta, coarse) / norm2(eta));
+      dev.max = static_cast<double>(blas::max_deviation(coarse, eta)[0]);
+      dev.l2 = static_cast<double>(sqrt(xmyNorm(eta, coarse) / norm2(eta)));
       logQuda(QUDA_VERBOSE, "L2 norms %e %e (fine tmp %e); Deviations: L2 relative = %e, max = %e\n", norm2(eta), r2,
               norm2(fine), dev.l2, dev.max);
       return dev;
@@ -152,17 +152,17 @@ namespace quda
 
       real_t native_nrm = norm2(native);
       deviation dev;
-      dev.max = blas::max_deviation(native, emulated)[0];
-      dev.l2 = sqrt(xmyNorm(emulated, native) / norm2(emulated));
+      dev.max = static_cast<double>(blas::max_deviation(native, emulated)[0]);
+      dev.l2 = static_cast<double>(sqrt(xmyNorm(emulated, native) / norm2(emulated)));
 
       if (residual.Mu() != 0.0 && delta_mu_factor != 0.0) {
         // When the mu is shifted on the coarse level; we can compute exactly the error we introduce in the check:
         //  it is given by 2*kappa*delta_mu || eta ||; where eta is the random vector generated for the test
         real_t delta_a = delta_mu_factor * 2.0 * residual.Kappa() * residual.Mu()
           * static_cast<real_t>(static_cast<int>(T.Vectors().TwistFlavor()));
-        dev.l2 -= quda::fabs(delta_a) * sqrt(norm2(eta) / norm2(emulated));
+        dev.l2 -= static_cast<double>(quda::fabs(delta_a) * sqrt(norm2(eta) / norm2(emulated)));
         dev.l2 = quda::fabs(dev.l2);
-        dev.max -= quda::fabs(delta_a);
+        dev.max -= static_cast<double>(quda::fabs(delta_a));
       }
       logQuda(QUDA_VERBOSE, "L2 norms: Emulated = %e, Native = %e; Deviations: L2 relative = %e, max = %e\n",
               norm2(emulated), native_nrm, dev.l2, dev.max);
@@ -183,8 +183,8 @@ namespace quda
 
       real_t native_nrm = norm2(native_p);
       deviation dev;
-      dev.max = blas::max_deviation(native_p, emulated_p)[0];
-      dev.l2 = sqrt(xmyNorm(emulated_p, native_p) / norm2(emulated_p));
+      dev.max = static_cast<double>(blas::max_deviation(native_p, emulated_p)[0]);
+      dev.l2 = static_cast<double>(sqrt(xmyNorm(emulated_p, native_p) / norm2(emulated_p)));
       logQuda(QUDA_VERBOSE, "L2 norms: Emulated = %e, Native = %e; Deviations: L2 relative = %e, max = %e\n",
               norm2(emulated_p), native_nrm, dev.l2, dev.max);
       return dev;
@@ -197,7 +197,7 @@ namespace quda
       else
         dirac.M(tmp, eta);
       complex_t dot = cDotProduct(eta, tmp);
-      double dev = quda::fabs(dot.imag()) / quda::fabs(dot.real());
+      double dev = static_cast<double>(quda::fabs(dot.imag()) / quda::fabs(dot.real()));
       logQuda(QUDA_VERBOSE,
               "Normal operator test (eta^dag M^dag M eta): real=%e imag=%e, relative imaginary deviation=%e\n",
               (double)real(dot), (double)imag(dot), dev);
