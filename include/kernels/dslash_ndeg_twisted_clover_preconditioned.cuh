@@ -121,7 +121,6 @@ namespace quda
         cache.sync();
         x[component] = cache.load_y(read_y);
       };
-#endif
 
       swizzle(out_chi, y, partner_y); // apply the flavor-chirality swizzle between threads
 
