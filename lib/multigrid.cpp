@@ -1330,6 +1330,51 @@ namespace quda
     if (param.level < param.Nlevel - 2) coarse->dumpNullVectors();
   }
 
+  void MG::rebuildFromNullSpace(bool refresh)
+  {
+    pushLevel(param.level);
+
+    // rebuild this level's transfer operator, and with it the coarse operator, from the updated vectors
+    resetTransfer = true;
+    reset();
+
+    if (param.level < param.Nlevel - 2) {
+      // The new transfer operator has a new coarse basis, so the coarse-level vectors from before
+      // no longer mean anything.  As in the DDalphaAMG bootstrap setup, start the coarse level
+      // from the updated vectors restricted through the new transfer operator, refine them on the
+      // coarse level if we are generating on all levels, and rebuild the coarse level from them.
+      logQuda(QUDA_VERBOSE, "Restricting null space vectors\n");
+      for (auto i = 0; i < param.Nvec; i++) {
+        zero(B_coarse[i]);
+        transfer->R(B_coarse[i], param.B[i]);
+      }
+
+      const auto &mg = param.mg_global;
+      const int l = param.level + 1;
+      const bool load = mg.vec_load[l] == QUDA_BOOLEAN_TRUE && strcmp(mg.vec_infile[l], "") != 0;
+      const bool regenerate = mg.generate_all_levels == QUDA_BOOLEAN_TRUE
+        && mg.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_YES && mg.num_setup_iter[l] > 0 && !load;
+
+      if (regenerate) {
+        // the coarse level may have more vectors than this level, start those from random
+        for (auto i = param.Nvec; i < static_cast<int>(B_coarse.size()); i++)
+          spinorNoise(B_coarse[i], *coarse->rng, QUDA_NOISE_UNIFORM);
+
+        if (mg.use_eig_solver[l])
+          coarse->generateEigenVectors();
+        else
+          coarse->generateNullVectors(B_coarse, refresh);
+
+        // an MG setup solver on the coarse level has already rebuilt the levels below it
+        if (mg.use_eig_solver[l] || mg.setup_inv_type[l] != QUDA_MG_INVERTER) coarse->rebuildFromNullSpace(refresh);
+      } else {
+        coarse->rebuildFromNullSpace(refresh);
+      }
+    }
+
+    popLevel();
+  }
+
   void MG::generateNullVectors(std::vector<ColorSpinorField> &B, bool refresh)
   {
     pushLevel(param.level);
@@ -1484,28 +1529,12 @@ namespace quda
         }
       }
 
+      // with an MG setup solver, rebuild the hierarchy from the updated vectors so the next iteration uses it
       if (solverParam.inv_type == QUDA_MG_INVERTER) {
-
-        if (transfer) {
-          resetTransfer = true;
-          reset();
-          if ( param.level < param.Nlevel-2 ) {
-            if ( param.mg_global.generate_all_levels == QUDA_BOOLEAN_TRUE ) {
-              coarse->generateNullVectors(B_coarse, refresh);
-            } else {
-              logQuda(QUDA_VERBOSE, "Restricting null space vectors\n");
-              for (auto i = 0; i < param.Nvec; i++) {
-                zero(B_coarse[i]);
-                transfer->R(B_coarse[i], param.B[i]);
-              }
-              // rebuild the transfer operator in the coarse level
-              coarse->resetTransfer = true;
-              coarse->reset();
-            }
-          }
-        } else {
-          reset();
-        }
+        if (transfer)
+          rebuildFromNullSpace(refresh);
+        else
+          reset(); // first iteration: build the hierarchy below this level for the first time
       }
     }
 
