@@ -236,19 +236,16 @@ namespace quda {
 #pragma unroll
       for (int i = 0; i < n_flavor; i++) in_chi[i] = in.chiral_project(i);
 
-      auto swizzle = [&](half_fermion x[2], int chirality) {
-        if (chirality == 0)
-          cache.save_y(x[1], target::thread_idx().y);
-        else
-          cache.save_y(x[0], target::thread_idx().y);
+      const int y = target::thread_idx().y;
+      const int partner_y = y ^ 1; // Adjacent y indices form a flavor pair.
+      const int component = chirality ^ 1;
+      auto swizzle = [&](half_fermion x[2], int write_y, int read_y) {
+        cache.save_y(x[component], write_y);
         cache.sync();
-        if (chirality == 0)
-          x[1] = cache.load_y(target::thread_idx().y + 1);
-        else
-          x[0] = cache.load_y(target::thread_idx().y - 1);
+        x[component] = cache.load_y(read_y);
       };
 
-      swizzle(in_chi, chirality); // apply the flavor-chirality swizzle between threads
+      swizzle(in_chi, y, partner_y); // apply the flavor-chirality swizzle between threads
 
       half_fermion out_chi[n_flavor];
 #pragma unroll
@@ -276,8 +273,7 @@ namespace quda {
         }
       }
 
-      cache.sync();                // partner may still be reading our slot from the first swizzle
-      swizzle(out_chi, chirality); // undo the flavor-chirality swizzle
+      swizzle(out_chi, partner_y, y); // undo the flavor-chirality swizzle
 
       if (!allthreads || alive) {
         fermion out = out_chi[0].chiral_reconstruct(0) + out_chi[1].chiral_reconstruct(1);
