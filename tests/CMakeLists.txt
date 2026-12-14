@@ -1771,7 +1771,9 @@ add_test(NAME tune_test
                    --gtest_output=xml:tune_test.xml)
 
 # Multigrid tests: the default configurations use 24 null-space vectors on the aggregation levels, and need a
-# double/single precision pair, so only register them when the build instantiates those
+# double/single precision pair, so only register them when the build instantiates those.  Single is required even
+# for a half-precision hierarchy: the multigrid setup computes in at least single (the null-space vectors, the
+# coarse operators and the Kahler-Dirac inverse), storing the result in half
 if(QUDA_MULTIGRID AND double_prec AND single_prec)
   string(REPLACE "," ";" MG_TEST_NVEC_LIST "${QUDA_MULTIGRID_NVEC_LIST}")
   if("24" IN_LIST MG_TEST_NVEC_LIST)

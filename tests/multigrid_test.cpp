@@ -217,7 +217,7 @@ namespace
       for (int i = 1; i < mg_levels; i++) array[i] = value;
     };
 
-    return {
+    std::vector<wilson_config> configs = {
       // full outer solve and full smoothers throughout: full-field residual coarsening everywhere
       {"outer_direct",
        [=] {
@@ -245,6 +245,35 @@ namespace
       {"matpc_odd", [] { matpc_type = QUDA_MATPC_ODD_ODD; }},
       // communication-avoiding GCR smoothers
       {"ca_gcr_smoother", [=] { all_levels(smoother_type, QUDA_CA_GCR_INVERTER); }},
+      // communication-avoiding GCR on the coarsest level, as recommended for production: a basis as large as the
+      // iteration limit, so each solve is a single CA-GCR cycle
+      {"ca_gcr_coarsest",
+       [] {
+         coarse_solver[mg_levels - 1] = QUDA_CA_GCR_INVERTER;
+         coarse_solver_maxiter[mg_levels - 1] = 16;
+         coarse_solver_ca_basis_size[mg_levels - 1] = 16;
+       }},
+      // CG on the normal operator as the null-space setup solver, recommended for the twisted operators
+      {"cg_setup",
+       [] {
+         for (int i = 0; i < mg_levels - 1; i++) setup_inv[i] = QUDA_CG_INVERTER;
+       }},
+      // communication-avoiding CGNR as the null-space setup solver, with a Chebyshev basis (whose spectral bounds
+      // come from power iterations), which is stable at larger basis sizes than the power basis
+      {"ca_cgnr_setup",
+       [] {
+         for (int i = 0; i < mg_levels - 1; i++) {
+           setup_inv[i] = QUDA_CA_CGNR_INVERTER;
+           setup_ca_basis[i] = QUDA_CHEBYSHEV_BASIS;
+           setup_ca_basis_size[i] = 8;
+           setup_ca_lambda_min[i] = 0.0;
+           setup_ca_lambda_max[i] = -1.0;
+         }
+       }},
+      // the lowest singular vectors of the fine operator as its null-space vectors, instead of inverse iteration
+      {"eigenvector_null_space_fine", [] { mg_test::eigenvector_null_space(0); }},
+      // the lowest singular vectors of the last coarse level that has a coarser level, as its null-space vectors
+      {"eigenvector_null_space_coarse", [] { mg_test::eigenvector_null_space(mg_levels - 2); }},
       // additive Schwarz smoothing on the coarse levels: the smoother operator does not communicate between ranks
       {"coarse_schwarz", [=] { coarse_levels(mg_schwarz_type, QUDA_ADDITIVE_SCHWARZ); }},
       // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
@@ -271,6 +300,24 @@ namespace
       {"coarsest_mu_factor_collapsed", [] { mu_factor[mg_levels - 1] = 8.0; }, true,
        mg_test::mma_mode::collapse_coarsest, static_cast<int>(mg_test::mrhs_batch_sizes(1).back())},
     };
+
+    // half-precision coarse operators, null-space vectors and smoother halos, as recommended for production, then
+    // with only one of the coarse operators and the null-space vectors (with the smoother halos) in half, each with
+    // and without the MMA kernels; the sloppy precision stays single
+    if (mg_test::precision_enabled(QUDA_HALF_PRECISION)) {
+      const struct {
+        std::string name;
+        QudaPrecision precondition, null;
+      } precs[] = {{"half_precision", QUDA_HALF_PRECISION, QUDA_HALF_PRECISION},
+                   {"half_precondition", QUDA_HALF_PRECISION, QUDA_SINGLE_PRECISION},
+                   {"half_null", QUDA_SINGLE_PRECISION, QUDA_HALF_PRECISION}};
+      for (const auto &p : precs) {
+        auto set = [p] { mg_test::set_precondition_precision(p.precondition, p.null); };
+        configs.push_back({p.name, set});
+        configs.push_back({p.name + "_mma", set, false, mg_test::mma_mode::mma});
+      }
+    }
+    return configs;
   }
 
 } // namespace
@@ -499,8 +546,10 @@ INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve, ::testing::ValuesIn(bat
 /**
    Build and check the hierarchy, and solve a random source, for each of the Wilson multigrid configurations (see
    wilson_configs): full and even-odd preconditioned outer, coarse and smoother solves, and so full-field and
-   single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, coarsest-level deflation, and, for
-   the twisted operators, scaling the twisted mass on the coarse levels.
+   single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, a CA-GCR coarsest solver, CG and
+   CA-CGNR setup solvers, eigenvectors as null-space vectors, coarsest-level deflation, half-precision coarse
+   operators, null-space vectors or both (with and without MMA), and, for the twisted operators, scaling the twisted
+   mass on the coarse levels.
 */
 class MultigridConfig : public ::testing::TestWithParam<wilson_config>
 {

@@ -248,13 +248,11 @@ namespace
   /**
      @brief The "typical" production settings for Kahler-Dirac-optimized staggered multigrid (CA-GCR smoothers, CGNR
      null-space setup and coarsest solver, two block-orthogonalization passes), at a given precondition and null-space
-     precision
+     precision (see mg_test::set_precondition_precision)
   */
-  void apply_typical(QudaPrecision prec)
+  void apply_typical(QudaPrecision precondition, QudaPrecision null)
   {
-    prec_precondition = prec;
-    prec_null = prec;
-    smoother_halo_prec = prec; // setQudaPrecisions derived this from prec_null at startup
+    mg_test::set_precondition_precision(precondition, null);
     for (int i = 0; i < 3; i++) {
       smoother_type[i] = QUDA_CA_GCR_INVERTER;
       smoother_tol[i] = 1e-10;
@@ -280,22 +278,24 @@ namespace
      @brief Apply the typical settings (see apply_typical) for the lifetime of this object, restoring the command-line
      globals afterwards.  The batch solves and Update use these, as their multi-source solves converge in a handful of
      iterations, where the defaults take several tens (SetupIterations does not: its two setups cost more than that
-     saves).  Single precision is used where the build enables it, else half.
+     saves).  They keep the precondition and null-space precisions in effect: single by default, or as set on the
+     command line.
   */
   struct typical_settings {
     mg_test::config_globals saved;
     typical_settings()
     {
       saved.save();
-      apply_typical(mg_test::precision_enabled(QUDA_SINGLE_PRECISION) ? QUDA_SINGLE_PRECISION : QUDA_HALF_PRECISION);
+      apply_typical(prec_precondition, prec_null);
     }
     ~typical_settings() { saved.restore(); }
   };
 
   /**
      @brief The configurations StaggeredMultigridConfig tests, relative to the default three-level Kahler-Dirac
-     optimized hierarchy on 8^4.  Those with "typical" in the name use apply_typical, once for each of half and
-     single precision that the build enables.
+     optimized hierarchy on 8^4.  Those with "typical" in the name use apply_typical: in single precision, and
+     where the build enables half, with the coarse operators, the null-space vectors or both in half (the sloppy
+     precision stays single).
   */
   std::vector<staggered_config> staggered_configs()
   {
@@ -353,11 +353,38 @@ namespace
        }},
       // deflate the coarsest solve with singular vectors from a thick-restarted Lanczos on the normal operator
       {"coarsest_deflation", mg_test::deflate_coarsest},
+      // communication-avoiding GCR on the coarsest level, as with deflation in production: a basis as large as the
+      // iteration limit, so each solve is a single CA-GCR cycle
+      {"ca_gcr_coarsest",
+       [] {
+         coarse_solver[2] = QUDA_CA_GCR_INVERTER;
+         coarse_solver_maxiter[2] = 16;
+         coarse_solver_ca_basis_size[2] = 16;
+       }},
+      // communication-avoiding CGNR as the null-space setup solver, with a Chebyshev basis (whose spectral bounds
+      // come from power iterations)
+      {"ca_cgnr_setup",
+       [] {
+         setup_inv[1] = QUDA_CA_CGNR_INVERTER;
+         setup_ca_basis[1] = QUDA_CHEBYSHEV_BASIS;
+         setup_ca_basis_size[1] = 8;
+         setup_ca_lambda_min[1] = 0.0;
+         setup_ca_lambda_max[1] = -1.0;
+       }},
+      // the lowest singular vectors of the first aggregated level as its null-space vectors: they are generated in
+      // the staggered (DeGrand-Rossi) basis of that level
+      {"eigenvector_null_space", [] { mg_test::eigenvector_null_space(1); }},
     };
-    for (auto prec : {QUDA_HALF_PRECISION, QUDA_SINGLE_PRECISION}) {
-      if (!mg_test::precision_enabled(prec)) continue;
-      configs.push_back({std::string("typical_") + (prec == QUDA_HALF_PRECISION ? "half" : "single"),
-                         [prec] { apply_typical(prec); }});
+    const struct {
+      std::string name;
+      QudaPrecision precondition, null;
+    } precs[] = {{"typical_half", QUDA_HALF_PRECISION, QUDA_HALF_PRECISION},
+                 {"typical_half_precondition", QUDA_HALF_PRECISION, QUDA_SINGLE_PRECISION},
+                 {"typical_half_null", QUDA_SINGLE_PRECISION, QUDA_HALF_PRECISION},
+                 {"typical_single", QUDA_SINGLE_PRECISION, QUDA_SINGLE_PRECISION}};
+    for (const auto &p : precs) {
+      if (!mg_test::precision_enabled(p.precondition) || !mg_test::precision_enabled(p.null)) continue;
+      configs.push_back({p.name, [p] { apply_typical(p.precondition, p.null); }});
     }
     return configs;
   }
@@ -540,7 +567,8 @@ INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve, ::tes
 /**
    Build and check the hierarchy, and solve a random source, for each of the staggered multigrid configurations
    (see staggered_configs): the Kahler-Dirac variants, Schur-preconditioned outer and coarse solves, direct
-   aggregation, coarsest-level deflation, and typical production settings.
+   aggregation, coarsest-level deflation, a CA-GCR coarsest solver, a CA-CGNR setup solver, eigenvectors as
+   null-space vectors, and typical production settings.
 */
 class StaggeredMultigridConfig : public ::testing::TestWithParam<staggered_config>
 {

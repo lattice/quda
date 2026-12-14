@@ -481,11 +481,16 @@ namespace mg_test
   X(setup_inv)                                                                                                         \
   X(setup_tol)                                                                                                         \
   X(setup_maxiter)                                                                                                     \
+  X(setup_ca_basis)                                                                                                    \
+  X(setup_ca_basis_size)                                                                                               \
+  X(setup_ca_lambda_min)                                                                                               \
+  X(setup_ca_lambda_max)                                                                                               \
   X(mg_setup_use_mma)                                                                                                  \
   X(n_block_ortho)                                                                                                     \
   X(coarse_solver)                                                                                                     \
   X(coarse_solver_tol)                                                                                                 \
   X(coarse_solver_maxiter)                                                                                             \
+  X(coarse_solver_ca_basis_size)                                                                                       \
   X(prec_precondition)                                                                                                 \
   X(prec_null)                                                                                                         \
   X(smoother_halo_prec)                                                                                                \
@@ -519,22 +524,51 @@ namespace mg_test
   };
 
   /**
-     @brief Deflate the coarsest solve with 16 singular vectors, from a thick-restarted Lanczos on the normal operator,
-     by setting the command-line globals (so save and restore them with config_globals).  The coarse solver deflates
+     @brief Run a thick-restarted Lanczos on the normal operator of a level, without polynomial acceleration, by
+     setting the command-line globals (so save and restore them with config_globals).  On the coarsest level its
+     singular vectors deflate the coarse solve; on any other they are the null-space vectors.
+     @param[in] level The level
+     @param[in] n_conv The number of vectors to compute (nvec on that level)
+     @param[in] n_kr The size of the Krylov space
+     @param[in] tol The eigensolver tolerance
+  */
+  inline void use_eigensolver(int level, int n_conv, int n_kr, double tol)
+  {
+    mg_eig[level] = true;
+    nvec[level] = n_conv;
+    mg_eig_n_ev[level] = n_conv + 2;
+    mg_eig_n_kr[level] = n_kr;
+    mg_eig_tol[level] = tol;
+    mg_eig_max_restarts[level] = 1000;
+    mg_eig_use_poly_acc[level] = false;
+    mg_eig_use_normop[level] = true;
+    mg_eig_use_dagger[level] = false;
+  }
+
+  /**
+     @brief Deflate the coarsest solve with 16 singular vectors (see use_eigensolver).  The coarse solver deflates
      native-ordered fields, so a batch collapsed onto packed fields is expanded for the deflation and packed again.
   */
-  inline void deflate_coarsest()
+  inline void deflate_coarsest() { use_eigensolver(mg_levels - 1, 16, 48, 1e-4); }
+
+  /**
+     @brief Use the lowest singular vectors of a level's operator as its null-space vectors, keeping the level's
+     null-space size (see use_eigensolver)
+     @param[in] level The level, which must have a coarser level
+  */
+  inline void eigenvector_null_space(int level) { use_eigensolver(level, nvec[level], 64, 1e-5); }
+
+  /**
+     @brief Set the precision of the preconditioner: the coarse operators, the null-space vectors and the smoother
+     halo exchange, which setQudaPrecisions derives from the null-space precision only at startup
+     @param[in] precondition The precision of the coarse operators (and the fine-level preconditioner)
+     @param[in] null The precision of the null-space vectors and the smoother halo exchange
+  */
+  inline void set_precondition_precision(QudaPrecision precondition, QudaPrecision null)
   {
-    int c = mg_levels - 1;
-    mg_eig[c] = true;
-    nvec[c] = 16;
-    mg_eig_n_ev[c] = 18;
-    mg_eig_n_kr[c] = 48;
-    mg_eig_tol[c] = 1e-4;
-    mg_eig_max_restarts[c] = 1000;
-    mg_eig_use_poly_acc[c] = false;
-    mg_eig_use_normop[c] = true;
-    mg_eig_use_dagger[c] = false;
+    prec_precondition = precondition;
+    prec_null = null;
+    smoother_halo_prec = null;
   }
 
 } // namespace mg_test
