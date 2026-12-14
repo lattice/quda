@@ -1741,7 +1741,8 @@ namespace quda
 
     // Dummy array to keep the eigensolver happy.
     ColorSpinorParam csParam(param.B[0]);
-    csParam.gammaBasis = QUDA_UKQCD_GAMMA_BASIS;
+    // match the basis of the null-space vectors the eigenvectors are copied into (degrand-rossi for staggered)
+    csParam.gammaBasis = param.B[0].Nspin() == 1 ? QUDA_DEGRAND_ROSSI_GAMMA_BASIS : QUDA_UKQCD_GAMMA_BASIS;
     csParam.create = QUDA_ZERO_FIELD_CREATE;
     // This is the vector precision used by matResidual
     csParam.setPrecision(param.mg_global.invert_param->cuda_prec_sloppy, QUDA_INVALID_PRECISION, true);
