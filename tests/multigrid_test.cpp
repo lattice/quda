@@ -317,6 +317,24 @@ namespace
         configs.push_back({p.name + "_mma", set, false, mg_test::mma_mode::mma});
       }
     }
+
+    // null-space sizes other than the default 24, from those the build instantiates (see mg_test::nvec_pair):
+    // increasing from the first to the second coarsening, as in production, with and without the MMA kernels, and
+    // the larger size on both.  The names do not depend on the sizes, so results compare across builds.
+    auto [base, larger] = mg_test::nvec_pair();
+    if (base > 0) {
+      auto increasing = [base = base, larger = larger] {
+        printfQuda("nvec %d then %d\n", base, larger);
+        nvec[0] = base;
+        nvec[1] = larger;
+      };
+      configs.push_back({"nvec_increasing", increasing});
+      configs.push_back({"nvec_increasing_mma", increasing, false, mg_test::mma_mode::mma});
+      configs.push_back({"nvec_larger", [larger = larger] {
+                           printfQuda("nvec %d\n", larger);
+                           for (int i = 0; i < mg_levels - 1; i++) nvec[i] = larger;
+                         }});
+    }
     return configs;
   }
 
@@ -548,8 +566,8 @@ INSTANTIATE_TEST_SUITE_P(Multigrid, MultigridBatchSolve, ::testing::ValuesIn(bat
    wilson_configs): full and even-odd preconditioned outer, coarse and smoother solves, and so full-field and
    single-parity restriction, the odd-odd system, CA-GCR and Schwarz smoothers, a CA-GCR coarsest solver, CG and
    CA-CGNR setup solvers, eigenvectors as null-space vectors, coarsest-level deflation, half-precision coarse
-   operators, null-space vectors or both (with and without MMA), and, for the twisted operators, scaling the twisted
-   mass on the coarse levels.
+   operators, null-space vectors or both (with and without MMA), null-space sizes other than 24, and, for the
+   twisted operators, scaling the twisted mass on the coarse levels.
 */
 class MultigridConfig : public ::testing::TestWithParam<wilson_config>
 {

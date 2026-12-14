@@ -10,6 +10,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -101,6 +102,25 @@ namespace mg_test
   {
     static const std::vector<int> list = {MG_TEST_NVEC_LIST};
     return list;
+  }
+
+  /**
+     @brief The two null-space sizes the varying-nvec tests use, chosen from those the build instantiates, ignoring
+     those below 16 (the free-field size 6, say): the base is 24 if instantiated, else the smallest, and the larger is
+     the next instantiated size above it.  So 6,24,32 gives 24 and 32, and 24,64,96 gives 24 and 64.
+     @return The base and larger sizes, or {0, 0} if there is no usable size above the base
+  */
+  inline std::pair<int, int> nvec_pair()
+  {
+    std::vector<int> sizes;
+    for (int n : nvec_list())
+      if (n >= 16) sizes.push_back(n);
+    std::sort(sizes.begin(), sizes.end());
+    sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+    auto base = std::find(sizes.begin(), sizes.end(), 24);
+    if (base == sizes.end()) base = sizes.begin();
+    if (base == sizes.end() || base + 1 == sizes.end()) return {0, 0};
+    return {*base, *(base + 1)};
   }
 
   /** @return The multi-rhs sizes the MMA kernels are instantiated for, in increasing order (empty without MMA) */

@@ -386,6 +386,15 @@ namespace
       if (!mg_test::precision_enabled(p.precondition) || !mg_test::precision_enabled(p.null)) continue;
       configs.push_back({p.name, [p] { apply_typical(p.precondition, p.null); }});
     }
+
+    // a null-space size larger than the default 24 on the aggregation level, from those the build instantiates (see
+    // mg_test::nvec_pair); the name does not depend on the size, so results compare across builds
+    if (auto larger = mg_test::nvec_pair().second; larger > 0) {
+      configs.push_back({"nvec_larger", [larger] {
+                           printfQuda("nvec %d\n", larger);
+                           nvec[1] = larger;
+                         }});
+    }
     return configs;
   }
 
@@ -568,7 +577,7 @@ INSTANTIATE_TEST_SUITE_P(StaggeredMultigrid, StaggeredMultigridBatchSolve, ::tes
    Build and check the hierarchy, and solve a random source, for each of the staggered multigrid configurations
    (see staggered_configs): the Kahler-Dirac variants, Schur-preconditioned outer and coarse solves, direct
    aggregation, coarsest-level deflation, a CA-GCR coarsest solver, a CA-CGNR setup solver, eigenvectors as
-   null-space vectors, and typical production settings.
+   null-space vectors, a larger null-space size, and typical production settings.
 */
 class StaggeredMultigridConfig : public ::testing::TestWithParam<staggered_config>
 {
