@@ -168,7 +168,7 @@ struct StaggeredGSmearTestWrapper { //
 
     gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
-    constructHostGaugeField(qdp_inlink, gauge_param, argc, argv);
+    constructHostGaugeInputField(qdp_inlink, gauge_param, argc, argv);
     if (verify_results) computeTwoLinkCPU(qdp_twolnk, qdp_inlink, gauge_param);
 
     // QUDA always builds the two-links from the thin links; smear_compute_two_link = false only reuses the two-links

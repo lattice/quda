@@ -20,9 +20,7 @@ void setDims(int *);
  * @param[in] argc Command-line argument count, used when loading a file
  * @param[in] argv Command-line arguments, used when loading a file
  * @param[in] compute_on_gpu Whether to compute the fat and long links on the GPU
- * @param[in] default_mode Gauge input mode used when none is requested on the command line.  Generated modes
- * (heatbath, gaussian-su3) produce thin links that are treated like a loaded field; otherwise the legacy
- * --load-gauge / --unit-gauge selection applies.
+ * @param[in] default_mode Gauge input mode used when --gauge-input is not given (see resolveGaugeInputMode)
  */
 void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, void **qdp_fatlink,
                                       QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu,

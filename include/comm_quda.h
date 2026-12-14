@@ -348,6 +348,14 @@ namespace quda
   int comm_peer2peer_enabled_global();
 
   /**
+     @brief Query whether peer-to-peer policies are forced (set via
+     QUDA_ENABLE_P2P_FORCE=1), i.e., non-P2P dslash policy candidates are
+     excluded from tuning when eligible P2P links exist
+     @return True if P2P is forced for the current communicator
+  */
+  bool comm_peer2peer_force();
+
+  /**
      Query if peer-to-peer communication is enabled
      @param dir Direction (0 - backwards, 1 forwards)
      @param dim Dimension (0-3)
