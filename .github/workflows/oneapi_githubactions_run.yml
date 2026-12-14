@@ -84,5 +84,7 @@ jobs:
       run: |
         cd ${{github.workspace}}/build
         ls -al Testing/Temporary
-        #grep -B50 FAILED Testing/Temporary/LastTest.log
-        #grep -B50 -A2 Failed Testing/Temporary/LastTest.log
+        if [ -f Testing/Temporary/LastTest.log ]; then
+          grep -B50 FAILED Testing/Temporary/LastTest.log
+          grep -B50 -A2 Failed Testing/Temporary/LastTest.log
+        fi
