@@ -400,6 +400,40 @@ TEST(MultigridMma, SetupIterations)
   solve_and_verify(mg.mg, 5);
 }
 
+/**
+   Regression: an iterative setup with the MG setup solver on the fine level, which has two levels below it.  Each
+   setup iteration must rebuild every coarser level from the updated vectors, top down: previously, when generating
+   on all levels, the first coarse level regenerated its vectors but never rebuilt its transfer operator from them.
+   Run with null-vector and test-vector (DDalphaAMG) setups, generating the coarse vectors on each level or
+   restricting them (the restricting cases cover the new code path; the hierarchy checks pass either way for them).
+*/
+class MultigridSetupSolver : public ::testing::TestWithParam<std::tuple<QudaSetupType, bool>>
+{
+};
+
+TEST_P(MultigridSetupSolver, FineLevel)
+{
+  if (mg_levels < 3) MG_TEST_SKIP("needs at least three levels");
+  set_params();
+  SKIP_UNLESS_INSTANTIATED(mg_param);
+  mg_param.run_verify = QUDA_BOOLEAN_FALSE; // we run the checks ourselves
+  mg_param.setup_type = std::get<0>(GetParam());
+  mg_param.generate_all_levels = std::get<1>(GetParam()) ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
+  mg_param.setup_inv_type[0] = QUDA_MG_INVERTER;
+  mg_param.num_setup_iter[0] = 2;
+  mg_handle mg(mg_param);
+  mg_test::expect_hierarchy_ok(mg.mg);
+  solve_and_verify(mg.mg, 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(, MultigridSetupSolver,
+                         ::testing::Combine(::testing::Values(QUDA_NULL_VECTOR_SETUP, QUDA_TEST_VECTOR_SETUP),
+                                            ::testing::Bool()),
+                         [](const auto &info) {
+                           std::string type = std::get<0>(info.param) == QUDA_NULL_VECTOR_SETUP ? "null" : "test";
+                           return type + (std::get<1>(info.param) ? "_generate_all_levels" : "_restrict");
+                         });
+
 class MultigridBatchSolve : public ::testing::TestWithParam<mg_test::batch_solve_param>
 {
   mg_test::config_globals globals;
