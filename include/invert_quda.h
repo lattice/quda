@@ -143,6 +143,9 @@ namespace quda {
     /**< The precision used by the QUDA sloppy operator for multishift refinement */
     QudaPrecision precision_refinement_sloppy = QUDA_INVALID_PRECISION;
 
+    /**< Multi-shift: switch to precision_refinement_sloppy this many decades before shift 1 retires (0: never) */
+    double multishift_switch_decades = 0.0;
+
     /**< The precision used by the QUDA preconditioner */
     QudaPrecision precision_precondition = QUDA_INVALID_PRECISION;
 
@@ -302,6 +305,7 @@ namespace quda {
       precision(param.cuda_prec),
       precision_sloppy(param.cuda_prec_sloppy),
       precision_refinement_sloppy(param.cuda_prec_refinement_sloppy),
+      multishift_switch_decades(param.multishift_switch_decades),
       precision_precondition(param.cuda_prec_precondition),
       precision_eigensolver(param.cuda_prec_eigensolver),
       num_src(param.num_src),
@@ -1452,11 +1456,24 @@ public:
     ColorSpinorField r_sloppy;
     ColorSpinorField Ap;
     std::vector<ColorSpinorField> x_sloppy;
+    const DiracMatrix *matRefine = nullptr; // operator in precision_refinement_sloppy, used after the switch
 
     void create(std::vector<ColorSpinorField> &x, const ColorSpinorField &b, std::vector<ColorSpinorField> &p);
 
   public:
     MultiShiftCG(const DiracMatrix &mat, const DiracMatrix &matSloppy, SolverParam &param);
+
+    /**
+       @brief Constructor for a multi-shift solve that may continue in the refinement precision: once the residual
+       of shift 1 is within param.multishift_switch_decades of the residual at which it retires, the iterated
+       residual and the search directions are converted to param.precision_refinement_sloppy and matRefine replaces
+       matSloppy for the rest of the solve (only if param.multishift_switch_decades > 0)
+       @param[in] mat Precise operator
+       @param[in] matSloppy Sloppy operator
+       @param[in] matRefine Operator in the refinement precision
+       @param[in] param Solver parameters
+    */
+    MultiShiftCG(const DiracMatrix &mat, const DiracMatrix &matSloppy, const DiracMatrix &matRefine, SolverParam &param);
 
     /**
      * @brief Run multi-shift and return Krylov-space at the end of the solve in p and r2_old_arry.

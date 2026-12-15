@@ -362,6 +362,7 @@ extern std::vector<double> multishift_shifts;
 extern std::vector<double> multishift_masses;
 extern std::vector<double> multishift_tols;
 extern std::vector<double> multishift_tols_hq;
+extern double multishift_switch_decades;
 extern bool verify_results;
 extern bool low_mode_check;
 extern bool oblique_proj_check;

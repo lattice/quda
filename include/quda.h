@@ -152,6 +152,11 @@ extern "C" {
     int maxiter; /**< Maximum number of iterations in the linear solver */
     double reliable_delta; /**< Reliable update tolerance */
     double reliable_delta_refinement; /**< Reliable update tolerance used in post multi-shift solver refinement */
+    /**< Multi-shift solver: once the residual of shift 1 is within this many decades of the residual at which it
+       retires, continue the solve with cuda_prec_refinement_sloppy as the sloppy precision (the precise precision
+       stays cuda_prec).  Only used when cuda_prec_refinement_sloppy is lower than cuda_prec_sloppy and the true
+       residual is computed; zero (the default) disables the switch. */
+    double multishift_switch_decades;
     int use_alternative_reliable; /**< Whether to use alternative reliable updates */
     int use_sloppy_partial_accumulator; /**< Whether to keep the partial solution accumuator in sloppy precision */
 

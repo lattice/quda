@@ -451,6 +451,12 @@ void printQudaInvertParam(QudaInvertParam *param) {
 #endif
 
 #ifdef INIT_PARAM
+  P(multishift_switch_decades, 0.0); /**< Default is to not switch precision in the multi-shift solver */
+#else
+  P(multishift_switch_decades, INVALID_DOUBLE);
+#endif
+
+#ifdef INIT_PARAM
   P(use_alternative_reliable, 0); /**< Default is to not use alternative relative updates, e.g., use delta to determine reliable trigger */
   P(use_sloppy_partial_accumulator, 0); /**< Default is to use a high-precision accumulator (not yet supported in all solvers) */
   P(solution_accumulator_pipeline, 1); /**< Default is solution accumulator depth of 1 */

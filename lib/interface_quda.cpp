@@ -3821,26 +3821,32 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   massRescale(b, *param, true);
   profileMulti.TPSTOP(QUDA_PROFILE_PREAMBLE);
 
-  DiracMatrix *m, *mSloppy;
+  DiracMatrix *m, *mSloppy, *mRefine = nullptr;
+  // the multi-shift solve may continue in the refinement precision once the shifts are close to retiring
+  const bool ms_switch = param->compute_true_res && param->multishift_switch_decades > 0.0
+    && param->cuda_prec_refinement_sloppy < param->cuda_prec_sloppy;
 
   if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
       param->dslash_type == QUDA_STAGGERED_DSLASH) {
     m = new DiracM(dirac);
     mSloppy = new DiracM(diracSloppy);
+    if (ms_switch) mRefine = new DiracM(*dRefine);
   } else {
     m = new DiracMdagM(dirac);
     mSloppy = new DiracMdagM(diracSloppy);
+    if (ms_switch) mRefine = new DiracMdagM(*dRefine);
   }
 
   SolverParam solverParam(*param);
   {
-    MultiShiftCG cg_m(*m, *mSloppy, solverParam);
+    auto cg_m = mRefine ? MultiShiftCG(*m, *mSloppy, *mRefine, solverParam) : MultiShiftCG(*m, *mSloppy, solverParam);
     cg_m(x, b, p, r2_old);
   }
   solverParam.updateInvertParam(*param);
 
   delete m;
   delete mSloppy;
+  delete mRefine;
 
   if (param->compute_true_res) {
     // check each shift has the desired tolerance and use sequential CG to refine

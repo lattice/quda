@@ -317,6 +317,7 @@ std::vector<std::array<quda::real_t, 2>> solve(test_t param)
       errorQuda("Multishift currently doesn't support split grid.\n");
 
     inv_param.num_offset = multishift;
+    inv_param.multishift_switch_decades = multishift_switch_decades;
 
     // Consistency check for masses, tols, tols_hq size if we're setting custom values
     if (multishift_shifts.size() != 0)

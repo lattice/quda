@@ -102,6 +102,7 @@ std::vector<double> multishift_shifts = {};
 std::vector<double> multishift_masses = {};
 std::vector<double> multishift_tols = {};
 std::vector<double> multishift_tols_hq = {};
+double multishift_switch_decades = 0.0;
 bool verify_results = true;
 bool low_mode_check = false;
 bool oblique_proj_check = false;
@@ -624,6 +625,10 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
   quda_app->add_option(
     "--multishift-tols-hq", multishift_tols_hq,
     "List of hq tolerances to use in a multi-shift solve. Default is the input hq tolerance (default 0)");
+  quda_app->add_option(
+    "--multishift-switch-decades", multishift_switch_decades,
+    "Switch the multi-shift solver to the refinement precision this many decades before shift 1 retires; 0 "
+    "disables (default 0)");
   quda_app->add_option("--ngcrkrylov", gcrNkrylov,
                        "The number of inner iterations to use for GCR, BiCGstab-l, CA-CG, CA-GCR (default 8)");
   quda_app->add_option("--niter", niter, "The number of iterations to perform (default 100)");
