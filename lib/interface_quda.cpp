@@ -346,6 +346,15 @@ namespace quda {
 
   void solve(const std::vector<void *> &hp_x, const std::vector<void *> &hp_b, QudaInvertParam &param,
              const GaugeField &u);
+
+  /**
+     @brief Multi-shift solver driver: solves for all the shifts in param, then refines the shifts that need it
+     (see lib/multishift_solve.cpp)
+     @param[out] x The solution for each shift
+     @param[in,out] b The source, which is rescaled in place
+     @param[in,out] param The solver parameters, updated with the iteration count, residuals and action
+  */
+  void solveMultiShift(std::vector<ColorSpinorField> &x, ColorSpinorField &b, QudaInvertParam &param);
 }
 
 void setVerbosityQuda(QudaVerbosity verbosity, const char prefix[], FILE *outfile)
@@ -3731,32 +3740,6 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     errorQuda("Multi-shift solver does not support distance preconditioning");
   }
 
-  // Create the matrix.
-  // The way this works is that createDirac will create 'd' and 'dSloppy'
-  // which are global. We then grab these with references...
-  //
-  // Balint: Isn't there a nice construction pattern we could use here? This is
-  // expedient but yucky.
-  //  DiracParam diracParam;
-  if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-      param->dslash_type == QUDA_STAGGERED_DSLASH){
-    param->mass = sqrt(param->offset[0]/4);
-  }
-
-  Dirac *d = nullptr;
-  Dirac *dSloppy = nullptr;
-  Dirac *dPre = nullptr;
-  Dirac *dRefine = nullptr;
-
-  // Create the dirac operator and a sloppy, precon, and refine.
-  createDiracWithRefine(d, dSloppy, dPre, dRefine, *param, pc_solve);
-  Dirac &dirac = *d;
-  Dirac &diracSloppy = *dSloppy;
-  dirac.prefetch(QUDA_CUDA_FIELD_LOCATION);
-  diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
-
-  std::vector<real_t> r2_old(param->num_offset);
-
   // Grab the dimension array of the input gauge field.
   const auto X = (param->dslash_type == QUDA_ASQTAD_DSLASH) ? gaugeFatPrecise->X() : gaugePrecise->X();
 
@@ -3801,265 +3784,17 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   for (auto i = old_size; i < solutionResident.size(); i++) solutionResident[i] = ColorSpinorField(cudaParam);
 
   std::vector<ColorSpinorField> &x = solutionResident;
-  std::vector<ColorSpinorField> p;
 
-  profileMulti.TPSTART(QUDA_PROFILE_PREAMBLE);
+  solveMultiShift(x, b, *param);
 
-  // Check source norms
-  real_t nb = blas::norm2(b);
-  if (nb == 0.0) errorQuda("Source has zero norm");
-  logQuda(QUDA_VERBOSE, "Source: %g\n", nb);
-
-  // rescale the source vector to help prevent the onset of underflow
-  if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { blas::ax(1.0 / quda::sqrt(nb), b); }
-
-  // backup shifts
-  double unscaled_shifts[QUDA_MAX_MULTI_SHIFT];
-  for (int i = 0; i < param->num_offset; i++) { unscaled_shifts[i] = param->offset[i]; }
-
-  // rescale
-  massRescale(b, *param, true);
-  profileMulti.TPSTOP(QUDA_PROFILE_PREAMBLE);
-
-  DiracMatrix *m, *mSloppy, *mRefine = nullptr;
-  // the multi-shift solve may continue in the refinement precision once the shifts are close to retiring
-  const bool ms_switch = param->compute_true_res && param->multishift_switch_decades > 0.0
-    && param->cuda_prec_refinement_sloppy < param->cuda_prec_sloppy;
-
-  if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-      param->dslash_type == QUDA_STAGGERED_DSLASH) {
-    m = new DiracM(dirac);
-    mSloppy = new DiracM(diracSloppy);
-    if (ms_switch) mRefine = new DiracM(*dRefine);
-  } else {
-    m = new DiracMdagM(dirac);
-    mSloppy = new DiracMdagM(diracSloppy);
-    if (ms_switch) mRefine = new DiracMdagM(*dRefine);
-  }
-
-  SolverParam solverParam(*param);
-  {
-    auto cg_m = mRefine ? MultiShiftCG(*m, *mSloppy, *mRefine, solverParam) : MultiShiftCG(*m, *mSloppy, solverParam);
-    cg_m(x, b, p, r2_old);
-  }
-  solverParam.updateInvertParam(*param);
-
-  delete m;
-  delete mSloppy;
-  delete mRefine;
-
-  if (param->compute_true_res) {
-    // check each shift has the desired tolerance and use sequential CG to refine
-    cudaParam.create = QUDA_ZERO_FIELD_CREATE;
-    ColorSpinorField r(cudaParam);
-    QudaInvertParam refineparam = *param;
-    refineparam.cuda_prec_sloppy = param->cuda_prec_refinement_sloppy;
-    Dirac &dirac = *d;
-    Dirac &diracSloppy = *dRefine;
-    diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
-
-    const bool staggered = param->dslash_type == QUDA_ASQTAD_DSLASH || param->dslash_type == QUDA_STAGGERED_DSLASH;
-    bool batched = param->multishift_refine_batched;
-    if (batched
-        && (!staggered || (param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL) || param->use_alternative_reliable
-            || param->pipeline || param->solution_accumulator_pipeline > 1)) {
-      warningQuda("Batched multi-shift refinement requires a staggered operator without heavy-quark residual, "
-                  "alternative reliable updates or pipelining; refining the shifts one after another");
-      batched = false;
-    }
-
-    if (batched) {
-      // Refine the shifts that need it together, as one multi-RHS CG in which each shift is a per-RHS shift of the
-      // operator relative to shift 0 (the mass of dirac).  The shifts are ordered lightest first, so the heaviest
-      // remaining shift drives the reliable updates as each retires from the batch on convergence.  The batch is
-      // solved to the tightest of the refinement tolerances of its shifts.
-      std::vector<int> idx;
-      double tol = 1.0;
-      for (int i = 0; i < param->num_offset; i++) {
-        const double prec_tol = std::pow(10., (-2 * (int)param->cuda_prec + 4)); // implicit refinment limit of 1e-12
-        const double iter_tol = (param->iter_res_offset[i] < prec_tol ? prec_tol : (param->iter_res_offset[i] * 1.1));
-        const double refine_tol = (param->tol_offset[i] == 0.0 ? iter_tol : param->tol_offset[i]);
-        if (param->true_res_offset[i] > refine_tol) {
-          logQuda(QUDA_SUMMARIZE, "Refining shift %d: L2 residual %e / %e (actual / requested)\n", i,
-                  param->true_res_offset[i], refine_tol);
-          idx.push_back(i);
-          tol = std::min(tol, refine_tol);
-        }
-      }
-      std::stable_sort(idx.begin(), idx.end(), [&](int i, int j) { return param->offset[i] < param->offset[j]; });
-
-      if (!idx.empty()) {
-        vector_ref<ColorSpinorField> x_refine;
-        vector_ref<const ColorSpinorField> b_refine, p_refine;
-        vector<real_t> r2_old_refine(idx.size(), 0.0);
-        ColorSpinorField empty;
-        SolverParam solverParam(refineparam);
-        solverParam.iter = 0;
-        solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
-        solverParam.tol = tol;
-        solverParam.delta = param->reliable_delta_refinement;
-        solverParam.rhs_dropout = true;
-        solverParam.true_res.resize(idx.size(), 0.0);
-        solverParam.true_res_hq.resize(idx.size(), 0.0);
-        for (auto j = 0u; j < idx.size(); j++) {
-          x_refine.push_back(x[idx[j]]);
-          b_refine.push_back(b);
-          // shift 0 continues from the final search direction of the multi-shift solver
-          p_refine.push_back(idx[j] == 0 ? p[0] : empty);
-          if (idx[j] == 0) r2_old_refine[j] = r2_old[0];
-          solverParam.rhs_shift.push_back(param->offset[idx[j]] - param->offset[0]);
-        }
-
-        {
-          DiracM m(dirac), mSloppy(diracSloppy);
-          CG cg(m, mSloppy, mSloppy, mSloppy, solverParam);
-          cg(x_refine, b_refine, p_refine, r2_old_refine);
-        }
-
-        for (auto j = 0u; j < idx.size(); j++) {
-          param->true_res_offset[idx[j]] = solverParam.true_res[j];
-          param->true_res_hq_offset[idx[j]] = solverParam.true_res_hq[j];
-        }
-        param->iter += solverParam.iter;
-      }
-    }
-
-#define REFINE_INCREASING_MASS
-#ifdef REFINE_INCREASING_MASS
-    for (int i = 0; !batched && i < param->num_offset; i++) {
-#else
-    for (int i = param->num_offset - 1; !batched && i >= 0; i--) {
-#endif
-      double rsd_hq = param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL ?
-	param->true_res_hq_offset[i] : 0;
-      double tol_hq = param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL ?
-	param->tol_hq_offset[i] : 0;
-
-      /*
-	In the case where the shifted systems have zero tolerance
-	specified, we refine these systems until either the limit of
-	precision is reached (prec_tol) or until the tolerance reaches
-	the iterated residual tolerance of the previous multi-shift
-	solver (iter_res_offset[i]), which ever is greater.
-      */
-      const double prec_tol = std::pow(10.,(-2*(int)param->cuda_prec+4)); // implicit refinment limit of 1e-12
-      const double iter_tol = (param->iter_res_offset[i] < prec_tol ? prec_tol : (param->iter_res_offset[i] *1.1));
-      const double refine_tol = (param->tol_offset[i] == 0.0 ? iter_tol : param->tol_offset[i]);
-      // refine if either L2 or heavy quark residual tolerances have not been met, only if desired residual is > 0
-      if (param->true_res_offset[i] > refine_tol || rsd_hq > tol_hq) {
-        logQuda(QUDA_SUMMARIZE, "Refining shift %d: L2 residual %e / %e, heavy quark %e / %e (actual / requested)\n", i,
-                param->true_res_offset[i], param->tol_offset[i], rsd_hq, tol_hq);
-
-        // for staggered the shift is just a change in mass term (FIXME: for twisted mass also)
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          dirac.setMass(sqrt(param->offset[i]/4));
-          diracSloppy.setMass(sqrt(param->offset[i]/4));
-        }
-
-        DiracMatrix *m, *mSloppy;
-
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          m = new DiracM(dirac);
-          mSloppy = new DiracM(diracSloppy);
-        } else {
-          m = new DiracMdagM(dirac);
-          mSloppy = new DiracMdagM(diracSloppy);
-        }
-
-        // need to curry in the shift if we are not doing staggered
-        if (param->dslash_type != QUDA_ASQTAD_DSLASH && param->dslash_type != QUDA_STAGGERED_DSLASH) {
-          m->shift = param->offset[i];
-          mSloppy->shift = param->offset[i];
-        }
-
-        if (false) { // experimenting with Minimum residual extrapolation
-                     // only perform MRE using current and previously refined solutions
-#ifdef REFINE_INCREASING_MASS
-	  const int nRefine = i+1;
-#else
-	  const int nRefine = param->num_offset - i + 1;
-#endif
-
-          cudaParam.create = QUDA_NULL_FIELD_CREATE;
-          std::vector<ColorSpinorField> q(nRefine, cudaParam);
-          std::vector<ColorSpinorField> z(nRefine, cudaParam);
-
-          z[0] = x[0]; // zero solution already solved
-#ifdef REFINE_INCREASING_MASS
-          for (int j = 1; j < nRefine; j++) z[j] = x[j];
-#else
-          for (int j = 1; j < nRefine; j++) z[j] = x[param->num_offset - j];
-#endif
-
-          bool orthogonal = false;
-          bool apply_mat = true;
-          bool hermitian = true;
-          MinResExt mre(*m, orthogonal, apply_mat, hermitian);
-          mre(x[i], b, z, q);
-        }
-
-        SolverParam solverParam(refineparam);
-        solverParam.iter = 0;
-        solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
-        solverParam.tol = (param->tol_offset[i] > 0.0 ? param->tol_offset[i] : iter_tol); // set L2 tolerance
-        solverParam.tol_hq = param->tol_hq_offset[i];                                     // set heavy quark tolerance
-        solverParam.delta = param->reliable_delta_refinement;
-
-        {
-          CG cg(*m, *mSloppy, *mSloppy, *mSloppy, solverParam);
-          if (i == 0)
-            cg(x[i], b, p[i], r2_old[i]);
-          else
-            cg(x[i], b);
-        }
-
-        solverParam.true_res_offset[i] = solverParam.true_res[i];
-        solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[i];
-        solverParam.updateInvertParam(*param,i);
-
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          dirac.setMass(sqrt(param->offset[0]/4)); // restore just in case
-          diracSloppy.setMass(sqrt(param->offset[0]/4)); // restore just in case
-        }
-
-        delete m;
-        delete mSloppy;
-      }
-    }
-  }
-
-  // restore shifts
-  for (int i = 0; i < param->num_offset; i++) param->offset[i] = unscaled_shifts[i];
-
-  if (param->compute_action) {
-    complex_t action(0);
-    for (int i = 0; i < param->num_offset; i++) action += real_t(param->residue[i]) * blas::cDotProduct(b, x[i]);
-    param->action[0] = static_cast<double>(action.real());
-    param->action[1] = static_cast<double>(action.imag());
-  }
-
-  for(int i=0; i < param->num_offset; i++) {
-    if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { // rescale the solution
-      blas::ax(quda::sqrt(nb), x[i]);
-    }
-
-    logQuda(QUDA_VERBOSE, "Solution %d = %g\n", i, blas::norm2(x[i]));
-    if (!param->make_resident_solution) h_x[i] = x[i];
-  }
+  if (!param->make_resident_solution)
+    for (int i = 0; i < param->num_offset; i++) h_x[i] = x[i];
 
   profileMulti.TPSTART(QUDA_PROFILE_EPILOGUE);
 
   if (!param->make_resident_solution) solutionResident.clear();
 
   profileMulti.TPSTOP(QUDA_PROFILE_EPILOGUE);
-
-  delete d;
-  delete dSloppy;
-  delete dPre;
-  delete dRefine;
 
   profilerStop(__func__);
   popVerbosity();
