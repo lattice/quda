@@ -157,6 +157,10 @@ extern "C" {
        stays cuda_prec).  Only used when cuda_prec_refinement_sloppy is lower than cuda_prec_sloppy and the true
        residual is computed; zero (the default) disables the switch. */
     double multishift_switch_decades;
+    /**< Multi-shift solver: refine the shifts that need it together, as a single multi-right-hand-side CG in which
+       each shift is a per-right-hand-side mass, rather than one after another.  Each shift retires from the batch
+       once it converges.  Supported for staggered operators only. */
+    bool multishift_refine_batched;
     int use_alternative_reliable; /**< Whether to use alternative reliable updates */
     int use_sloppy_partial_accumulator; /**< Whether to keep the partial solution accumuator in sloppy precision */
 

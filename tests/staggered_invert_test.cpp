@@ -318,6 +318,7 @@ std::vector<std::array<quda::real_t, 2>> solve(test_t param)
 
     inv_param.num_offset = multishift;
     inv_param.multishift_switch_decades = multishift_switch_decades;
+    inv_param.multishift_refine_batched = multishift_refine_batched;
 
     // Consistency check for masses, tols, tols_hq size if we're setting custom values
     if (multishift_shifts.size() != 0)

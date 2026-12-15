@@ -452,8 +452,12 @@ void printQudaInvertParam(QudaInvertParam *param) {
 
 #ifdef INIT_PARAM
   P(multishift_switch_decades, 0.0); /**< Default is to not switch precision in the multi-shift solver */
+  P(multishift_refine_batched, false); /**< Default is to refine the shifts one after another */
 #else
   P(multishift_switch_decades, INVALID_DOUBLE);
+#endif
+#ifdef PRINT_PARAM
+  P(multishift_refine_batched, false);
 #endif
 
 #ifdef INIT_PARAM

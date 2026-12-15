@@ -3858,11 +3858,77 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     Dirac &diracSloppy = *dRefine;
     diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
 
+    const bool staggered = param->dslash_type == QUDA_ASQTAD_DSLASH || param->dslash_type == QUDA_STAGGERED_DSLASH;
+    bool batched = param->multishift_refine_batched;
+    if (batched
+        && (!staggered || (param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL) || param->use_alternative_reliable
+            || param->pipeline || param->solution_accumulator_pipeline > 1)) {
+      warningQuda("Batched multi-shift refinement requires a staggered operator without heavy-quark residual, "
+                  "alternative reliable updates or pipelining; refining the shifts one after another");
+      batched = false;
+    }
+
+    if (batched) {
+      // Refine the shifts that need it together, as one multi-RHS CG in which each shift is a per-RHS shift of the
+      // operator relative to shift 0 (the mass of dirac).  The shifts are ordered lightest first, so the heaviest
+      // remaining shift drives the reliable updates as each retires from the batch on convergence.  The batch is
+      // solved to the tightest of the refinement tolerances of its shifts.
+      std::vector<int> idx;
+      double tol = 1.0;
+      for (int i = 0; i < param->num_offset; i++) {
+        const double prec_tol = std::pow(10., (-2 * (int)param->cuda_prec + 4)); // implicit refinment limit of 1e-12
+        const double iter_tol = (param->iter_res_offset[i] < prec_tol ? prec_tol : (param->iter_res_offset[i] * 1.1));
+        const double refine_tol = (param->tol_offset[i] == 0.0 ? iter_tol : param->tol_offset[i]);
+        if (param->true_res_offset[i] > refine_tol) {
+          logQuda(QUDA_SUMMARIZE, "Refining shift %d: L2 residual %e / %e (actual / requested)\n", i,
+                  param->true_res_offset[i], refine_tol);
+          idx.push_back(i);
+          tol = std::min(tol, refine_tol);
+        }
+      }
+      std::stable_sort(idx.begin(), idx.end(), [&](int i, int j) { return param->offset[i] < param->offset[j]; });
+
+      if (!idx.empty()) {
+        vector_ref<ColorSpinorField> x_refine;
+        vector_ref<const ColorSpinorField> b_refine, p_refine;
+        vector<real_t> r2_old_refine(idx.size(), 0.0);
+        ColorSpinorField empty;
+        SolverParam solverParam(refineparam);
+        solverParam.iter = 0;
+        solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
+        solverParam.tol = tol;
+        solverParam.delta = param->reliable_delta_refinement;
+        solverParam.rhs_dropout = true;
+        solverParam.true_res.resize(idx.size(), 0.0);
+        solverParam.true_res_hq.resize(idx.size(), 0.0);
+        for (auto j = 0u; j < idx.size(); j++) {
+          x_refine.push_back(x[idx[j]]);
+          b_refine.push_back(b);
+          // shift 0 continues from the final search direction of the multi-shift solver
+          p_refine.push_back(idx[j] == 0 ? p[0] : empty);
+          if (idx[j] == 0) r2_old_refine[j] = r2_old[0];
+          solverParam.rhs_shift.push_back(param->offset[idx[j]] - param->offset[0]);
+        }
+
+        {
+          DiracM m(dirac), mSloppy(diracSloppy);
+          CG cg(m, mSloppy, mSloppy, mSloppy, solverParam);
+          cg(x_refine, b_refine, p_refine, r2_old_refine);
+        }
+
+        for (auto j = 0u; j < idx.size(); j++) {
+          param->true_res_offset[idx[j]] = solverParam.true_res[j];
+          param->true_res_hq_offset[idx[j]] = solverParam.true_res_hq[j];
+        }
+        param->iter += solverParam.iter;
+      }
+    }
+
 #define REFINE_INCREASING_MASS
 #ifdef REFINE_INCREASING_MASS
-    for(int i=0; i < param->num_offset; i++) {
+    for (int i = 0; !batched && i < param->num_offset; i++) {
 #else
-    for(int i=param->num_offset-1; i >= 0; i--) {
+    for (int i = param->num_offset - 1; !batched && i >= 0; i--) {
 #endif
       double rsd_hq = param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL ?
 	param->true_res_hq_offset[i] : 0;
