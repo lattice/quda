@@ -127,12 +127,18 @@ namespace quda
   template device_reduce_t transform_reduce<plus<device_reduce_t>, complex<short>, unsigned int, square_<double, short>>(
     QudaFieldLocation, complex<short> const *, unsigned int, square_<double, short>);
   // abs_max
+  template void transform_reduce<maximum<double>, complex<double>, unsigned long, abs_max_<double, double>, identity>(
+    QudaFieldLocation, std::vector<double> &, std::vector<complex<double> *> const &, unsigned long,
+    abs_max_<double, double>, identity);
   template void transform_reduce<maximum<double>, complex<double>, unsigned int, abs_max_<double, double>, identity>(
     QudaFieldLocation, std::vector<double> &, std::vector<complex<double> *> const &, unsigned int,
     abs_max_<double, double>, identity);
   template void transform_reduce<maximum<float>, complex<int>, unsigned int, abs_max_<float, int>, identity>(
     QudaFieldLocation, std::vector<float> &, std::vector<complex<int> *> const &, unsigned int, abs_max_<float, int>,
     identity);
+  template void transform_reduce<maximum<float>, complex<float>, unsigned long, abs_max_<float, float>, identity>(
+    QudaFieldLocation, std::vector<float> &, std::vector<complex<float> *> const &, unsigned long,
+    abs_max_<float, float>, identity);
   template void transform_reduce<maximum<float>, complex<float>, unsigned int, abs_max_<float, float>, identity>(
     QudaFieldLocation, std::vector<float> &, std::vector<complex<float> *> const &, unsigned int,
     abs_max_<float, float>, identity);
