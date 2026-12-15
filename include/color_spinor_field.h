@@ -497,6 +497,13 @@ namespace quda
     size_t GhostNormBytes() const { return ghost_bytes; }
     void PrintDims() const { printfQuda("dimensions=%d %d %d %d\n", x[0], x[1], x[2], x[3]); }
 
+    /**
+       @brief Point the field at an existing allocation, which the field
+       does not own.  The field cache uses this to reuse a cached field
+       as a reference to new data.
+       @param[in] v Pointer to the data
+       @param[in] type The memory type of the data
+    */
     void set_data(void *v, QudaMemoryType type) { this->v = {v, type}; }
 
     /**
@@ -710,8 +717,6 @@ namespace quda
       dimension.
       */
     bool isNative() const { return fieldOrder == QUDA_NATIVE_FIELD_ORDER ? true : false; }
-
-    bool is_reference() const { return reference; }
 
     bool IsComposite() const { return composite_descr.is_composite; }
     bool IsComponent() const { return composite_descr.is_component; }
@@ -960,6 +965,13 @@ namespace quda
      */
     static void test_compatible_weak(const ColorSpinorField &a, const ColorSpinorField &b);
 
+    /**
+       @brief Check if two fields are aliases: they are compatible and
+       point to the same data
+       @param[in] a Input field
+       @param[in] b Input field
+       @return Return true if the two fields are aliases
+     */
     static bool are_aliases(const ColorSpinorField &a, const ColorSpinorField &b)
     {
       return are_compatible(a, b) && a.data() == b.data();

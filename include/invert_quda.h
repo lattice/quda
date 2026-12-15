@@ -485,6 +485,13 @@ namespace quda {
     void set_tol(real_t tol) { param.tol = tol; }
     void set_maxiter(int maxiter) { param.maxiter = maxiter; }
 
+    /**
+       @brief Update the settings the solver copies from its param at
+       construction (use_init_guess, return_residual and
+       compute_true_res), so a solver can be reused when these change,
+       e.g., as a multigrid smoother
+       @param[in] param The param to take the settings from
+     */
     void update_param(const SolverParam &param)
     {
       this->use_init_guess = param.use_init_guess;
