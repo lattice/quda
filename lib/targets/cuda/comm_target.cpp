@@ -4,7 +4,19 @@
 #include <util_quda.h>
 #include <algorithm>
 #include <shmem_helper.cuh>
+#include <cstdlib>
 #include <cstring>
+#include <cerrno>
+#include <cstdint>
+#include <random>
+#include <string>
+#include <vector>
+#ifdef MNNVL_COMMS
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 namespace quda
 {
@@ -128,47 +140,185 @@ namespace quda
   }
 
 #ifdef MNNVL_COMMS
-  void *comm_create_local_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, size_t bytes)
+  static QudaBufferLocalization localize_p2p_bufs = QUDA_LOCALIZE_NONE;
+  static QudaBufferLocalization localize_gdr_bufs = QUDA_LOCALIZE_NONE;
+
+  bool comm_fabric_handles_enabled()
   {
-    // Allocate local memory handle
+    static int enabled = -1;
+    if (enabled < 0) {
+      const char *value = std::getenv("QUDA_ENABLE_FABRIC_HANDLES");
+      if (!value || std::strcmp(value, "1") == 0) {
+        enabled = 1;
+      } else if (std::strcmp(value, "0") == 0) {
+        enabled = 0;
+      } else {
+        errorQuda("QUDA_ENABLE_FABRIC_HANDLES must be 0 or 1 (got '%s')", value);
+      }
+    }
+    return enabled == 1;
+  }
+
+  static CUmemAllocationHandleType vmm_handle_type()
+  {
+    return comm_fabric_handles_enabled() ? CU_MEM_HANDLE_TYPE_FABRIC : CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
+  }
+
+  /**
+     @brief Datagram socket in the abstract Unix namespace, used to pass file descriptors
+     between ranks on one node. The name carries a random nonce, so ranks in different
+     containers or PID namespaces cannot collide.
+  */
+  struct FdSocket {
+    int fd = -1;
+    uint64_t nonce = 0;
+
+    static socklen_t make_address(sockaddr_un &addr, uint64_t nonce)
+    {
+      std::memset(&addr, 0, sizeof(addr));
+      addr.sun_family = AF_UNIX;
+      const std::string name = "quda_p2p_" + std::to_string(nonce);
+      std::memcpy(addr.sun_path + 1, name.data(), name.size()); // sun_path[0] = 0: abstract namespace
+      return socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+    }
+
+    FdSocket()
+    {
+      std::random_device rd;
+      nonce = (uint64_t(rd()) << 32) ^ uint64_t(rd());
+      fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+      if (fd < 0) errorQuda("Failed to create a Unix socket for file descriptor exchange: %s", std::strerror(errno));
+      sockaddr_un addr;
+      socklen_t len = make_address(addr, nonce);
+      if (bind(fd, reinterpret_cast<sockaddr *>(&addr), len))
+        errorQuda("Failed to bind the file descriptor exchange socket: %s", std::strerror(errno));
+      // never block forever if a peer fails to send its descriptor
+      timeval tv {};
+      tv.tv_sec = 60;
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+
+    ~FdSocket()
+    {
+      if (fd >= 0) close(fd);
+    }
+
+    FdSocket(const FdSocket &) = delete;
+    FdSocket &operator=(const FdSocket &) = delete;
+
+    /** @brief Send a descriptor tagged with the sender's (dim, dir) to the socket with the given nonce. */
+    void send(uint64_t peer_nonce, int shared_fd, int dim, int dir) const
+    {
+      int tag[2] = {dim, dir};
+      iovec io {tag, sizeof(tag)};
+      char control[CMSG_SPACE(sizeof(int))] = {};
+      sockaddr_un addr;
+      socklen_t len = make_address(addr, peer_nonce);
+      msghdr m {};
+      m.msg_name = &addr;
+      m.msg_namelen = len;
+      m.msg_iov = &io;
+      m.msg_iovlen = 1;
+      m.msg_control = control;
+      m.msg_controllen = sizeof(control);
+      cmsghdr *c = CMSG_FIRSTHDR(&m);
+      c->cmsg_level = SOL_SOCKET;
+      c->cmsg_type = SCM_RIGHTS;
+      c->cmsg_len = CMSG_LEN(sizeof(int));
+      std::memcpy(CMSG_DATA(c), &shared_fd, sizeof(int));
+      if (sendmsg(fd, &m, 0) != ssize_t(sizeof(tag)))
+        errorQuda("Failed to send a file descriptor to a neighbor: %s", std::strerror(errno));
+    }
+
+    /** @brief Receive one descriptor and the sender's (dim, dir) tag. */
+    int receive(int &dim, int &dir) const
+    {
+      int tag[2] = {};
+      iovec io {tag, sizeof(tag)};
+      char control[CMSG_SPACE(sizeof(int))] = {};
+      msghdr m {};
+      m.msg_iov = &io;
+      m.msg_iovlen = 1;
+      m.msg_control = control;
+      m.msg_controllen = sizeof(control);
+      if (recvmsg(fd, &m, MSG_CMSG_CLOEXEC) != ssize_t(sizeof(tag)))
+        errorQuda("Failed to receive a file descriptor from a neighbor: %s", std::strerror(errno));
+      cmsghdr *c = CMSG_FIRSTHDR(&m);
+      if (!c || c->cmsg_type != SCM_RIGHTS || c->cmsg_len != CMSG_LEN(sizeof(int)))
+        errorQuda("Neighbor message did not carry a file descriptor");
+      int received_fd;
+      std::memcpy(&received_fd, CMSG_DATA(c), sizeof(int));
+      dim = tag[0];
+      dir = tag[1];
+      return received_fd;
+    }
+  };
+
+  static QudaBufferLocalization read_buffer_localization(const char *name)
+  {
+    const char *value = std::getenv(name);
+    if (!value || std::strcmp(value, "0") == 0) return QUDA_LOCALIZE_NONE;
+    if (std::strcmp(value, "1") == 0) return QUDA_LOCALIZE_DEFAULT;
+    errorQuda("%s must be 0 or 1 (got '%s')", name, value);
+    return QUDA_LOCALIZE_NONE;
+  }
+
+  void comm_init_buffer_localization()
+  {
+    localize_p2p_bufs = read_buffer_localization("QUDA_LOCALIZE_P2P_BUFFER");
+    localize_gdr_bufs = read_buffer_localization("QUDA_LOCALIZE_GDR_BUFFER");
+
+    // Fabric imports use the local allocation size, so every rank must request the same placement.
+    int settings = (localize_p2p_bufs == QUDA_LOCALIZE_DEFAULT) + 2 * (localize_gdr_bufs == QUDA_LOCALIZE_DEFAULT)
+      + 4 * comm_fabric_handles_enabled();
+    int root_settings = settings;
+    comm_broadcast(&root_settings, sizeof(root_settings));
+    int mismatch = settings != root_settings;
+    comm_allreduce_int(mismatch);
+    if (mismatch)
+      errorQuda("QUDA_LOCALIZE_P2P_BUFFER, QUDA_LOCALIZE_GDR_BUFFER and QUDA_ENABLE_FABRIC_HANDLES must agree across "
+                "ranks");
+
     CUdevice device;
     CU_CHECK(cuCtxGetDevice(&device));
+    int supported = 0;
+    CU_CHECK(cuDeviceGetAttribute(&supported,
+                                  comm_fabric_handles_enabled() ?
+                                    CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED :
+                                    CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR_SUPPORTED,
+                                  device));
+    if (!supported)
+      errorQuda(
+        "Device %d does not support %s handles for CUDA VMM allocations%s", (int)device,
+        comm_fabric_handles_enabled() ? "Fabric" : "POSIX file descriptor",
+        comm_fabric_handles_enabled() ? "; set QUDA_ENABLE_FABRIC_HANDLES=0 to share memory with file descriptors" : "");
 
-    int devAttr = -1;
-    CU_CHECK(cuDeviceGetAttribute(&devAttr, CU_DEVICE_ATTRIBUTE_VIRTUAL_ADDRESS_MANAGEMENT_SUPPORTED, device));
-    if (devAttr == 0) { printf("Device %d does not support the CUDA VMM APis, fabric cannot be used", (int)device); }
-    CU_CHECK(cuDeviceGetAttribute(&devAttr, CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED, device));
-    if (devAttr == 0) {
-      printf("Device %d does not support the CUDA fabric handles, fabric cannot be used", (int)device);
-    }
+    printfQuda("MNNVL buffer localization: P2P=%d GDR=%d, %s handles\n", localize_p2p_bufs == QUDA_LOCALIZE_DEFAULT,
+               localize_gdr_bufs == QUDA_LOCALIZE_DEFAULT,
+               comm_fabric_handles_enabled() ? "Fabric" : "POSIX file descriptor");
+  }
 
-    size_t granularity = 0;
-    CUmemAllocationProp prop;
-    std::memset(&prop, 0, sizeof(CUmemAllocationProp));
-    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
-    prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_FABRIC;
-    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-    prop.location.id = (int)device;
-    CU_CHECK(cuDeviceGetAttribute(&devAttr, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED, device));
-    if (devAttr == 0) {
-      fprintf(stderr, "Device %d does not support GPUDirect RDMA for CUDA VMM allocations\n", (int)device);
-      exit(1);
-    }
-    prop.allocFlags.gpuDirectRDMACapable = 1;
-    CU_CHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
-    // get the padded size from minimum granularity
-    size_t sz_align = ((bytes + granularity - 1) / granularity) * granularity;
+  QudaBufferLocalization comm_localize_p2p_buffers() { return localize_p2p_bufs; }
 
-    // each rank creates a handle that is exchanged among all ranks
-    CUmemGenericAllocationHandle this_handle = 0;
-    CU_CHECK(cuMemCreate(&this_handle, sz_align, &prop, 0));
+  QudaBufferLocalization comm_localize_gdr_buffers() { return localize_gdr_bufs; }
 
-    CUmemFabricHandle shandle;
-    CU_CHECK(cuMemExportToShareableHandle(&shandle, this_handle, CU_MEM_HANDLE_TYPE_FABRIC, 0));
+  bool comm_buffer_requires_rdma_capability(QudaBufferLocalization localization)
+  {
+    // MLOPart localizes allocations by default. Request RDMA capability to escape that placement.
+    if (localization == QUDA_LOCALIZE_NONE) return true;
+    if (localization == QUDA_LOCALIZE_DEFAULT) return false;
+    errorQuda("Explicit uGPU placement is not supported for MLOPart communication buffers");
+    return false;
+  }
 
-    // handles for obtained ghost pointers
-    CUmemFabricHandle remote_handle[QUDA_MAX_DIM][2];
-
+  /**
+     @brief Send a payload to each peer-to-peer neighbor and receive theirs. Slot [dim][dir]
+     of remote, laid out as [QUDA_MAX_DIM][2] elements of bytes each, receives the payload
+     from the neighbor in direction dir.
+  */
+  static void comm_exchange_p2p_payload(const void *local, void *remote, size_t bytes)
+  {
+    char *remote_bytes = static_cast<char *>(remote);
     for (int dim = 0; dim < 4; ++dim) {
       if (comm_dim(dim) == 1) continue;
       for (int dir = 0; dir < 2; ++dir) {
@@ -178,12 +328,11 @@ namespace quda
 
         // first set up receive
         if (comm_peer2peer_enabled(1 - dir, dim)) {
-          receiveHandle
-            = comm_declare_receive_relative(&remote_handle[dim][1 - dir], dim, -disp, sizeof(CUmemFabricHandle));
+          receiveHandle = comm_declare_receive_relative(remote_bytes + (2 * dim + (1 - dir)) * bytes, dim, -disp, bytes);
         }
         // now send
         if (comm_peer2peer_enabled(dir, dim)) {
-          sendHandle = comm_declare_send_relative(&shandle, dim, disp, sizeof(CUmemFabricHandle));
+          sendHandle = comm_declare_send_relative(const_cast<void *>(local), dim, disp, bytes);
         }
         if (receiveHandle) comm_start(receiveHandle);
         if (sendHandle) comm_start(sendHandle);
@@ -194,6 +343,86 @@ namespace quda
         if (sendHandle) comm_free(sendHandle);
         if (receiveHandle) comm_free(receiveHandle);
       }
+    }
+  }
+
+  void *comm_create_local_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, size_t bytes,
+                                          QudaBufferLocalization localization)
+  {
+    // Allocate local memory handle
+    CUdevice device;
+    CU_CHECK(cuCtxGetDevice(&device));
+
+    int devAttr = -1;
+    CU_CHECK(cuDeviceGetAttribute(&devAttr, CU_DEVICE_ATTRIBUTE_VIRTUAL_ADDRESS_MANAGEMENT_SUPPORTED, device));
+    if (devAttr == 0) { printf("Device %d does not support the CUDA VMM APis, fabric cannot be used", (int)device); }
+    const bool use_fabric = comm_fabric_handles_enabled();
+    CU_CHECK(cuDeviceGetAttribute(&devAttr,
+                                  use_fabric ? CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED :
+                                               CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR_SUPPORTED,
+                                  device));
+    if (devAttr == 0) {
+      printf("Device %d does not support the CUDA %s handles, they cannot be used", (int)device,
+             use_fabric ? "fabric" : "file descriptor");
+    }
+
+    size_t granularity = 0;
+    CUmemAllocationProp prop;
+    std::memset(&prop, 0, sizeof(CUmemAllocationProp));
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.requestedHandleTypes = vmm_handle_type();
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = (int)device;
+    if (comm_buffer_requires_rdma_capability(localization)) {
+      CU_CHECK(cuDeviceGetAttribute(&devAttr, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED, device));
+      if (!devAttr) errorQuda("Device %d does not support GPUDirect RDMA for CUDA VMM allocations", device);
+      prop.allocFlags.gpuDirectRDMACapable = 1;
+    }
+    CU_CHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
+    // get the padded size from minimum granularity
+    size_t sz_align = ((bytes + granularity - 1) / granularity) * granularity;
+
+    // each rank creates a handle that is exchanged among all ranks
+    CUmemGenericAllocationHandle this_handle = 0;
+    CU_CHECK(cuMemCreate(&this_handle, sz_align, &prop, 0));
+
+    // handles for obtained ghost pointers; slot [dim][dir] holds the neighbor in direction dir
+    CUmemFabricHandle remote_handle[QUDA_MAX_DIM][2] = {};
+    int remote_fd[QUDA_MAX_DIM][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
+
+    if (use_fabric) {
+      CUmemFabricHandle shandle;
+      CU_CHECK(cuMemExportToShareableHandle(&shandle, this_handle, CU_MEM_HANDLE_TYPE_FABRIC, 0));
+      comm_exchange_p2p_payload(&shandle, remote_handle, sizeof(CUmemFabricHandle));
+    } else {
+      // File descriptors cannot travel over MPI. Exchange the neighbors' socket names, then pass the
+      // descriptor of our allocation to each neighbor over the sockets.
+      int shared_fd = -1;
+      CU_CHECK(cuMemExportToShareableHandle(&shared_fd, this_handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0));
+      FdSocket sock;
+      uint64_t remote_nonce[QUDA_MAX_DIM][2] = {};
+      comm_exchange_p2p_payload(&sock.nonce, remote_nonce, sizeof(uint64_t));
+
+      int expected = 0;
+      for (int dim = 0; dim < 4; ++dim) {
+        if (comm_dim(dim) == 1) continue;
+        for (int dir = 0; dir < 2; ++dir) {
+          if (!comm_peer2peer_enabled(dir, dim)) continue;
+          sock.send(remote_nonce[dim][dir], shared_fd, dim, dir);
+          expected++;
+        }
+      }
+      // a descriptor sent in direction dir arrives from the neighbor in direction 1 - dir
+      for (int n = 0; n < expected; ++n) {
+        int dim, dir;
+        int received = sock.receive(dim, dir);
+        if (dim < 0 || dim >= 4 || dir < 0 || dir > 1 || remote_fd[dim][1 - dir] >= 0) {
+          close(received);
+          errorQuda("Unexpected file descriptor from a neighbor (dim=%d dir=%d)", dim, dir);
+        }
+        remote_fd[dim][1 - dir] = received;
+      }
+      close(shared_fd);
     }
 
     void *local_ptr = map_device_ptr_from_handle(this_handle, sz_align, device);
@@ -209,7 +438,10 @@ namespace quda
         remote[dim][dir] = nullptr;
         if (!comm_peer2peer_enabled(dir, dim)) continue;
         CUmemGenericAllocationHandle handle = 0;
-        CUresult result = cuMemImportFromShareableHandle(&handle, &remote_handle[dim][dir], CU_MEM_HANDLE_TYPE_FABRIC);
+        CUresult result = use_fabric ?
+          cuMemImportFromShareableHandle(&handle, &remote_handle[dim][dir], CU_MEM_HANDLE_TYPE_FABRIC) :
+          cuMemImportFromShareableHandle(&handle, reinterpret_cast<void *>(uintptr_t(remote_fd[dim][dir])),
+                                         CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
         if (result == CUDA_SUCCESS) {
           (void)try_map_device_ptr_from_handle(&remote[dim][dir], handle, sz_align, device);
           CU_CHECK(cuMemRelease(handle));
@@ -217,7 +449,11 @@ namespace quda
       }
       if (num_dir == 1) remote[dim][1] = remote[dim][0];
     }
-    validate_neighbor_memory(remote, "Fabric", true);
+    // imports hold their own references to the memory, so the descriptors are no longer needed
+    for (int dim = 0; dim < 4; ++dim)
+      for (int dir = 0; dir < 2; ++dir)
+        if (remote_fd[dim][dir] >= 0) close(remote_fd[dim][dir]);
+    validate_neighbor_memory(remote, use_fabric ? "Fabric" : "File descriptor", true);
     CU_CHECK(cuMemRelease(this_handle));
 
     return local_ptr;
