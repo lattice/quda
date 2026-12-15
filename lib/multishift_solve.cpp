@@ -195,8 +195,8 @@ namespace quda
             cg(x[i], b);
         }
 
-        solverParam.true_res_offset[i] = solverParam.true_res[i];
-        solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[i];
+        solverParam.true_res_offset[i] = solverParam.true_res[0];
+        solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[0];
         solverParam.updateInvertParam(param, i);
 
         if (staggered) {
