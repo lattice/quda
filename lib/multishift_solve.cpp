@@ -115,12 +115,7 @@ namespace quda
   {
     const bool staggered = param.dslash_type == QUDA_ASQTAD_DSLASH || param.dslash_type == QUDA_STAGGERED_DSLASH;
 
-#define REFINE_INCREASING_MASS
-#ifdef REFINE_INCREASING_MASS
     for (int i = 0; i < param.num_offset; i++) {
-#else
-    for (int i = param.num_offset - 1; i >= 0; i--) {
-#endif
       double rsd_hq = param.residual_type & QUDA_HEAVY_QUARK_RESIDUAL ? param.true_res_hq_offset[i] : 0;
       double tol_hq = param.residual_type & QUDA_HEAVY_QUARK_RESIDUAL ? param.tol_hq_offset[i] : 0;
 
@@ -153,33 +148,6 @@ namespace quda
           mSloppy->shift = param.offset[i];
         }
 
-        if (false) { // experimenting with Minimum residual extrapolation
-                     // only perform MRE using current and previously refined solutions
-#ifdef REFINE_INCREASING_MASS
-          const int nRefine = i + 1;
-#else
-          const int nRefine = param.num_offset - i + 1;
-#endif
-
-          ColorSpinorParam csParam(b);
-          csParam.create = QUDA_NULL_FIELD_CREATE;
-          std::vector<ColorSpinorField> q(nRefine, csParam);
-          std::vector<ColorSpinorField> z(nRefine, csParam);
-
-          z[0] = x[0]; // zero solution already solved
-#ifdef REFINE_INCREASING_MASS
-          for (int j = 1; j < nRefine; j++) z[j] = x[j];
-#else
-          for (int j = 1; j < nRefine; j++) z[j] = x[param.num_offset - j];
-#endif
-
-          bool orthogonal = false;
-          bool apply_mat = true;
-          bool hermitian = true;
-          MinResExt mre(*m, orthogonal, apply_mat, hermitian);
-          mre(x[i], b, z, q);
-        }
-
         SolverParam solverParam(refineparam);
         solverParam.iter = 0;
         solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
@@ -208,7 +176,6 @@ namespace quda
         delete mSloppy;
       }
     }
-#undef REFINE_INCREASING_MASS
   }
 
   /**
