@@ -58,6 +58,7 @@ namespace quda
     /** @return The next coarser MG level */
     static MG *coarse(MG &mg) { return mg.coarse; }
 
+    /** @return The parameters of this MG level */
     static const MGParam &param(const MG &mg) { return mg.param; }
 
     /** @return The transfer operator between this level and the next coarser one */
@@ -237,6 +238,9 @@ namespace mg_test
     return v;
   }
 
+  /**
+     @brief A set of n zero fields
+  */
   inline std::vector<quda::ColorSpinorField> zero_fields(const quda::ColorSpinorParam &param, size_t n)
   {
     quda::ColorSpinorParam p(param);
@@ -375,6 +379,7 @@ namespace mg_test
     collapse_all       /** as mma, and collapse on every level where it is supported */
   };
 
+  /** @return The name of an MMA mode, for test messages */
   inline std::string to_string(mma_mode mode)
   {
     switch (mode) {
@@ -524,11 +529,15 @@ namespace mg_test
   X(mg_eig_use_normop)                                                                                                 \
   X(mg_eig_use_dagger)
 
+  /**
+     Storage for the MG_TEST_CONFIG_GLOBALS, so that they can be saved before a configuration and restored after it
+  */
   struct config_globals {
 #define MG_TEST_CONFIG_DECLARE(g) std::remove_reference_t<decltype(g)> g##_;
     MG_TEST_CONFIG_GLOBALS(MG_TEST_CONFIG_DECLARE)
 #undef MG_TEST_CONFIG_DECLARE
 
+    /** Save the current values of the globals */
     void save()
     {
 #define MG_TEST_CONFIG_SAVE(g) g##_ = g;
@@ -536,6 +545,7 @@ namespace mg_test
 #undef MG_TEST_CONFIG_SAVE
     }
 
+    /** Restore the globals to their saved values */
     void restore()
     {
 #define MG_TEST_CONFIG_RESTORE(g) g = g##_;
