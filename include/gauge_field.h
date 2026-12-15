@@ -199,7 +199,7 @@ namespace quda {
     int site_dim = 0; // the dimensionality of each site (number of matrices per lattice site)
 
     QudaReconstructType reconstruct = QUDA_RECONSTRUCT_INVALID;
-    int nInternal = 0; // number of degrees of freedom per link matrix
+    int nInternal = 0; // number of reals stored per link matrix (8 for a native momentum field)
     QudaGaugeFieldOrder order = QUDA_INVALID_GAUGE_ORDER;
     QudaGaugeFixed fixed = QUDA_GAUGE_FIXED_INVALID;
     QudaLinkType link_type = QUDA_INVALID_LINKS;
@@ -427,7 +427,7 @@ namespace quda {
        reconstruction stores a power-of-two scale in the low bits of
        the first eight words of each link, at the cost of one bit of
        precision in those words; a momentum field (bit-packed fp32
-       always) stores the scale in the unused tenth word of each link.
+       always) does the same in the eight words it stores per link.
     */
     bool PerLinkScale() const { return per_link_scale; }
 

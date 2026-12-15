@@ -1296,13 +1296,24 @@ namespace quda {
       };
 
       /**
-         @brief Gauge reconstruct helper for Momentum field with 10
-         packed elements (really 9 from the Lie algebra, with zero for
-         last element).  We label this as 11 to avoid collisions with
-         simple load/store of momentum field where we do not seek to
-         unpack/pack.  For bit-packed fp32 fields the accessor stores
-         the link's scale in the last element (see
-         FloatNOrder::mom_encode), so no scaling is applied here.
+         @brief Number of reals stored per link of a native momentum
+         field.  The momentum is traceless anti-Hermitian, so of the 9
+         reals of the Lie algebra (the three complex off-diagonal
+         elements and the imaginary parts of the diagonal) only 8 are
+         independent: the last diagonal element is reconstructed as
+         m22 = -(m00 + m11).  Host (external) momentum fields keep their
+         10-real layout.
+      */
+      constexpr int mom_native_length = 8;
+
+      /**
+         @brief Gauge reconstruct helper for a momentum field, between
+         the full matrix and the 8 reals stored per link of a native
+         field (see mom_native_length).  We label this as
+         QUDA_RECONSTRUCT_10 for consistency with the 10-real host
+         layout.  For bit-packed fp32 fields the accessor encodes each
+         link with its own scale (see FloatNOrder::per_link_encode), so
+         no scaling is applied here.
          @tparam Float Storage format (e.g., double, float, short)
          @tparam ghostExchange_ optional template the ghostExchange
          type to avoid the run-time overhead
@@ -1314,7 +1325,13 @@ namespace quda {
 
         Reconstruct(const GaugeField &) { }
 
-        __device__ __host__ inline void Pack(real out[10], const complex in[9]) const
+        /**
+           @brief Pack a momentum matrix into the reals stored per link
+           @param[out] out The stored reals: the off-diagonal elements m01,
+           m02 and m12, then the imaginary parts of m00 and m11
+           @param[in] in The momentum matrix (row major)
+        */
+        __device__ __host__ inline void Pack(real out[mom_native_length], const complex in[9]) const
         {
 #pragma unroll
           for (int i = 0; i < 2; i++) {
@@ -1325,13 +1342,17 @@ namespace quda {
           out[5] = in[5].imag();
           out[6] = in[0].imag();
           out[7] = in[4].imag();
-          out[8] = in[8].imag();
-          out[9] = 0.0;
         }
 
+        /**
+           @brief Unpack the reals stored per link into a momentum matrix,
+           reconstructing the last diagonal element from tracelessness
+           @param[out] out The momentum matrix (row major)
+           @param[in] in The stored reals (see Pack)
+        */
         template <bool = false, typename I>
-        __device__ __host__ inline void Unpack(complex out[9], const real in[10], int, int, real, const I *,
-                                               const int *) const
+        __device__ __host__ inline void Unpack(complex out[9], const real in[mom_native_length], int, int, real,
+                                               const I *, const int *) const
         {
           out[0] = complex(0.0, in[6]);
           out[1] = complex(in[0], in[1]);
@@ -1341,9 +1362,69 @@ namespace quda {
           out[5] = complex(in[4], in[5]);
           out[6] = complex(-out[2].real(), out[2].imag());
           out[7] = complex(-out[5].real(), out[5].imag());
-          out[8] = complex(0.0, in[8]);
+          out[8] = complex(0.0, -(in[6] + in[7]));
         }
 
+        /**
+           @brief Momentum fields carry no phase
+           @return Zero
+        */
+        __device__ __host__ inline real getPhase(const complex[]) const { return 0; }
+      };
+
+      /**
+         @brief Gauge reconstruct helper for a momentum field accessed in
+         its 10-real host layout (m01, m02, m12, then the imaginary
+         parts of m00, m11 and m22, and an unused real), as used to copy
+         to and from host fields without unpacking the matrix.  A native
+         field stores the first 8 of these (see mom_native_length).
+         @tparam Float Storage format (e.g., double, float, short)
+         @tparam ghostExchange_ optional template the ghostExchange
+         type to avoid the run-time overhead
+      */
+      template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase phase, bool shifted>
+      struct Reconstruct<10, Float, QUDA_RECONSTRUCT_10, ghostExchange_, phase, shifted> {
+        using real = typename mapper<Float>::type;
+        using complex = complex<real>;
+
+        Reconstruct(const GaugeField &) { }
+
+        /**
+           @brief Pack a momentum link in its host layout into the reals
+           stored per link, dropping the last diagonal element and the
+           unused real
+           @param[out] out The stored reals
+           @param[in] in The momentum link in its host layout
+        */
+        __device__ __host__ inline void Pack(real out[mom_native_length], const complex in[5]) const
+        {
+#pragma unroll
+          for (int i = 0; i < mom_native_length / 2; i++) {
+            out[2 * i + 0] = in[i].real();
+            out[2 * i + 1] = in[i].imag();
+          }
+        }
+
+        /**
+           @brief Unpack the reals stored per link into a momentum link in
+           its host layout, reconstructing the last diagonal element from
+           tracelessness
+           @param[out] out The momentum link in its host layout
+           @param[in] in The stored reals
+        */
+        template <bool = false, typename I>
+        __device__ __host__ inline void Unpack(complex out[5], const real in[mom_native_length], int, int, real,
+                                               const I *, const int *) const
+        {
+#pragma unroll
+          for (int i = 0; i < mom_native_length / 2; i++) out[i] = complex(in[2 * i + 0], in[2 * i + 1]);
+          out[4] = complex(-(in[6] + in[7]), 0.0);
+        }
+
+        /**
+           @brief Momentum fields carry no phase
+           @return Zero
+        */
         __device__ __host__ inline real getPhase(const complex[]) const { return 0; }
       };
 
@@ -1787,8 +1868,8 @@ namespace quda {
         static constexpr bool per_link = per_link_ && bitpack && recon_ == QUDA_RECONSTRUCT_NO && length_ == 18;
         /**
            Whether this is a bit-packed fp32 momentum field: these always
-           carry a per-link scale, stored in the otherwise unused tenth
-           word of each link (see mom_encode)
+           carry a per-link scale, encoded like that of a per-link scaled
+           gauge field (see per_link_encode) in the 8 words of each link
         */
         static constexpr bool mom_per_link = bitpack && recon_ == QUDA_RECONSTRUCT_10;
         /** Whether the words are passed through raw on load and store, to be decoded/encoded per link */
@@ -1796,7 +1877,8 @@ namespace quda {
         static_assert(!raw_words || std::is_same_v<real, double>,
                       "per-link scaled fields are decoded in double, which holds their 32-bit words exactly");
         Reconstruct<length, Float, recon, ghostExchange_, stag_phase, shifted> reconstruct;
-        static constexpr int reconLen = recon;
+        /** Number of reals stored per link (a native momentum field stores 8, see mom_native_length) */
+        static constexpr int reconLen = recon == QUDA_RECONSTRUCT_10 ? mom_native_length : static_cast<int>(recon);
         static constexpr int hasPhase = (reconLen == 9 || reconLen == 13) ? 1 : 0;
         static constexpr bool loadPhase = hasPhase && !(static_phase<stag_phase>() && (reconLen == 13 || use_inphase));
         static constexpr int N = gauge::get_vector_order<Float>(reconLen - hasPhase);
@@ -1873,7 +1955,7 @@ namespace quda {
 #pragma unroll
           for (int j = 0; j < n; j++) {
             if constexpr (raw_words) {
-              memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode or mom_encode
+              memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode
             } else if constexpr (bitpack) {
               int32_t i = static_cast<int32_t>(rint(in[j] * fixedMaxValue<int32_t, real>::value));
               memcpy(&out[j], &i, sizeof(int32_t));
@@ -1885,6 +1967,7 @@ namespace quda {
 
         /** Words of a per-link scaled link whose lowest bit holds one bit of the link's exponent */
         static constexpr int per_link_exponent_bits = 8;
+        static_assert(!raw_words || reconLen >= per_link_exponent_bits, "too few words per link for the exponent");
         /** Bias of the stored exponent: a stored exponent e scales the link by 2^(e - bias) */
         static constexpr int per_link_exponent_bias = 128;
         /** Magnitude that a word of a per-link scaled link stores for a value equal to its scale */
@@ -1953,58 +2036,10 @@ namespace quda {
           for (int j = 0; j < reconLen; j++) tmp[j] = static_cast<real>(w[j]) * s;
         }
 
-        /** Number of words of a momentum link that hold its elements; the last word holds its scale */
-        static constexpr int mom_elements = 9;
-
-        /**
-           @brief Encode a packed momentum link into scaled words, in
-           place.  The scale is the largest |element| of the link, rounded
-           up to fp32 and stored as an fp32 in the last word, so the
-           elements keep the full 31-bit fixed-point resolution.
-           @param[in,out] tmp The packed link (the last element unused) on
-           input; on output each slot holds its 32-bit word in its low
-           bytes (see save_convert_store)
-        */
-        __device__ __host__ inline void mom_encode(real tmp[reconLen]) const
-        {
-          real m = 0.0;
-#pragma unroll
-          for (int j = 0; j < mom_elements; j++) m = fmax(m, fabs(tmp[j]));
-          float scale = static_cast<float>(m);
-          if (static_cast<real>(scale) < m) scale = nextafterf(scale, INFINITY); // so that |tmp[j]| <= scale
-          const real s = scale > 0.0f ? fixedMaxValue<int32_t, real>::value / static_cast<real>(scale) : real(0.0);
-#pragma unroll
-          for (int j = 0; j < mom_elements; j++) {
-            const int32_t w = static_cast<int32_t>(rint(tmp[j] * s));
-            memcpy(&tmp[j], &w, sizeof(int32_t));
-          }
-          memcpy(&tmp[mom_elements], &scale, sizeof(float));
-        }
-
-        /**
-           @brief Decode scaled momentum words into a packed link, in place
-           @param[in,out] tmp On input each slot holds its 32-bit word in
-           its low bytes (see load_convert_store); the packed link on output
-        */
-        __device__ __host__ inline void mom_decode(real tmp[reconLen]) const
-        {
-          float scale;
-          memcpy(&scale, &tmp[mom_elements], sizeof(float));
-          const real s = static_cast<real>(scale) * fixedInvMaxValue<int32_t, real>::value;
-#pragma unroll
-          for (int j = 0; j < mom_elements; j++) {
-            int32_t w;
-            memcpy(&w, &tmp[j], sizeof(int32_t));
-            tmp[j] = static_cast<real>(w) * s;
-          }
-          tmp[mom_elements] = 0.0;
-        }
-
         /** @brief Decode the loaded words of a link whose words are passed through raw (see raw_words) */
         __device__ __host__ inline void decode(real tmp[reconLen]) const
         {
-          if constexpr (per_link) per_link_decode(tmp);
-          if constexpr (mom_per_link) mom_decode(tmp);
+          if constexpr (raw_words) per_link_decode(tmp);
         }
 
         /**
@@ -2022,7 +2057,7 @@ namespace quda {
             per_link_encode(tmp);
           } else {
             reconstruct.Pack(tmp, v);
-            if constexpr (mom_per_link) mom_encode(tmp);
+            if constexpr (mom_per_link) per_link_encode(tmp);
           }
         }
 

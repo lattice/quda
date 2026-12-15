@@ -87,8 +87,11 @@ namespace quda {
     nFace = param.nFace;
     geometry = param.geometry;
     reconstruct = param.reconstruct;
-    nInternal = reconstruct != QUDA_RECONSTRUCT_NO ? reconstruct : nColor * nColor * 2;
     order = param.order;
+    // a native momentum field stores only the 8 independent reals of each link (see gauge::mom_native_length)
+    nInternal = reconstruct == QUDA_RECONSTRUCT_10 && order == QUDA_NATIVE_GAUGE_ORDER ?
+      8 :
+      (reconstruct != QUDA_RECONSTRUCT_NO ? reconstruct : nColor * nColor * 2);
     if (geometry == QUDA_KDINVERSE_GEOMETRY && (order == QUDA_QDP_GAUGE_ORDER || order == QUDA_QDPJIT_GAUGE_ORDER))
       errorQuda("Unsupported gauge field order %d for KD-inverse geometry", order);
 
@@ -102,7 +105,7 @@ namespace quda {
     per_link_scale = param.per_link_scale && location == QUDA_CUDA_FIELD_LOCATION && order == QUDA_NATIVE_GAUGE_ORDER
       && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_NO && nColor == 3
       && geometry != QUDA_COARSE_GEOMETRY;
-    // bit-packed fp32 momentum always carries per-link scales, in the unused tenth word of each link
+    // bit-packed fp32 momentum always carries per-link scales, in the low bits of the 8 words of each link
     if (order == QUDA_NATIVE_GAUGE_ORDER && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_10)
       per_link_scale = true;
 #else
@@ -1229,7 +1232,9 @@ namespace quda {
     output << "nColor = " << param.nColor << std::endl;
     output << "nFace = " << param.nFace << std::endl;
     output << "reconstruct = " << param.reconstruct << std::endl;
-    int nInternal = (param.reconstruct != QUDA_RECONSTRUCT_NO ? param.reconstruct : param.nColor * param.nColor * 2);
+    int nInternal = param.reconstruct == QUDA_RECONSTRUCT_10 && param.order == QUDA_NATIVE_GAUGE_ORDER ?
+      8 :
+      (param.reconstruct != QUDA_RECONSTRUCT_NO ? param.reconstruct : param.nColor * param.nColor * 2);
     output << "nInternal = " << nInternal << std::endl;
     output << "order = " << param.order << std::endl;
     output << "fixed = " << param.fixed << std::endl;

@@ -531,10 +531,12 @@ void mom_upload_test(mom_upload_test_t test_param)
     max_dev = std::max(max_dev, std::abs(out - in));
   }
 
-  // the resolution of the device storage relative to the largest |element|: a 32-bit fixed-point step for a
-  // bit-packed device field, else half an ulp of the storage format, and at least that of the host format
+  // the resolution of the device storage relative to the largest |element|, and at least that of the host format:
+  // a bit-packed device field stores each element as a 31-bit fixed-point fraction of a power-of-two scale at most
+  // twice the largest |element| of its link (the lowest bit holds the scale's exponent), so its rounding error is at
+  // most 2^-30 of the largest |element|; otherwise half an ulp of the storage format
 #ifdef BITPACK_GAUGE
-  const double device_eps = std::ldexp(1.0, -31);
+  const double device_eps = std::ldexp(1.0, -30);
 #else
   const double device_eps = std::ldexp(1.0, -24);
 #endif
