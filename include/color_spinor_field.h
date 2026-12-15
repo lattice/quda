@@ -711,8 +711,6 @@ namespace quda
       */
     bool isNative() const { return fieldOrder == QUDA_NATIVE_FIELD_ORDER ? true : false; }
 
-    bool is_reference() const { return reference; }
-
     bool IsComposite() const { return composite_descr.is_composite; }
     bool IsComponent() const { return composite_descr.is_component; }
 
