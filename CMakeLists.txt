@@ -200,8 +200,17 @@ option(QUDA_BUILD_ALL_TESTS "build tests by default" ON)
 option(QUDA_INSTALL_ALL_TESTS "install tests by default" ON)
 option(QUDA_BUILD_SHAREDLIB "build quda as a shared lib" ON)
 
-option(QUDA_BITPACK_SPINOR "use bit-packed formats for the quark fields (where supported)?" OFF)
-option(QUDA_BITPACK_GAUGE "use bit-packed formats for the gauge fields (where supported)?" OFF)
+# QUDA_BITPACK_SPINOR and QUDA_BITPACK_GAUGE only select formats under QUDA_BITPACK: note if one is set before
+# QUDA_BITPACK ever was (e.g., a build directory configured before QUDA_BITPACK existed), so it is not silently ignored
+if(NOT DEFINED CACHE{QUDA_BITPACK} AND ("$CACHE{QUDA_BITPACK_SPINOR}" OR "$CACHE{QUDA_BITPACK_GAUGE}"))
+  set(QUDA_BITPACK_SUB_WITHOUT_MASTER ON)
+endif()
+option(QUDA_BITPACK "use bit-packed formats for the quark and gauge fields (where supported)?" OFF)
+include(CMakeDependentOption)
+cmake_dependent_option(QUDA_BITPACK_SPINOR "use bit-packed formats for the quark fields (where supported)?" ON
+                       "QUDA_BITPACK" OFF)
+cmake_dependent_option(QUDA_BITPACK_GAUGE "use bit-packed formats for the gauge fields (where supported)?" ON
+                       "QUDA_BITPACK" OFF)
 
 option(QUDA_BUILD_NATIVE_LAPACK "build the native blas/lapack library according to QUDA_TARGET" ON)
 option(QUDA_BUILD_NATIVE_FFT "build the native FFT library according to QUDA_TARGET" ON)
@@ -290,6 +299,7 @@ option(QUDA_GENERATE_DOXYGEN "generate doxygen documentation")
 mark_as_advanced(QUDA_BUILD_ALL_TESTS)
 mark_as_advanced(QUDA_INSTALL_ALL_TESTS)
 
+mark_as_advanced(QUDA_BITPACK)
 mark_as_advanced(QUDA_BITPACK_SPINOR)
 mark_as_advanced(QUDA_BITPACK_GAUGE)
 
@@ -334,6 +344,9 @@ if(NOT QUDA_BLAS_PREFETCH_TYPE IN_LIST _valid_blas_pf)
 endif()
 if(NOT QUDA_TARGET_TYPE STREQUAL "CUDA" AND QUDA_BLAS_PREFETCH_TYPE STREQUAL "BULK")
   message(FATAL_ERROR "QUDA_BLAS_PREFETCH_TYPE=BULK requires QUDA_TARGET_TYPE=CUDA (TMA bulk prefetch is CUDA-only).")
+endif()
+if(QUDA_BITPACK_SUB_WITHOUT_MASTER)
+  message(WARNING "QUDA_BITPACK_SPINOR and QUDA_BITPACK_GAUGE are ignored unless QUDA_BITPACK=ON")
 endif()
 # the multigrid kernels access fields element by element, which the bit-packed formats do not support
 if(QUDA_MULTIGRID AND (QUDA_BITPACK_SPINOR OR QUDA_BITPACK_GAUGE))
