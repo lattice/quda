@@ -147,6 +147,14 @@ namespace quda {
      */
     void reset();
 
+    /**
+       @brief Set whether to use the MMA transfer.  This reorders the
+       null-space vectors between the native field order (V) and the
+       space-spin-color order the MMA kernels use (V_mma), so it does
+       nothing if the setting is unchanged.  The MMA transfer requires
+       an aggregation transfer.
+       @param[in] b Whether to use the MMA transfer
+     */
     void set_use_mma(bool b) const;
 
     /**
