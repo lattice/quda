@@ -65,7 +65,11 @@ namespace quda
     mutable GL<false> L;     /** the long gauge field */
     mutable GL<true> Lback;  /** the long gauge field */
 
-    const real a; /** xpay scale factor */
+#ifdef QUDA_DSLASH_STAGGERED_RHS_SHIFT
+    real a[MAX_MULTI_RHS]; /** per-RHS xpay scale factor */
+#else
+    real a; /** xpay scale factor, common to all RHS */
+#endif
     const real tboundary; /** temporal boundary condition */
     const bool is_first_time_slice; /** are we on the first (global) time slice */
     const bool is_last_time_slice; /** are we on the last (global) time slice */
@@ -78,26 +82,54 @@ namespace quda
     const real dagger_scale;
 
     StaggeredArg(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                 const ColorSpinorField &halo, const GaugeField &U, const GaugeField &L, real_t a,
+                 const ColorSpinorField &halo, const GaugeField &U, const GaugeField &L, cvector<real_t> &a,
                  cvector_ref<const ColorSpinorField> &x, int parity, bool dagger, const int *comm_override) :
-      DslashArg < Float,
-    nDim, DDArg, improved ? 3 : 1, n_src_tile
-      > (out, in, halo, U, x, parity, dagger, a == 0.0 ? false : true, spin_project, comm_override),
-    halo_pack(halo, improved_ ? 3 : 1), halo(halo, improved_ ? 3 : 1), U(U),
-    Uback(dslash_double_store() ? U.shift(1) : U), L(L), Lback(dslash_double_store() ? L.shift(3) : L),
-    a(static_cast<real>(a)), tboundary(static_cast<real>(static_cast<int>(U.TBoundary()))),
-    is_first_time_slice(comm_coord(3) == 0 ? true : false),
-    is_last_time_slice(comm_coord(3) == comm_dim(3) - 1 ? true : false),
-    dagger_scale(dagger ? static_cast<real>(-1.0) : static_cast<real>(1.0))
+      DslashArg<Float, nDim, DDArg, improved ? 3 : 1, n_src_tile>(
+        out, in, halo, U, x, parity, dagger, std::any_of(a.begin(), a.end(), [](auto a) { return a != 0.0; }),
+        spin_project, comm_override),
+      halo_pack(halo, improved_ ? 3 : 1),
+      halo(halo, improved_ ? 3 : 1),
+      U(U),
+      Uback(dslash_double_store() ? U.shift(1) : U),
+      L(L),
+      Lback(dslash_double_store() ? L.shift(3) : L),
+      tboundary(static_cast<real>(static_cast<int>(U.TBoundary()))),
+      is_first_time_slice(comm_coord(3) == 0 ? true : false),
+      is_last_time_slice(comm_coord(3) == comm_dim(3) - 1 ? true : false),
+      dagger_scale(dagger ? static_cast<real>(-1.0) : static_cast<real>(1.0))
     {
       if (!improved && prefetch_distance > 7)
         warningQuda("dslash prefetch distance %d is greater than pipeline length for naive staggered", prefetch_distance);
 
+      if (a.size() != 1 && a.size() != out.size())
+        errorQuda("Number of xpay coefficients %lu does not match number of RHS %lu", a.size(), out.size());
+#ifndef QUDA_DSLASH_STAGGERED_RHS_SHIFT
+      if (std::any_of(a.begin(), a.end(), [&](auto ai) { return ai != a[0]; }))
+        errorQuda("Distinct per-RHS xpay coefficients require QUDA_DSLASH_STAGGERED_RHS_SHIFT=ON");
+      this->a = static_cast<real>(a[0]);
+#endif
       for (auto i = 0u; i < out.size(); i++) {
         this->out[i] = out[i];
         this->in[i] = in[i];
         this->x[i] = x[i];
+#ifdef QUDA_DSLASH_STAGGERED_RHS_SHIFT
+        this->a[i] = static_cast<real>(a[a.size() == 1 ? 0 : i]);
+#endif
       }
+    }
+
+    /**
+       @brief The xpay coefficient of a right-hand side
+       @param[in] i The right-hand side index
+       @return The xpay coefficient of right-hand side i
+    */
+    __device__ __host__ inline real xpay_a(int i) const
+    {
+#ifdef QUDA_DSLASH_STAGGERED_RHS_SHIFT
+      return a[i];
+#else
+      return a;
+#endif
     }
   };
 
@@ -358,7 +390,7 @@ namespace quda
 #pragma unroll
         for (auto s = 0; s < n_src_tile; s++) {
           Vector x = arg.x[src_idx + s](coord.x_cb, my_spinor_parity);
-          out[s] = axpy(arg.a, x, -out[s]);
+          out[s] = axpy(arg.xpay_a(src_idx + s), x, -out[s]);
         }
       } else if (mykernel_type != INTERIOR_KERNEL) {
 #pragma unroll

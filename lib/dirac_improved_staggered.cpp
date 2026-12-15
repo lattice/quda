@@ -72,6 +72,20 @@ namespace quda {
     }
   }
 
+  void DiracImprovedStaggered::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                 cvector<real_t> &shift) const
+  {
+    // right-hand side i sees 2 m + shift[i] + D
+    if constexpr (!staggered_rhs_shift_fused()) {
+      M(out, in);
+      blas::axpy(shift, in, out);
+      return;
+    }
+    checkFullSpinor(out, in);
+    auto [a, dag] = staggeredShiftedXpay(2 * mass, shift, dagger, in.size());
+    ApplyImprovedStaggered(out, in, *fatGauge, *longGauge, a, in, QUDA_INVALID_PARITY, dag, commDim.data, profile);
+  }
+
   void DiracImprovedStaggered::MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const
   {
     assertNoDD(out, in); // TODO: DD not supported yet
@@ -190,6 +204,23 @@ namespace quda {
     auto tmp = getFieldTmp(out);
     Dslash(tmp, in, other_parity);
     DslashXpay(out, tmp, this_parity, in, 4 * mass * mass);
+  }
+
+  void DiracImprovedStaggeredPC::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                   cvector<real_t> &shift) const
+  {
+    // right-hand side i sees 4 m^2 + shift[i] - D_eo D_oe
+    if constexpr (!staggered_rhs_shift_fused()) {
+      M(out, in);
+      blas::axpy(shift, in, out);
+      return;
+    }
+    assertNoDD(out, in); // TODO: DD not supported yet
+    auto [a, dag] = staggeredShiftedXpay(4 * mass * mass, shift, dagger, in.size());
+    auto tmp = getFieldTmp(out);
+    Dslash(tmp, in, other_parity);
+    checkParitySpinor(tmp, out);
+    ApplyImprovedStaggered(out, tmp, *fatGauge, *longGauge, a, in, this_parity, dag, commDim.data, profile);
   }
 
   void DiracImprovedStaggeredPC::MdagM(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &) const

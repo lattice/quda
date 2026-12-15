@@ -1050,6 +1050,22 @@ foreach(pol IN LISTS DSLASH_POLICIES)
       set_tests_properties(dslash_${DIRAC_NAME}_mat_policy${pol2} PROPERTIES ENVIRONMENT QUDA_ENABLE_DSLASH_POLICY=${pol2})
     endif()
 
+    foreach(test IN ITEMS MatPC Mat)
+      string(TOLOWER ${test} test_lower)
+      add_test(NAME dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_policy${pol2}
+               COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_dslash_ctest> ${MPIEXEC_POSTFLAGS}
+                       --dslash-type ${DIRAC_NAME}
+                       --test ${test}
+                       --nsrc 4
+                       --dim 4 4 6 8
+                       --gtest_filter=*verify_rhs_shift*
+                       --gtest_output=xml:dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_test_pol${pol2}.xml)
+      if(polenv)
+        set_tests_properties(dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_policy${pol2}
+                             PROPERTIES ENVIRONMENT QUDA_ENABLE_DSLASH_POLICY=${pol2})
+      endif()
+    endforeach()
+
     add_test(NAME dslash_${DIRAC_NAME}_splitgrid_policy${pol2}
              COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_dslash_ctest> ${MPIEXEC_POSTFLAGS}
                      --dslash-type ${DIRAC_NAME}
@@ -1108,6 +1124,23 @@ foreach(pol IN LISTS DSLASH_POLICIES)
     if(polenv)
       set_tests_properties(dslash_${DIRAC_NAME}_mat_policy${pol2} PROPERTIES ENVIRONMENT QUDA_ENABLE_DSLASH_POLICY=${pol2})
     endif()
+
+    foreach(test IN ITEMS MatPC Mat)
+      string(TOLOWER ${test} test_lower)
+      add_test(NAME dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_policy${pol2}
+               COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_dslash_ctest> ${MPIEXEC_POSTFLAGS}
+                       --dslash-type ${DIRAC_NAME}
+                       --all-partitions 1
+                       --test ${test}
+                       --nsrc 4
+                       --dim 6 8 10 12
+                       --gtest_filter=*verify_rhs_shift*
+                       --gtest_output=xml:dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_test_pol${pol2}.xml)
+      if(polenv)
+        set_tests_properties(dslash_${DIRAC_NAME}_${test_lower}_rhs_shift_policy${pol2}
+                             PROPERTIES ENVIRONMENT QUDA_ENABLE_DSLASH_POLICY=${pol2})
+      endif()
+    endforeach()
 
     add_test(NAME benchmark_dslash_${DIRAC_NAME}_policy${pol2}
     COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_dslash_ctest> ${MPIEXEC_POSTFLAGS}

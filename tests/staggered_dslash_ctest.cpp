@@ -109,6 +109,27 @@ TEST_P(StaggeredDslashTest, verify)
   ASSERT_LE(deviation, tol) << "Reference CPU and QUDA implementations do not agree";
 }
 
+TEST_P(StaggeredDslashTest, verify_rhs_shift)
+{
+  // a separate mass for each right-hand side, applied as a per-RHS shift of the operator
+  if ((dtest_type != dslash_test_type::MatPC && dtest_type != dslash_test_type::Mat) || is_laplace(dslash_type)
+      || dslash_test_wrapper.test_split_grid || dslash_test_wrapper.test_domain_decomposition)
+    GTEST_SKIP();
+
+  dslash_test_wrapper.rhs_mass.resize(Nsrc);
+  for (int i = 0; i < Nsrc; i++) dslash_test_wrapper.rhs_mass[i] = mass + 0.05 * i;
+  dslash_test_wrapper.staggeredDslashRef();
+  dslash_test_wrapper.run_test(2);
+
+  double deviation = dslash_test_wrapper.verify();
+  double tol = getTolerance(dslash_test_wrapper.inv_param.cuda_prec);
+
+  ASSERT_FALSE(std::isnan(deviation)) << "Nan has propagated into the result";
+  tol = checkReasonableHostDeviation(deviation, tol, dslash_test_wrapper.inv_param.cuda_prec,
+                                     dslash_test_wrapper.gauge_param.reconstruct);
+  ASSERT_LE(deviation, tol) << "Reference CPU and QUDA implementations do not agree";
+}
+
 TEST_P(StaggeredDslashTest, benchmark) { dslash_test_wrapper.run_test(niter, true); }
 
 int main(int argc, char **argv)
