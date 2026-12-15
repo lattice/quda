@@ -128,6 +128,14 @@ namespace quda {
     /**< Actual heavy quark residual norm achieved in solver */
     vector<real_t> true_res_hq;
 
+    /**< CG: additional shift of the operator for each right-hand side (empty: none) */
+    vector<real_t> rhs_shift;
+
+    /**< CG: retire each right-hand side from the batch once it converges.  Reliable updates are triggered by the
+       last active right-hand side, so the systems should be ordered such that the last converges first (e.g.,
+       increasing shift). */
+    bool rhs_dropout = false;
+
     /**< Maximum number of iterations in the linear solver */
     int maxiter = 0;
 
