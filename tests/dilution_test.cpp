@@ -34,10 +34,6 @@ TEST_P(DilutionTest, verify)
   using namespace quda;
 
   if (!is_enabled_spin(nSpin) || !is_enabled(precision)) GTEST_SKIP();
-#ifdef BITPACK_SPINOR
-  // bit-packed staggered fp32 fields are not supported by the fine-grained accessors
-  if (nSpin == 1 && precision == QUDA_SINGLE_PRECISION) GTEST_SKIP();
-#endif
 
   // Set some parameters
   QudaGaugeParam gauge_param = newQudaGaugeParam();
