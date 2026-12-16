@@ -238,6 +238,20 @@ target_link_libraries(gauge_exchange_test ${TEST_LIBS})
 quda_checkbuildtest(gauge_exchange_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS gauge_exchange_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+# The native accessors are device code, so this test is compiled with the CUDA compiler (CUDA targets only).  The CUDA
+# language was enabled in the lib subdirectory, so its compiler information is not in scope here: load it.
+if(CMAKE_CUDA_COMPILER)
+  if(NOT _CMAKE_CUDA_WHOLE_FLAG)
+    include(${CMAKE_BINARY_DIR}/CMakeFiles/${CMAKE_VERSION}/CMakeCUDACompiler.cmake)
+    include(CMakeCUDAInformation)
+  endif()
+  add_executable(native_index_test native_index_test.cu)
+  target_link_libraries(native_index_test ${TEST_LIBS})
+  target_include_directories(native_index_test PRIVATE ${CMAKE_BINARY_DIR}/include/targets/cuda/externals)
+  quda_checkbuildtest(native_index_test QUDA_BUILD_ALL_TESTS)
+  install(TARGETS native_index_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
 if(QUDA_DIRAC_COVDEV)
   add_executable(covdev_test covdev_test.cpp)
   target_link_libraries(covdev_test ${TEST_LIBS})
