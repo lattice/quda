@@ -2342,7 +2342,8 @@ namespace quda {
           }
         }
 
-        __device__ __host__ inline void loadGhost(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+        __device__ __host__ inline void loadGhost(complex v[length / 2], int x, int dir, int parity,
+                                                  real = static_cast<real>(1.0)) const
         {
           auto in = &ghost[dir][(parity * faceVolumeCB[dir] + x) * length];
           load_convert<length / 2>(v, in);
@@ -2405,10 +2406,11 @@ namespace quda {
         for (int i = 0; i < u.Geometry(); i++) gauge[i] = gauge_ ? ((Float **)gauge_)[i] : u.data<Float *>(i);
       }
 
-        __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
-        {
-          auto in = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
-          load_convert<length / 2>(v, in);
+      __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                           real = static_cast<real>(1.0)) const
+      {
+        auto in = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
+        load_convert<length / 2>(v, in);
       }
 
       template <typename In>
@@ -2466,12 +2468,13 @@ namespace quda {
         return (static_cast<size_t>(component) * 2 + parity) * volumeCB;
       }
 
-        __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
-        {
-          for (int i = 0; i < length / 2; i++) {
-            v[i].real((real)gauge[dir][plane(0 * (length / 2) + i, parity) + x]);
-            v[i].imag((real)gauge[dir][plane(1 * (length / 2) + i, parity) + x]);
-          }
+      __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                           real = static_cast<real>(1.0)) const
+      {
+        for (int i = 0; i < length / 2; i++) {
+          v[i].real((real)gauge[dir][plane(0 * (length / 2) + i, parity) + x]);
+          v[i].imag((real)gauge[dir][plane(1 * (length / 2) + i, parity) + x]);
+        }
       }
 
       template <typename In>
@@ -2521,7 +2524,8 @@ namespace quda {
       check_legacy_index("MILC", 2 * static_cast<size_t>(u.VolumeCB()) * u.Geometry());
     }
 
-    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                         real = static_cast<real>(1.0)) const
     {
       auto in = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       load_convert<length / 2>(v, in);
@@ -2589,7 +2593,8 @@ namespace quda {
       check_legacy_index("MILC site", 2 * static_cast<size_t>(u.VolumeCB()));
     }
 
-    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                         real = static_cast<real>(1.0)) const
     {
       // get base pointer
       auto in = reinterpret_cast<const Float *>(reinterpret_cast<const char *>(gauge) + (parity * volumeCB + x) * size
@@ -2720,7 +2725,7 @@ namespace quda {
       }
 
       // we need to transpose for BQCD ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
         auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + x);
         complex v_[9];
@@ -2786,7 +2791,7 @@ namespace quda {
       }
 
       // we need to transpose for TIFR ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
         auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * volumeCB + x);
         complex v_[9];
@@ -2878,7 +2883,7 @@ namespace quda {
       }
 
       // we need to transpose for TIFR ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
         int y = getPaddedIndex(x, parity);
         auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + y);
