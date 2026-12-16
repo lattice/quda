@@ -6,8 +6,11 @@ target_link_libraries(quda_test PUBLIC QUDA::quda)
 set_target_properties(quda_test PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(
   quda_test PUBLIC
-  $<IF:$<CONFIG:RELEASE>,-w,-Wall -Wextra>
-  $<$<CONFIG:STRICT>:-Werror>
+  $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CONFIG:RELEASE>,-w,-Wall -Wextra>>
+  $<$<COMPILE_LANGUAGE:CXX>:$<$<CONFIG:STRICT>:-Werror>>
+  # nvcc does not take the host compiler's warning flags directly (and -Werror takes a value there)
+  $<$<COMPILE_LANGUAGE:CUDA>:$<IF:$<CONFIG:RELEASE>,-w,-Xcompiler=-Wall$<COMMA>-Wextra>>
+  $<$<COMPILE_LANGUAGE:CUDA>:$<$<CONFIG:STRICT>:-Xcompiler=-Werror>>
 )
 
 # ignore any unkown pragmas if not using OpenMP
@@ -16,6 +19,7 @@ if(NOT ${QUDA_OPENMP})
     $<$<CXX_COMPILER_ID:Clang>:-Wno-unknown-pragmas>
     $<$<CXX_COMPILER_ID:GNU>:-Wno-unknown-pragmas>
     >)
+  target_compile_options(quda_test PUBLIC $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wno-unknown-pragmas>)
 endif()
 
 if(BUILD_SHARED_LIBS)
