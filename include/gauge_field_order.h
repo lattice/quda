@@ -2243,6 +2243,42 @@ namespace quda {
          @brief The LegacyOrder defines the ghost zone storage and ordering for
          all non-native fields, which use the same ghost zone storage.
       */
+      /**
+         @brief Check that the largest element index used by a legacy
+         (host interface) order fits in index_t.  Errors with a
+         pointer to QUDA_64BIT_INDEXING otherwise.
+         @param[in] order Name of the order (for the error message)
+         @param[in] max_index Largest index (in elements) that the order will form
+      */
+      inline void check_legacy_index(const char *order, size_t max_index)
+      {
+        if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field in %s order with %lu elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+      }
+
+      /** A link of a legacy order: used to index the field in whole links rather than in reals */
+      template <typename Float, int length> struct link_t {
+        Float v[length];
+      };
+
+      /**
+         @brief Pointer to a given link of a legacy order.  Indexing
+         in links rather than reals reduces the range needed from the
+         (32-bit) index by a factor of length, and generates the same
+         address.
+         @tparam Float Storage type
+         @tparam length Number of reals per link
+         @param[in] base Base pointer of the field
+         @param[in] link Link index
+         @return Pointer to the first real of the link
+      */
+      template <typename Float, int length> __device__ __host__ inline Float *link_ptr(Float *base, index_t link)
+      {
+        return reinterpret_cast<Float *>(reinterpret_cast<link_t<Float, length> *>(base) + link);
+      }
+
       template <typename Float, int length_> struct LegacyOrder {
         static constexpr bool is_native = false;
         static constexpr int length = length_;
@@ -2252,7 +2288,7 @@ namespace quda {
         using complex = complex<real>;
         Float *ghost[QUDA_MAX_DIM] = {};
         int faceVolumeCB[QUDA_MAX_DIM] = {};
-        const unsigned int volumeCB;
+        const index_t volumeCB;
         const int stride;
         const int geometry;
         const int hasPhase;
@@ -2328,24 +2364,25 @@ namespace quda {
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       QDPOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), volumeCB(u.VolumeCB())
       {
+        check_legacy_index("QDP", 2 * static_cast<size_t>(u.VolumeCB()));
         if (u.Geometry() > QUDA_MAX_DIM) errorQuda("Unsupported gauge geometry %d for QDP order", u.Geometry());
         for (int i = 0; i < u.Geometry(); i++) gauge[i] = gauge_ ? ((Float **)gauge_)[i] : u.data<Float *>(i);
       }
 
         __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
         {
-          auto in = &gauge[dir][(parity * volumeCB + x) * length];
+          auto in = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
           load_convert<length / 2>(v, in);
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
       {
-        auto out = &gauge[dir][(parity * volumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
         save_convert<length / 2>(out, v);
       }
 
@@ -2376,19 +2413,32 @@ namespace quda {
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       QDPJITOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), volumeCB(u.VolumeCB())
       {
+        check_legacy_index("QDPJIT", 2 * static_cast<size_t>(u.VolumeCB()));
         if (u.Geometry() > QUDA_MAX_DIM) errorQuda("Unsupported gauge geometry %d for QDPJIT order", u.Geometry());
         for (int i = 0; i < u.Geometry(); i++) gauge[i] = gauge_ ? ((Float **)gauge_)[i] : u.data<Float *>(i);
+      }
+
+      /**
+         @brief Offset (in reals) of the start of a component plane for a given parity.
+         The field is planar, so the plane base is formed in size_t (once per
+         component) and the site index x is added to it.
+         @param[in] component Real-valued component index
+         @param[in] parity Site parity
+      */
+      __device__ __host__ inline size_t plane(int component, int parity) const
+      {
+        return (static_cast<size_t>(component) * 2 + parity) * volumeCB;
       }
 
         __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
         {
           for (int i = 0; i < length / 2; i++) {
-            v[i].real((real)gauge[dir][((0 * (length / 2) + i) * 2 + parity) * volumeCB + x]);
-            v[i].imag((real)gauge[dir][((1 * (length / 2) + i) * 2 + parity) * volumeCB + x]);
+            v[i].real((real)gauge[dir][plane(0 * (length / 2) + i, parity) + x]);
+            v[i].imag((real)gauge[dir][plane(1 * (length / 2) + i, parity) + x]);
           }
       }
 
@@ -2396,8 +2446,8 @@ namespace quda {
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
       {
         for (int i = 0; i < length / 2; i++) {
-          gauge[dir][((0 * (length / 2) + i) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[i].real());
-          gauge[dir][((1 * (length / 2) + i) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[i].imag());
+          gauge[dir][plane(0 * (length / 2) + i, parity) + x] = store_cast<Float>(v[i].real());
+          gauge[dir][plane(1 * (length / 2) + i, parity) + x] = store_cast<Float>(v[i].imag());
         }
       }
 
@@ -2428,7 +2478,7 @@ namespace quda {
     using real = typename mapper<Float>::type;
     using complex = complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const int geometry;
     MILCOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
       LegacyOrder<Float, length>(u, ghost_),
@@ -2436,19 +2486,19 @@ namespace quda {
       volumeCB(u.VolumeCB()),
       geometry(u.Geometry())
     {
-      ;
+      check_legacy_index("MILC", 2 * static_cast<size_t>(u.VolumeCB()) * u.Geometry());
     }
 
     __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
     {
-      auto in = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto in = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       load_convert<length / 2>(v, in);
     }
 
     template <typename In>
     __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
     {
-      auto out = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto out = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       save_convert<length / 2>(out, v);
     }
 
@@ -2490,7 +2540,7 @@ namespace quda {
     using real = typename mapper<Float>::type;
     using complex = complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const int geometry;
     const size_t offset;
     const size_t size;
@@ -2503,6 +2553,8 @@ namespace quda {
       size(u.SiteSize())
     {
       if ((uintptr_t)((char *)gauge + offset) % 16 != 0) { errorQuda("MILC structure has misaligned offset"); }
+      // the site index is formed in index_t, the byte offset from it in size_t
+      check_legacy_index("MILC site", 2 * static_cast<size_t>(u.VolumeCB()));
     }
 
     __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
@@ -2550,7 +2602,7 @@ namespace quda {
     using real = typename mapper<Float>::type;
     using complex = complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const real anisotropy;
     const real anisotropy_inv;
     static constexpr int Nc = 3;
@@ -2564,12 +2616,13 @@ namespace quda {
       geometry(u.Geometry())
     {
       if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
+      check_legacy_index("CPS", 2 * static_cast<size_t>(u.VolumeCB()) * u.Geometry());
     }
 
     // we need to transpose and scale for CPS ordering
     __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, Float = 1.0) const
     {
-      auto in = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto in = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       complex v_[9];
       load_convert<length / 2>(v_, in);
 
@@ -2581,7 +2634,7 @@ namespace quda {
     template <typename In>
     __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
     {
-      auto out = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto out = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       quda::complex<In> v_[9];
       for (int i=0; i<Nc; i++) {
         for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i] * static_cast<In>(anisotropy); }
@@ -2620,22 +2673,24 @@ namespace quda {
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
-      unsigned int exVolumeCB; // extended checkerboard volume
+      const index_t volumeCB;
+      index_t exVolumeCB; // extended checkerboard volume
       static constexpr int Nc = 3;
       BQCDOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), gauge(gauge_ ? gauge_ : u.data<Float *>()), volumeCB(u.VolumeCB())
       {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
         // compute volumeCB + halo region
-        exVolumeCB = u.X()[0]/2 + 2;
-	for (int i=1; i<4; i++) exVolumeCB *= u.X()[i] + 2;
+        size_t exVolume = u.X()[0] / 2 + 2;
+        for (int i = 1; i < 4; i++) exVolume *= u.X()[i] + 2;
+        check_legacy_index("BQCD", 2 * static_cast<size_t>(u.Geometry()) * exVolume);
+        exVolumeCB = exVolume;
       }
 
       // we need to transpose for BQCD ordering
       __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
       {
-        auto in = &gauge[((dir * 2 + parity) * exVolumeCB + x) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + x);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -2647,7 +2702,7 @@ namespace quda {
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
-        auto out = &gauge[((dir * 2 + parity) * exVolumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + x);
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
           for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i]; }
@@ -2683,7 +2738,7 @@ namespace quda {
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       static constexpr int Nc = 3;
       const real scale;
       const real scale_inv;
@@ -2695,12 +2750,13 @@ namespace quda {
         scale_inv(static_cast<real>(1.0) / scale)
       {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
+        check_legacy_index("TIFR", 2 * static_cast<size_t>(u.Geometry()) * u.VolumeCB());
       }
 
       // we need to transpose for TIFR ordering
       __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
       {
-        auto in = &gauge[((dir * 2 + parity) * volumeCB + x) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * volumeCB + x);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -2712,7 +2768,7 @@ namespace quda {
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
-        auto out = &gauge[((dir * 2 + parity) * volumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * volumeCB + x);
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
           for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i] * static_cast<In>(scale); }
@@ -2748,8 +2804,8 @@ namespace quda {
       using real = typename mapper<Float>::type;
       using complex = complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
-      int exVolumeCB;
+      const index_t volumeCB;
+      index_t exVolumeCB;
       static constexpr int Nc = 3;
       const real scale;
       const real scale_inv;
@@ -2768,8 +2824,11 @@ namespace quda {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
 
         // exVolumeCB is the padded checkboard volume
-        for (int i=0; i<4; i++) exVolumeCB *= exDim[i];
-	exVolumeCB /= 2;
+        size_t exVolume = 1;
+        for (int i = 0; i < 4; i++) exVolume *= exDim[i];
+        exVolume /= 2;
+        check_legacy_index("TIFR padded", 2 * static_cast<size_t>(u.Geometry()) * exVolume);
+        exVolumeCB = exVolume;
       }
 
       /**
@@ -2790,7 +2849,7 @@ namespace quda {
       __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
       {
         int y = getPaddedIndex(x, parity);
-        auto in = &gauge[((dir * 2 + parity) * exVolumeCB + y) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + y);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -2803,7 +2862,7 @@ namespace quda {
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
         int y = getPaddedIndex(x, parity);
-        auto out = &gauge[((dir * 2 + parity) * exVolumeCB + y) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + y);
 
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
@@ -2856,10 +2915,12 @@ namespace quda {
         nproc {comm_dim(3), comm_dim(0), comm_dim(1), comm_dim(2)} // txyz
       {
         if constexpr (length != 18) { errorQuda("Gauge field length %d not supported", length); }
+        // offsets cover 4 links per local site plus the boundary links
+        check_legacy_index("OpenQCD", 4 * static_cast<size_t>(openqcd::vol(L)) + openqcd::bndry(L, nproc));
       }
 
       /**
-       * @brief      Obtains the offset in Floats from the openQCD base pointer
+       * @brief      Obtains the offset in links from the openQCD base pointer
        *             to the gauge fields.
        *
        * @param[in]  x_cb    Checkerboard index coming from quda
@@ -2868,7 +2929,7 @@ namespace quda {
        *
        * @return     The offset.
        */
-      __device__ __host__ inline int getGaugeOffset(int x_cb, int dir, int parity) const
+      __device__ __host__ inline index_t getGaugeOffset(int x_cb, int dir, int parity) const
       {
         int quda_x[4], x[4];
         getCoords(quda_x, x_cb, dim, parity); // x_quda = quda local lattice coordinates
@@ -2891,19 +2952,19 @@ namespace quda {
           ofs = 8 * (ix - volume / 2) + 2 * mu;
         }
 
-        return ofs * length;
+        return static_cast<index_t>(ofs);
       }
 
       __device__ __host__ inline void load(complex v[length / 2], int x_cb, int dir, int parity, Float = 1.0) const
       {
-        auto in = &gauge[getGaugeOffset(x_cb, dir, parity)];
+        auto in = link_ptr<Float, length>(gauge, getGaugeOffset(x_cb, dir, parity));
         load_convert<length / 2>(v, in);
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x_cb, int dir, int parity) const
       {
-        auto out = &gauge[getGaugeOffset(x_cb, dir, parity)];
+        auto out = link_ptr<Float, length>(gauge, getGaugeOffset(x_cb, dir, parity));
         save_convert<length / 2>(out, v);
       }
 

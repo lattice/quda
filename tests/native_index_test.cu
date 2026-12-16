@@ -217,6 +217,90 @@ template <typename Float, QudaReconstructType recon> static void test_gauge()
 }
 
 /**
+ * @brief Test a legacy (host interface) gauge order with a layout that is contiguous in links, checking the
+ * location of every real in the raw memory.  These orders index the field in links.
+ * @tparam Float Storage type (single or double)
+ * @tparam Order The legacy order
+ * @tparam gauge_order The QudaGaugeFieldOrder of the field
+ * @tparam transposed Whether the order stores each link transposed
+ * @param[in] name Name of the order, for reporting
+ * @param[in] link_index Function returning the link index in memory given (parity, dir, x, volumeCB, exVolumeCB)
+ */
+template <typename Float, typename Order, QudaGaugeFieldOrder gauge_order, bool transposed, typename F>
+static void test_legacy_gauge(const char *name, F link_index)
+{
+  constexpr int length = 18;
+  lat_dim_t x = {xdim, ydim, zdim, tdim};
+  GaugeFieldParam param(x, prec, QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_NO);
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  param.order = gauge_order;
+  param.setPrecision(prec, true);
+  param.link_type = QUDA_GENERAL_LINKS;
+  param.t_boundary = QUDA_PERIODIC_T;
+  param.siteSubset = QUDA_FULL_SITE_SUBSET;
+  param.create = QUDA_REFERENCE_FIELD_CREATE;
+  param.scale = 1.0;
+
+  SparseMemory placeholder(1 << 20);
+  param.gauge = placeholder.ptr;
+  GaugeField U(param);
+  const size_t volumeCB = U.VolumeCB();
+  const size_t geometry = U.Geometry();
+  const size_t exVolumeCB = (static_cast<size_t>(xdim) / 2 + 2) * (ydim + 2) * (zdim + 2) * (tdim + 2);
+  const size_t reals
+    = (gauge_order == QUDA_BQCD_GAUGE_ORDER ? 2 * geometry * exVolumeCB : 2 * geometry * volumeCB) * length;
+  const size_t links = reals / length;
+  printfQuda("%s gauge field: %.4g bytes, %.4g links, index_t is %zu bits\n", name,
+             static_cast<double>(reals * sizeof(Float)), static_cast<double>(links), 8 * sizeof(index_t));
+  if (links > std::numeric_limits<index_t>::max())
+    GTEST_SKIP() << "Field cannot be addressed with this build's index_t";
+
+  SparseMemory mem(reals * sizeof(Float));
+  auto *base = static_cast<Float *>(mem.ptr);
+  // QDP order uses a pointer per direction
+  std::vector<Float *> dir_ptr(geometry);
+  for (size_t d = 0; d < geometry; d++) dir_ptr[d] = base + d * (reals / geometry);
+  // the QDP order takes the array of per-direction pointers in place of the base pointer
+  Float *gauge_ptr = gauge_order == QUDA_QDP_GAUGE_ORDER ? reinterpret_cast<Float *>(dir_ptr.data()) : base;
+  Order order(U, gauge_ptr, nullptr);
+
+  auto sites = sample_sites(volumeCB);
+  auto id = [&](size_t k, int dir, int parity) { return k + sites.size() * (dir + 4 * parity); };
+
+  size_t bad = 0;
+  for (int dir = 0; dir < static_cast<int>(geometry); dir++)
+    for (int parity = 0; parity < 2; parity++)
+      for (size_t k = 0; k < sites.size(); k++) {
+        quda::complex<Float> v[9];
+        for (int c = 0; c < 9; c++)
+          v[c] = quda::complex<Float>(static_cast<Float>(value<Float>(id(k, dir, parity), 2 * c)),
+                                      static_cast<Float>(value<Float>(id(k, dir, parity), 2 * c + 1)));
+        order.save(v, sites[k], dir, parity);
+
+        typename Order::complex w[9];
+        order.load(w, sites[k], dir, parity);
+
+        Float *link = (gauge_order == QUDA_QDP_GAUGE_ORDER ? dir_ptr[dir] : base)
+          + link_index(parity, dir, sites[k], volumeCB, exVolumeCB, geometry) * length;
+        for (int c = 0; c < 9; c++) {
+          // logical element c = (i, j) lives at (j, i) in a transposed order
+          const int raw = transposed ? (c % 3) * 3 + c / 3 : c;
+          const double re = value<Float>(id(k, dir, parity), 2 * c);
+          const double im = value<Float>(id(k, dir, parity), 2 * c + 1);
+          if (static_cast<double>(w[c].real()) != re || static_cast<double>(w[c].imag()) != im
+              || static_cast<double>(link[2 * raw]) != re || static_cast<double>(link[2 * raw + 1]) != im) {
+            if (bad++ < 10)
+              printfQuda(
+                "  mismatch dir %d parity %d site %zu element %d: loaded (%g,%g), raw (%g,%g), expected (%g,%g)\n", dir,
+                parity, sites[k], c, static_cast<double>(w[c].real()), static_cast<double>(w[c].imag()),
+                static_cast<double>(link[2 * raw]), static_cast<double>(link[2 * raw + 1]), re, im);
+          }
+        }
+      }
+  EXPECT_EQ(bad, 0u) << bad << " elements are not where expected";
+}
+
+/**
  * @brief Test a color-spinor field
  * @tparam Float Storage type
  * @tparam nSpin Number of spin components
@@ -462,6 +546,37 @@ TEST(NativeIndexing, gauge_recon18) { RUN_GAUGE(QUDA_RECONSTRUCT_NO); }
 TEST(NativeIndexing, gauge_recon12) { RUN_GAUGE(QUDA_RECONSTRUCT_12); }
 TEST(NativeIndexing, gauge_recon13) { RUN_GAUGE(QUDA_RECONSTRUCT_13); }
 TEST(NativeIndexing, gauge_recon9) { RUN_GAUGE(QUDA_RECONSTRUCT_9); }
+
+#define RUN_LEGACY(Order, gauge_order, transposed, name, link_index)                                                   \
+  do {                                                                                                                 \
+    if (prec == QUDA_DOUBLE_PRECISION)                                                                                 \
+      test_legacy_gauge<double, gauge::Order<double, 18>, gauge_order, transposed>(name, link_index);                  \
+    else if (prec == QUDA_SINGLE_PRECISION)                                                                            \
+      test_legacy_gauge<float, gauge::Order<float, 18>, gauge_order, transposed>(name, link_index);                    \
+    else                                                                                                               \
+      GTEST_SKIP() << "Legacy orders are tested in single and double precision only";                                  \
+  } while (0)
+
+TEST(NativeIndexing, legacy_gauge_milc)
+{
+  RUN_LEGACY(MILCOrder, QUDA_MILC_GAUGE_ORDER, false, "MILC",
+             [](size_t p, size_t d, size_t x, size_t v, size_t, size_t g) { return (p * v + x) * g + d; });
+}
+TEST(NativeIndexing, legacy_gauge_qdp)
+{
+  RUN_LEGACY(QDPOrder, QUDA_QDP_GAUGE_ORDER, false, "QDP",
+             [](size_t p, size_t, size_t x, size_t v, size_t, size_t) { return p * v + x; });
+}
+TEST(NativeIndexing, legacy_gauge_tifr)
+{
+  RUN_LEGACY(TIFROrder, QUDA_TIFR_GAUGE_ORDER, true, "TIFR",
+             [](size_t p, size_t d, size_t x, size_t v, size_t, size_t) { return (d * 2 + p) * v + x; });
+}
+TEST(NativeIndexing, legacy_gauge_bqcd)
+{
+  RUN_LEGACY(BQCDOrder, QUDA_BQCD_GAUGE_ORDER, true, "BQCD",
+             [](size_t p, size_t d, size_t x, size_t, size_t ev, size_t) { return (d * 2 + p) * ev + x; });
+}
 
 TEST(NativeIndexing, clover) { RUN_PRECISION(test_clover); }
 

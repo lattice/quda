@@ -1589,6 +1589,21 @@ namespace quda
       size_t Bytes() const { return offset * 2ll * sizeof(Float) * 8ll; }
     };
 
+    /**
+       @brief Check that the largest element index used by a legacy
+       (host interface) order fits in index_t.  Errors with a pointer
+       to QUDA_64BIT_INDEXING otherwise.
+       @param[in] order Name of the order (for the error message)
+       @param[in] max_index Largest index (in elements) that the order will form
+    */
+    inline void check_legacy_index(const char *order, size_t max_index)
+    {
+      if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("ColorSpinorField in %s order with %lu elements is too large for %d-bit field indexing: "
+                  "enable QUDA_64BIT_INDEXING",
+                  order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+    }
+
     template <typename Float, int Ns, int Nc> struct SpaceColorSpinorOrder {
       using Accessor = SpaceColorSpinorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
@@ -1606,6 +1621,7 @@ namespace quda
         volumeCB(a.VolumeCB()),
         nParity(a.SiteSubset())
       {
+        check_legacy_index("SpaceColorSpinor", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * length);
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
@@ -1675,7 +1691,7 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     template <typename Float, int Ns, int Nc> struct SpaceSpinorColorOrder {
@@ -1695,6 +1711,7 @@ namespace quda
         volumeCB(a.VolumeCB()),
         nParity(a.SiteSubset())
       {
+        check_legacy_index("SpaceSpinorColor", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * length);
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
@@ -1754,7 +1771,7 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     // custom accessor for TIFR z-halo padded arrays
@@ -1781,17 +1798,21 @@ namespace quda
         dim {a.X(0), a.X(1), a.X(2), a.X(3)},
         exDim {a.X(0), a.X(1), a.X(2) + 4, a.X(3)}
       {
+        size_t exVolume = 1;
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
           faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace;
-          exVolumeCB *= exDim[i];
+          exVolume *= exDim[i];
         }
-        exVolumeCB /= nParity;
+        exVolume /= nParity;
+        check_legacy_index("PaddedSpaceSpinorColor", nParity * exVolume * length);
+        exVolumeCB = exVolume;
         dim[0] *= (nParity == 1) ? 2 : 1;   // need to full dimensions
         exDim[0] *= (nParity == 1) ? 2 : 1; // need to full dimensions
 
-        offset = exVolumeCB * Ns * Nc * 2; // compute manually since Bytes is likely wrong due to z-padding
+        offset = static_cast<size_t>(exVolumeCB) * Ns * Nc
+          * 2; // compute manually since Bytes is likely wrong due to z-padding
       }
 
       /**
@@ -1863,7 +1884,7 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     template <typename Float, int Ns, int Nc> struct QDPJITDiracOrder {
@@ -1876,6 +1897,7 @@ namespace quda
       QDPJITDiracOrder(const ColorSpinorField &a, int = 1, Float *field_ = 0, float * = 0) :
         field(field_ ? field_ : a.data<Float *>()), volumeCB(a.VolumeCB()), nParity(a.SiteSubset())
       {
+        check_legacy_index("QDPJIT", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * 2 * Ns * Nc);
       }
 
       __device__ __host__ inline void load(complex v[Ns * Nc], int x, int parity = 0) const
@@ -1913,7 +1935,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     /**
@@ -1947,6 +1969,7 @@ namespace quda
         L {a.X(3), a.X(0), a.X(1), a.X(2)}    // *local* lattice dimensions, txyz
       {
         if constexpr (length != 24) { errorQuda("Spinor field length %d not supported", length); }
+        check_legacy_index("OpenQCD", static_cast<size_t>(L[0]) * L[1] * L[2] * L[3] * length);
       }
 
       /**
@@ -1993,7 +2016,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     }; // openQCDDiracOrder
 
   } // namespace colorspinor
