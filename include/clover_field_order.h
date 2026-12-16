@@ -588,13 +588,14 @@ namespace quda {
         static constexpr int M = (compressed_block + N - 1) / N; /** number of short vectors per chiral block we need to read */
         static constexpr int M_offset = compressed_block / N;    /** the block offset that contains the second chiral block */
         static constexpr int Nrem = compressed_block % N; /** the remainder of the chiral block not divisible by N */
+        static_assert(Nrem == 0 || N % Nrem == 0, "Remainder vector length must divide the main vector length");
         store_t *clover;
         norm_type nrm;
         norm_type nrm_inv;
 
         const bool is_inverse;
         const index_t offset; // offset can be 32-bit or 64-bit
-        const int volumeCB;
+        const index_t volumeCB;
 
         const QudaTwistFlavorType twist_flavor;
         const real mu2;
@@ -632,6 +633,12 @@ namespace quda {
             errorQuda("%p max_element(%d) appears unset", &clover, is_inverse);
 #endif
           if (clover.Diagonal() == 0.0 && clover.Reconstruct()) errorQuda("%p diagonal appears unset", &clover);
+          // all vector indexing is in index_t: check that the field does not overflow
+          // (the remainder is indexed in units of Nrem-vectors, which is the stricter limit)
+          if (const size_t vectors = clover.Bytes() / (sizeof(Float) * (Nrem > 0 ? Nrem : N));
+              vectors > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+            errorQuda("CloverField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+                      static_cast<unsigned long>(clover.Bytes()), static_cast<int>(8 * sizeof(index_t)));
           this->clover = clover_ ? reinterpret_cast<store_t *>(clover_) : clover.data<store_t *>(is_inverse);
         }
 
@@ -731,8 +738,10 @@ namespace quda {
             // first do copy converting into storage type
             copy_and_scale<store_t, real, Nrem>(vecTmp, v + (1 - chirality) * M_offset * N, nrm_inv);
 
-            auto *ptr = clover + (parity * offset + x) * N + volumeCB * (M_offset * N) + chirality * Nrem;
-            vector_store(ptr, 0, vecTmp); // second do vectorized copy into memory
+            // index in units of Nrem-vectors: this extends the range of index_t by a factor of N / Nrem
+            constexpr index_t ratio = N / Nrem;
+            vector_store(clover, (parity * offset + x) * ratio + volumeCB * (M_offset * ratio) + chirality,
+                         vecTmp); // second do vectorized copy into memory
           }
         }
 
