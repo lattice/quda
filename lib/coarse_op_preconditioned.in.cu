@@ -159,10 +159,12 @@ namespace quda
 
     if (X.Location() == QUDA_CUDA_FIELD_LOCATION) {
 
+      // The batched inversion overwrites its input with the LU factorization, so the input X is always
+      // copied; only the output Xinv may alias the field it is written to
       auto create_gauge_copy = [](const GaugeField &X, bool copy_content) -> auto
       {
         GaugeField *output = nullptr;
-        if (X.Order() == gOrder_milc && X.Precision() >= QUDA_SINGLE_PRECISION) {
+        if (!copy_content && X.Order() == gOrder_milc && X.Precision() >= QUDA_SINGLE_PRECISION) {
           output = const_cast<GaugeField *>(&X);
         } else {
           GaugeFieldParam param(X);
@@ -186,7 +188,7 @@ namespace quda
       }
       if (&X != X_aos) { delete X_aos; }
 
-      if (!use_mma) { delete Xinv_aos; }
+      if (!use_mma && Xinv_aos != &Xinv) { delete Xinv_aos; }
 
     } else if (X.Location() == QUDA_CPU_FIELD_LOCATION && X.Order() == QUDA_QDP_GAUGE_ORDER) {
       Tunable::flops_global(invert(Xinv.data<void *>(0), X.data<void *>(0), n, X.Volume(), X.Precision(), X.Location())
