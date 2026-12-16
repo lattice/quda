@@ -321,7 +321,7 @@ namespace quda {
        @param[in] in The vector of input fields
        @param[in] shift The shift for each right-hand side
     */
-    virtual void M(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
+    virtual void MShift(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
     { errorQuda("Per-RHS shifts are not supported by %s", typeid(*this).name()); }
 
     /**
@@ -1449,8 +1449,8 @@ public:
        @param[in] in The vector of input fields
        @param[in] shift The shift for each right-hand side
     */
-    virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                   cvector<real_t> &shift) const override;
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1526,8 +1526,8 @@ public:
        @param[in] in The vector of input fields
        @param[in] shift The shift for each right-hand side
     */
-    virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                   cvector<real_t> &shift) const override;
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1678,8 +1678,8 @@ public:
        @param[in] in The vector of input fields
        @param[in] shift The shift for each right-hand side
     */
-    virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                   cvector<real_t> &shift) const override;
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1787,8 +1787,8 @@ public:
        @param[in] in The vector of input fields
        @param[in] shift The shift for each right-hand side
     */
-    virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                   cvector<real_t> &shift) const override;
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -2355,7 +2355,7 @@ public:
        @param[in] in The vector of input fields
        @param[in] rhs_shift The additional shift for each right-hand side
      */
-    virtual void operator()(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
+    virtual void applyShift(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
     { errorQuda("Per-RHS shifts are not supported by %s", typeid(*this).name()); }
 
     QudaMatPCType getMatPCType() const { return dirac->getMatPCType(); }
@@ -2417,12 +2417,12 @@ public:
        @param[in] in The vector of input fields
        @param[in] rhs_shift The additional shift for each right-hand side
      */
-    void operator()(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+    void applyShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                     cvector<real_t> &rhs_shift) const override
     {
       vector<real_t> s(rhs_shift);
       for (auto &si : s) si += shift;
-      dirac->M(out, in, s);
+      dirac->MShift(out, in, s);
     }
 
     int getStencilSteps() const override { return dirac->getStencilSteps(); }

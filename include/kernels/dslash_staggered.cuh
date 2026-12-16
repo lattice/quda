@@ -128,6 +128,7 @@ namespace quda
 #ifdef QUDA_DSLASH_STAGGERED_RHS_SHIFT
       return a[i];
 #else
+      (void)i;
       return a;
 #endif
     }

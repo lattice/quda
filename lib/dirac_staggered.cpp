@@ -67,8 +67,8 @@ namespace quda {
     }
   }
 
-  void DiracStaggered::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                         cvector<real_t> &shift) const
+  void DiracStaggered::MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                              cvector<real_t> &shift) const
   {
     // right-hand side i sees 2 m + shift[i] + D
     if constexpr (!staggered_rhs_shift_fused()) {
@@ -211,8 +211,8 @@ namespace quda {
     DslashXpay(out, tmp, parity, in, 4 * mass * mass);
   }
 
-  void DiracStaggeredPC::M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                           cvector<real_t> &shift) const
+  void DiracStaggeredPC::MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                                cvector<real_t> &shift) const
   {
     // right-hand side i sees 4 m^2 + shift[i] - D_eo D_oe
     if constexpr (!staggered_rhs_shift_fused()) {

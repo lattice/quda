@@ -462,7 +462,7 @@ struct StaggeredDslashTestWrapper {
             if (rhs_mass.empty())
               dirac->M(cudaSpinorOut, cudaSpinor);
             else
-              dirac->M(cudaSpinorOut, cudaSpinor, rhs_shift());
+              dirac->MShift(cudaSpinorOut, cudaSpinor, rhs_shift());
             break;
           case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinor); break;
           default: errorQuda("Test type %d not defined on staggered dslash", static_cast<int>(dtest_type));

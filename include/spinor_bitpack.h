@@ -187,7 +187,7 @@ namespace quda {
   */
   template <> struct spinor_packed<30> {
     static constexpr unsigned int bitwidth = 30;
-    static constexpr float scale = get_scale<bitwidth>();
+    static constexpr float scale = static_cast<float>(get_scale<bitwidth>()); // 2^29 - 1 rounds to 2^29
 
     // 32 bits
     unsigned int a_re : bitwidth;

@@ -91,7 +91,10 @@ namespace quda {
      that copying would store (fine-grained accessors)
   */
   template <typename Arg, typename T> __device__ __host__ inline void copy_measure_element(const Arg &arg, const T &u)
-  { atomic_fetch_abs_max(arg.max, static_cast<float>(fmax(fabs(u.real()), fabs(u.imag())) * fabs(arg.scale))); }
+  {
+    const complex<typename T::value_type> v = u; // converts a fixed-point fieldorder_wrapper
+    atomic_fetch_abs_max(arg.max, static_cast<float>(fmax(fabs(v.real()), fabs(v.imag())) * fabs(arg.scale)));
+  }
 
   /**
      @brief Generic gauge reordering and packing

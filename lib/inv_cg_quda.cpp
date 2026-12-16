@@ -138,7 +138,7 @@ namespace quda {
         vector<real_t> shift;
         shift.reserve(idx.size());
         for (auto i : idx) shift.push_back(param.rhs_shift[i]);
-        m(out, in, shift);
+        m.applyShift(out, in, shift);
       }
     };
 

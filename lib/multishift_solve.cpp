@@ -90,8 +90,8 @@ namespace quda
     }
 
     for (auto j = 0u; j < idx.size(); j++) {
-      param.true_res_offset[idx[j]] = solverParam.true_res[j];
-      param.true_res_hq_offset[idx[j]] = solverParam.true_res_hq[j];
+      param.true_res_offset[idx[j]] = static_cast<double>(solverParam.true_res[j]);
+      param.true_res_hq_offset[idx[j]] = static_cast<double>(solverParam.true_res_hq[j]);
     }
     param.iter += solverParam.iter;
   }
