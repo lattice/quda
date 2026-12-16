@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <algorithm>
 #include <type_traits>
 #include <register_traits.h>
 #include <convert.h>
@@ -1187,31 +1188,91 @@ namespace quda
       FloatNOrder() = default;
       FloatNOrder(const FloatNOrder &) = default;
 
+      static_assert(Nrem == 0 || N % Nrem == 0, "Remainder vector length must divide the main vector length");
+
+      /**
+         @brief Index (in units of N-vectors) of the start of the main
+         part of the given parity.  Indexing in vector rather than
+         scalar units extends the addressable range by a factor of N.
+      */
+      __device__ __host__ inline index_t main_index(int parity) const { return parity * (offset / N); }
+
+      /**
+         @brief Index (in units of Nrem-vectors) of the start of the
+         remainder part of the given parity.
+      */
+      __device__ __host__ inline index_t rem_index(int parity) const
+      {
+        if constexpr (Nrem > 0)
+          return parity * (offset / Nrem) + volumeCB * (M * N / Nrem);
+        else
+          return 0;
+      }
+
+      /**
+         @brief Pointer to the start of the main part (64-bit pointer arithmetic)
+      */
+      __device__ __host__ inline const store_t *main_ptr(int parity, int i, int x) const
+      {
+        return field + static_cast<size_t>(main_index(parity) + volumeCB * i + x) * N;
+      }
+
+      /**
+         @brief Pointer to the start of the remainder part (64-bit pointer arithmetic)
+      */
+      __device__ __host__ inline const store_t *rem_ptr(int parity, int x) const
+      {
+        return field + static_cast<size_t>(rem_index(parity) + x) * Nrem;
+      }
+
+      /**
+         @brief Offset (in units of norm_t) of the norms for the given parity
+         @param[in] parity Parity
+      */
+      __device__ __host__ inline size_t norm_offset(int parity) const
+      {
+        return (static_cast<size_t>(volumeCB) * 2 * Nc * Ns + static_cast<size_t>(parity) * offset) * sizeof(Float)
+          / sizeof(norm_t);
+      }
+
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
         GhostNOrder(a, nFace, ghost_),
         field(buffer ? reinterpret_cast<store_t *>(buffer) : a.data<store_t *>()),
         offset(a.Bytes() / (2 * sizeof(Float))),
         volumeCB(a.VolumeCB())
       {
+        // all indexing is in units of vectors (or norm_t for the norms): check that this fits in index_t
+        const size_t half = a.Bytes() / (2 * sizeof(Float));
+        // (the parity offset is held in scalars, so it must fit as well)
+        size_t max_index = std::max(std::max(half, half * 2 / N),
+                                    isFixed<Float>::value ? a.Bytes() / sizeof(norm_t) : static_cast<size_t>(0));
+        if constexpr (Nrem > 0) max_index = std::max(max_index, half * 2 / Nrem);
+        if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda(
+            "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+            static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+        if (offset % N != 0 || (Nrem > 0 && offset % Nrem != 0))
+          errorQuda("Parity offset %lu is not a multiple of the vector length", static_cast<unsigned long>(offset));
       }
       FloatNOrder &operator=(const FloatNOrder &) = default;
 
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
         real v[length];
-        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
-        norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset)[0] : 0.0;
+        norm_t nrm = isFixed<Float>::value ?
+          vector_load<norm_t, 1>(field, static_cast<index_t>(x + norm_offset(parity)))[0] :
+          0.0;
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          auto vecTmp = vector_load<store_t, N>(field, parity * offset, volumeCB * i + x);
+          auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
           // now copy into output and scale
           copy_and_scale(v + i * N, vecTmp, nrm);
         }
 
         // now load any remainder
         if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(field, parity * offset + volumeCB * M * N, x);
+          auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
           copy_and_scale(v + M * N, vecTmp, nrm);
         }
 
@@ -1221,14 +1282,14 @@ namespace quda
 
       __device__ __host__ inline void prefetch(int x, int parity = 0) const
       {
-        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
-        if constexpr (isFixed<Float>::value) prefetch_cache_line(reinterpret_cast<norm_t *>(field) + (x + norm_offset));
+        if constexpr (isFixed<Float>::value)
+          prefetch_cache_line(reinterpret_cast<norm_t *>(field) + (x + norm_offset(parity)));
 
 #pragma unroll
-        for (int i = 0; i < M; i++) prefetch_cache_line(field + (parity * offset + (volumeCB * i + x) * N));
+        for (int i = 0; i < M; i++) prefetch_cache_line(main_ptr(parity, i, x));
 
         // now load any remainder
-        if constexpr (Nrem > 0) prefetch_cache_line(field + (parity * offset + volumeCB * M * N + x * Nrem));
+        if constexpr (Nrem > 0) prefetch_cache_line(rem_ptr(parity, x));
       }
 
       /**
@@ -1242,7 +1303,6 @@ namespace quda
       __device__ __host__ inline void save(const quda::complex<In> in[length / 2], int x, int parity = 0) const
       {
         real v[length];
-        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
 
 #pragma unroll
         for (int i = 0; i < length / 2; i++) {
@@ -1259,7 +1319,7 @@ namespace quda
           for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_t)v[i]), abs((norm_t)v[i + length / 2]));
 #pragma unroll
           for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
-          reinterpret_cast<norm_t *>(field)[x + norm_offset] = scale * fixedInvMaxValue<Float>::value;
+          reinterpret_cast<norm_t *>(field)[x + norm_offset(parity)] = scale * fixedInvMaxValue<Float>::value;
           scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
         }
 
@@ -1269,14 +1329,14 @@ namespace quda
           // first do scalar copy converting into storage type
           copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
           // second do vectorized copy into memory
-          vector_store(field, parity * offset, volumeCB * i + x, vecTmp);
+          vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
         }
 
         if constexpr (Nrem > 0) {
           array<store_t, Nrem> vecTmp;
           copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
           // second do vectorized copy into memory
-          vector_store(field, parity * offset + volumeCB * M * N, x, vecTmp);
+          vector_store(field, rem_index(parity) + x, vecTmp);
         }
       }
 
@@ -1294,7 +1354,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return offset * 2ll * sizeof(Float) * N; }
+      size_t Bytes() const { return offset * 2ll * sizeof(Float); }
     };
 
     template <bool spin_project> struct GhostNOrder<short, 1, 3, spin_project, false> {
@@ -1428,6 +1488,11 @@ namespace quda
         offset(a.Bytes() / (2 * sizeof(Float) * 8)),
         volumeCB(a.VolumeCB())
       {
+        // indexing is in units of 16-byte vectors
+        if (a.Bytes() / (sizeof(Float) * 8) > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda(
+            "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+            static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
       }
 
       FloatNOrder &operator=(const FloatNOrder &) = default;
