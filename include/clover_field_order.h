@@ -301,17 +301,32 @@ namespace quda {
       }
     };
 
-    template <int N> constexpr int indexFloatN(int k, int stride, int x)
+    /**
+       @brief Check that the per-parity real count of a clover field
+       fits in index_t, since the generic accessors compute the offset
+       within a parity in index_t.  Errors with a pointer to
+       QUDA_64BIT_INDEXING otherwise.
+       @param[in] A The clover field
+       @param[in] half Number of reals per parity
+    */
+    inline void check_clover_index(const CloverField &A, size_t half)
     {
-      int j = k / N;
-      int i = k % N;
+      if (half > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("CloverField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+                  static_cast<unsigned long>(A.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+    }
+
+    template <int N> constexpr index_t indexFloatN(int k, index_t stride, int x)
+    {
+      const index_t j = k / N;
+      const index_t i = k % N;
       return (j * stride + x) * N + i;
     };
 
     template <typename Float, int nColor, int nSpin, typename storeFloat>
     struct Accessor<Float, nColor, nSpin, QUDA_NATIVE_CLOVER_ORDER, storeFloat> {
       const storeFloat *a;
-      const int stride;
+      const index_t stride;
       const size_t offset_cb;
       const int compressed_block_size;
       static constexpr int N = nColor * nSpin / 2;
@@ -325,6 +340,7 @@ namespace quda {
         compressed_block_size(A.compressed_block_size()),
         recon(double(A.Diagonal()))
       {
+        check_clover_index(A, offset_cb);
       }
 
       __device__ __host__ inline complex<Float> operator()(int parity, int x, int chirality, int s_row, int s_col,
@@ -391,6 +407,7 @@ namespace quda {
         offset_cb(A.Bytes() / (2 * sizeof(storeFloat))),
         zero(complex<Float>(Float(0), Float(0)))
       {
+        check_clover_index(A, offset_cb);
       }
 
       __device__ __host__ inline complex<Float> operator()(int parity, int x, int chirality, int s_row, int s_col,
@@ -400,17 +417,18 @@ namespace quda {
         unsigned int col = s_col * nColor + c_col;
 
         if (row == col) {
-          return complex<Float>(static_cast<Float>(a[parity * offset_cb + (x * 2 + chirality) * N * N + row]));
+          return complex<Float>(
+            static_cast<Float>(a[parity * offset_cb + (static_cast<index_t>(x) * 2 + chirality) * N * N + row]));
         } else if (col < row) {
           // switch coordinates to count from bottom right instead of top left of matrix
 	  int k = N*(N-1)/2 - (N-col)*(N-col-1)/2 + row - col - 1;
-          int idx = (x*2 + chirality)*N*N + N + 2*k;
+          const index_t idx = (static_cast<index_t>(x) * 2 + chirality) * N * N + N + 2 * k;
           return complex<Float>(static_cast<Float>(a[parity * offset_cb + idx]),
                                 static_cast<Float>(a[parity * offset_cb + idx + 1]));
         } else {
           // switch coordinates to count from bottom right instead of top left of matrix
 	  int k = N*(N-1)/2 - (N-row)*(N-row-1)/2 + col - row - 1;
-          int idx = (x*2 + chirality)*N*N + N + 2*k;
+          const index_t idx = (static_cast<index_t>(x) * 2 + chirality) * N * N + N + 2 * k;
           return complex<Float>(static_cast<Float>(a[parity * offset_cb + idx]),
                                 static_cast<Float>(-a[parity * offset_cb + idx + 1]));
         }

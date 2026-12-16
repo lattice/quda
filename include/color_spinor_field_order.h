@@ -819,6 +819,13 @@ namespace quda
         v.v = v_ ? static_cast<complex<store_t> *>(const_cast<void *>(v_)) : field.data<complex<store_t> *>();
         resetScale(field.Scale());
 
+        // all indexing is in index_t: check that the field (and norm) does not overflow
+        if (const size_t elements = field.Bytes() / sizeof(complex<store_t>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("ColorSpinorField with %lu bytes is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(field.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+
         if constexpr (fixed && block_float) {
           if constexpr (nColor == 3 && nSpin == 1 && nVec == 1 && order == 2)
             // special case where the norm is packed into the per site struct

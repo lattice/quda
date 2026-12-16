@@ -204,7 +204,7 @@ namespace quda {
       using value_type = Float;
       using store_t = storeFloat;
       complex<storeFloat> *v;
-      const unsigned int idx;
+      const index_t idx;
 
     private:
       const Float scale;
@@ -217,8 +217,7 @@ namespace quda {
          @brief fieldorder_wrapper constructor
          @param idx Field index
       */
-      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, unsigned int idx, Float scale,
-                                                    Float scale_inv) :
+      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, index_t idx, Float scale, Float scale_inv) :
         v(v), idx(idx), scale(scale), scale_inv(scale_inv)
       {
       }
@@ -393,9 +392,9 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = false;
       complex <storeFloat> *u[QUDA_MAX_GEOMETRY];
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       const int geometry;
-      const unsigned int cb_offset;
+      const index_t cb_offset;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -405,6 +404,12 @@ namespace quda {
         geometry(U.Geometry()),
         cb_offset((U.Bytes() >> 1) / (sizeof(complex<storeFloat>) * U.Geometry()))
       {
+        // each direction is indexed in complex elements by index_t: check that two parities fit
+        if (const size_t elements = (U.Bytes() / sizeof(complex<storeFloat>)) / U.Geometry();
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements per direction is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(elements), static_cast<int>(8 * sizeof(index_t)));
         for (int d = 0; d < U.Geometry(); d++)
           u[d] = gauge_ ? static_cast<complex<storeFloat> **>(gauge_)[d] : U.data<complex<storeFloat> *>(d);
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
@@ -421,7 +426,8 @@ namespace quda {
 
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(u[d], parity * cb_offset + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(u[d], parity * cb_offset + (static_cast<index_t>(x) * nColor + row) * nColor + col, scale,
+                       scale_inv);
       }
 
       template <typename theirFloat>
@@ -429,7 +435,8 @@ namespace quda {
                                                  const complex<theirFloat> &val) const
       {
         using vec2 = array<storeFloat, 2>;
-        vec2 *u2 = reinterpret_cast<vec2*>(u[dim] + parity*cb_offset + (x_cb*nColor + row)*nColor + col);
+        vec2 *u2 = reinterpret_cast<vec2 *>(u[dim] + parity * cb_offset
+                                            + (static_cast<index_t>(x_cb) * nColor + row) * nColor + col);
 
         vec2 val_ = (fixed && !match<storeFloat, theirFloat>()) ?
           vec2 {f2i_round<storeFloat>(scale * val.real()), f2i_round<storeFloat>(scale * val.imag())} :
@@ -457,7 +464,11 @@ namespace quda {
         std::vector<typename reducer::reduce_t> result(ndim);
         std::vector<complex<storeFloat> *> v(ndim);
         for (int d = 0; d < ndim; d++) v[d] = u[d + lower];
-        ::quda::transform_reduce<reducer>(location, result, v, 2 * volumeCB * nColor * nColor, h);
+        // the reductions are instantiated for 32-bit counts: volumeCB is index_t but the count per direction fits
+        const auto count_ = 2 * volumeCB * nColor * nColor;
+        if (count_ > std::numeric_limits<unsigned int>::max())
+          errorQuda("Reduction count %lu is too large", static_cast<size_t>(count_));
+        ::quda::transform_reduce<reducer>(location, result, v, static_cast<unsigned int>(count_), h);
         auto total = reducer::init();
         for (auto &res : result) total = reducer::apply(total, res);
         return total;
@@ -513,7 +524,7 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = true;
       complex<storeFloat> *u;
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       const int geometry;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
@@ -524,6 +535,11 @@ namespace quda {
         volumeCB(U.VolumeCB()),
         geometry(U.Geometry())
       {
+        if (const size_t elements = U.Bytes() / sizeof(complex<storeFloat>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(elements), static_cast<int>(8 * sizeof(index_t)));
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
       }
 
@@ -573,7 +589,11 @@ namespace quda {
       __host__ auto transform_reduce(QudaFieldLocation location, int dim, helper h) const
       {
         if (dim >= geometry) errorQuda("Request dimension %d exceeds dimensionality of the field %d", dim, geometry);
-        auto count = (dim == -1 ? geometry : 1) * volumeCB * nColor * nColor; // items per parity
+        // the reductions are instantiated for 32-bit counts: volumeCB is index_t but the count per parity fits
+        const auto count_ = (dim == -1 ? geometry : 1) * volumeCB * nColor * nColor; // items per parity
+        if (count_ > std::numeric_limits<unsigned int>::max())
+          errorQuda("Reduction count %lu is too large", static_cast<size_t>(count_));
+        const unsigned int count = count_;
         auto init = reducer::init();
         std::vector<decltype(init)> result = {init, init};
         std::vector<decltype(u)> v
