@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include <string>
 #include <type_traits>
 
 #include <sys/mman.h>
@@ -95,6 +96,19 @@ static std::vector<size_t> sample_sites(size_t volumeCB)
   return x;
 }
 
+/** The QUDA precision corresponding to a storage type */
+template <typename Float> constexpr QudaPrecision precision_of()
+{
+  if constexpr (std::is_same_v<Float, double>)
+    return QUDA_DOUBLE_PRECISION;
+  else if constexpr (std::is_same_v<Float, float>)
+    return QUDA_SINGLE_PRECISION;
+  else if constexpr (std::is_same_v<Float, short>)
+    return QUDA_HALF_PRECISION;
+  else
+    return QUDA_QUARTER_PRECISION;
+}
+
 /**
  * A distinct value for element r of sample k.  Floating-point types get an exactly-representable integer; the
  * fixed-point integer types get a pseudo-random value in the representable range
@@ -144,10 +158,10 @@ template <typename Float, QudaReconstructType recon> static void test_gauge()
   lat_dim_t x = {};
   for (int d = 0; d < 4; d++) x[d] = (d == 0 ? xdim : d == 1 ? ydim : d == 2 ? zdim : tdim) + 2 * radius_opt[d];
 
-  GaugeFieldParam param(x, prec, recon, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_EXTENDED);
+  GaugeFieldParam param(x, precision_of<Float>(), recon, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_EXTENDED);
   param.location = QUDA_CPU_FIELD_LOCATION;
   param.order = QUDA_NATIVE_GAUGE_ORDER;
-  param.setPrecision(prec, true);
+  param.setPrecision(precision_of<Float>(), true);
   param.link_type = recon == QUDA_RECONSTRUCT_NO ? QUDA_GENERAL_LINKS : QUDA_SU3_LINKS;
   param.t_boundary = QUDA_PERIODIC_T;
   param.siteSubset = QUDA_FULL_SITE_SUBSET;
@@ -232,10 +246,10 @@ static void test_legacy_gauge(const char *name, F link_index)
 {
   constexpr int length = 18;
   lat_dim_t x = {xdim, ydim, zdim, tdim};
-  GaugeFieldParam param(x, prec, QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_NO);
+  GaugeFieldParam param(x, precision_of<Float>(), QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_NO);
   param.location = QUDA_CPU_FIELD_LOCATION;
   param.order = gauge_order;
-  param.setPrecision(prec, true);
+  param.setPrecision(precision_of<Float>(), true);
   param.link_type = QUDA_GENERAL_LINKS;
   param.t_boundary = QUDA_PERIODIC_T;
   param.siteSubset = QUDA_FULL_SITE_SUBSET;
@@ -316,10 +330,10 @@ template <typename Float> static void test_gauge_ghost()
   constexpr int reconLen = Order::reconLen;
 
   lat_dim_t x = {xdim, ydim, zdim, tdim};
-  GaugeFieldParam param(x, prec, QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_PAD);
+  GaugeFieldParam param(x, precision_of<Float>(), QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_PAD);
   param.location = QUDA_CPU_FIELD_LOCATION;
   param.order = QUDA_NATIVE_GAUGE_ORDER;
-  param.setPrecision(prec, true);
+  param.setPrecision(precision_of<Float>(), true);
   param.link_type = QUDA_GENERAL_LINKS;
   param.t_boundary = QUDA_PERIODIC_T;
   param.siteSubset = QUDA_FULL_SITE_SUBSET;
@@ -405,7 +419,7 @@ template <typename Float, int nSpin> static void test_colorspinor(bool five_d, b
   param.siteSubset = parity_field ? QUDA_PARITY_SITE_SUBSET : QUDA_FULL_SITE_SUBSET;
   if (parity_field) param.x[0] /= 2; // single-parity dimensions
   param.siteOrder = QUDA_EVEN_ODD_SITE_ORDER;
-  param.setPrecision(prec, prec, true);
+  param.setPrecision(precision_of<Float>(), precision_of<Float>(), true);
   param.location = QUDA_CPU_FIELD_LOCATION;
   param.gammaBasis = nSpin == 4 ? QUDA_UKQCD_GAMMA_BASIS : QUDA_DEGRAND_ROSSI_GAMMA_BASIS;
   param.create = QUDA_REFERENCE_FIELD_CREATE;
@@ -527,7 +541,7 @@ template <typename Float> static void test_clover()
   param.siteSubset = QUDA_FULL_SITE_SUBSET;
   param.reconstruct = reconstruct;
   param.inverse = false;
-  param.setPrecision(prec, true);
+  param.setPrecision(precision_of<Float>(), true);
   param.location = QUDA_CPU_FIELD_LOCATION;
   param.create = QUDA_REFERENCE_FIELD_CREATE;
   param.twist_flavor = QUDA_TWIST_NO;
@@ -578,102 +592,155 @@ template <typename Float> static void test_clover()
   EXPECT_EQ(bad, 0u) << bad << " elements were overwritten or misplaced";
 }
 
-#define RUN_PRECISION(fn, ...)                                                                                         \
-  do {                                                                                                                 \
-    if (prec == QUDA_DOUBLE_PRECISION)                                                                                 \
-      fn<double>(__VA_ARGS__);                                                                                         \
-    else if (prec == QUDA_SINGLE_PRECISION)                                                                            \
-      fn<float>(__VA_ARGS__);                                                                                          \
-    else if (prec == QUDA_HALF_PRECISION)                                                                              \
-      fn<short>(__VA_ARGS__);                                                                                          \
-    else if (prec == QUDA_QUARTER_PRECISION)                                                                           \
-      fn<int8_t>(__VA_ARGS__);                                                                                         \
-    else                                                                                                               \
-      GTEST_SKIP() << "Unsupported precision";                                                                         \
-  } while (0)
+// The tests are typed over (storage type, configuration) pairs: the cross product of the precisions with the
+// configurations being tested, so that each combination is its own named test.  The lists are built with our own
+// variadic list type since testing::Types has a fixed maximum number of (defaulted) parameters.
+template <typename... Ts> struct types {
+};
 
-#define RUN_PRECISION_SPIN(nSpin, ...)                                                                                 \
-  do {                                                                                                                 \
-    if (prec == QUDA_DOUBLE_PRECISION)                                                                                 \
-      test_colorspinor<double, nSpin>(__VA_ARGS__);                                                                    \
-    else if (prec == QUDA_SINGLE_PRECISION)                                                                            \
-      test_colorspinor<float, nSpin>(__VA_ARGS__);                                                                     \
-    else if (prec == QUDA_HALF_PRECISION)                                                                              \
-      test_colorspinor<short, nSpin>(__VA_ARGS__);                                                                     \
-    else if (prec == QUDA_QUARTER_PRECISION)                                                                           \
-      test_colorspinor<int8_t, nSpin>(__VA_ARGS__);                                                                    \
-    else                                                                                                               \
-      GTEST_SKIP() << "Unsupported precision";                                                                         \
-  } while (0)
+template <typename... Ts> using gtest_types = testing::Types<Ts...>;
 
-#define RUN_GAUGE(recon)                                                                                               \
-  do {                                                                                                                 \
-    if (prec == QUDA_DOUBLE_PRECISION)                                                                                 \
-      test_gauge<double, recon>();                                                                                     \
-    else if (prec == QUDA_SINGLE_PRECISION)                                                                            \
-      test_gauge<float, recon>();                                                                                      \
-    else if (prec == QUDA_HALF_PRECISION)                                                                              \
-      test_gauge<short, recon>();                                                                                      \
-    else if (prec == QUDA_QUARTER_PRECISION)                                                                           \
-      test_gauge<int8_t, recon>();                                                                                     \
-    else                                                                                                               \
-      GTEST_SKIP() << "Unsupported precision";                                                                         \
-  } while (0)
+/** The row of pairs (P, C) for a single precision P */
+template <typename P, typename... Cs> using precision_row = types<std::pair<P, Cs>...>;
 
-TEST(NativeIndexing, gauge_recon18) { RUN_GAUGE(QUDA_RECONSTRUCT_NO); }
-TEST(NativeIndexing, gauge_recon12) { RUN_GAUGE(QUDA_RECONSTRUCT_12); }
-TEST(NativeIndexing, gauge_recon13) { RUN_GAUGE(QUDA_RECONSTRUCT_13); }
-TEST(NativeIndexing, gauge_recon9) { RUN_GAUGE(QUDA_RECONSTRUCT_9); }
+template <typename... Rows> struct concat;
+template <typename... As> struct concat<types<As...>> {
+  using type = types<As...>;
+};
+template <typename... As, typename... Bs, typename... Rest>
+struct concat<types<As...>, types<Bs...>, Rest...> : concat<types<As..., Bs...>, Rest...> {
+};
 
-#define RUN_LEGACY(Order, gauge_order, transposed, name, link_index)                                                   \
-  do {                                                                                                                 \
-    if (prec == QUDA_DOUBLE_PRECISION)                                                                                 \
-      test_legacy_gauge<double, gauge::Order<double, 18>, gauge_order, transposed>(name, link_index);                  \
-    else if (prec == QUDA_SINGLE_PRECISION)                                                                            \
-      test_legacy_gauge<float, gauge::Order<float, 18>, gauge_order, transposed>(name, link_index);                    \
-    else                                                                                                               \
-      GTEST_SKIP() << "Legacy orders are tested in single and double precision only";                                  \
-  } while (0)
+template <typename List> struct to_gtest;
+template <typename... Ts> struct to_gtest<types<Ts...>> {
+  using type = gtest_types<Ts...>;
+};
 
-TEST(NativeIndexing, legacy_gauge_milc)
+/** The gtest type list of all pairs (P, C) from a list of precisions and a list of configurations */
+template <typename Precisions, typename Configs> struct cross_product;
+template <typename... Ps, typename... Cs> struct cross_product<types<Ps...>, types<Cs...>> {
+  using type = typename to_gtest<typename concat<precision_row<Ps, Cs...>...>::type>::type;
+};
+
+using AllPrecisions = types<double, float, short, int8_t>;
+using FloatingPrecisions = types<double, float>;
+
+/** Name of a (precision, configuration) test */
+struct TestName {
+  template <typename T> static std::string GetName(int)
+  {
+    return std::string(get_prec_str(precision_of<typename T::first_type>())) + "_" + T::second_type::name();
+  }
+};
+
+// Native gauge field: one typed test per reconstruct type
+template <QudaReconstructType R> struct recon_t {
+  static constexpr QudaReconstructType value = R;
+  static std::string name() { return std::string("recon") + get_recon_str(R); }
+};
+
+using Recons = types<recon_t<QUDA_RECONSTRUCT_NO>, recon_t<QUDA_RECONSTRUCT_12>, recon_t<QUDA_RECONSTRUCT_13>,
+                     recon_t<QUDA_RECONSTRUCT_9>>;
+
+template <typename T> struct NativeIndexingGauge : testing::Test {
+};
+using NativeIndexingGaugeTypes = cross_product<AllPrecisions, Recons>::type;
+TYPED_TEST_SUITE(NativeIndexingGauge, NativeIndexingGaugeTypes, TestName);
+
+TYPED_TEST(NativeIndexingGauge, native) { test_gauge<typename TypeParam::first_type, TypeParam::second_type::value>(); }
+
+// Legacy (host interface) gauge orders: the traits give the order, whether it is transposed, and the link index
+struct MILCLegacy {
+  template <typename Float> using order = gauge::MILCOrder<Float, 18>;
+  static constexpr QudaGaugeFieldOrder gauge_order = QUDA_MILC_GAUGE_ORDER;
+  static constexpr bool transposed = false;
+  static std::string name() { return "MILC"; }
+  static size_t link_index(size_t p, size_t d, size_t x, size_t v, size_t, size_t g) { return (p * v + x) * g + d; }
+};
+
+struct QDPLegacy {
+  template <typename Float> using order = gauge::QDPOrder<Float, 18>;
+  static constexpr QudaGaugeFieldOrder gauge_order = QUDA_QDP_GAUGE_ORDER;
+  static constexpr bool transposed = false;
+  static std::string name() { return "QDP"; }
+  static size_t link_index(size_t p, size_t, size_t x, size_t v, size_t, size_t) { return p * v + x; }
+};
+
+struct TIFRLegacy {
+  template <typename Float> using order = gauge::TIFROrder<Float, 18>;
+  static constexpr QudaGaugeFieldOrder gauge_order = QUDA_TIFR_GAUGE_ORDER;
+  static constexpr bool transposed = true;
+  static std::string name() { return "TIFR"; }
+  static size_t link_index(size_t p, size_t d, size_t x, size_t v, size_t, size_t) { return (d * 2 + p) * v + x; }
+};
+
+struct BQCDLegacy {
+  template <typename Float> using order = gauge::BQCDOrder<Float, 18>;
+  static constexpr QudaGaugeFieldOrder gauge_order = QUDA_BQCD_GAUGE_ORDER;
+  static constexpr bool transposed = true;
+  static std::string name() { return "BQCD"; }
+  static size_t link_index(size_t p, size_t d, size_t x, size_t, size_t ev, size_t) { return (d * 2 + p) * ev + x; }
+};
+
+using LegacyOrders = types<MILCLegacy, QDPLegacy, TIFRLegacy, BQCDLegacy>;
+
+// the legacy orders are only tested in single and double precision
+template <typename T> struct NativeIndexingLegacyGauge : testing::Test {
+};
+using NativeIndexingLegacyGaugeTypes = cross_product<FloatingPrecisions, LegacyOrders>::type;
+TYPED_TEST_SUITE(NativeIndexingLegacyGauge, NativeIndexingLegacyGaugeTypes, TestName);
+
+TYPED_TEST(NativeIndexingLegacyGauge, legacy)
 {
-  RUN_LEGACY(MILCOrder, QUDA_MILC_GAUGE_ORDER, false, "MILC",
-             [](size_t p, size_t d, size_t x, size_t v, size_t, size_t g) { return (p * v + x) * g + d; });
-}
-TEST(NativeIndexing, legacy_gauge_qdp)
-{
-  RUN_LEGACY(QDPOrder, QUDA_QDP_GAUGE_ORDER, false, "QDP",
-             [](size_t p, size_t, size_t x, size_t v, size_t, size_t) { return p * v + x; });
-}
-TEST(NativeIndexing, legacy_gauge_tifr)
-{
-  RUN_LEGACY(TIFROrder, QUDA_TIFR_GAUGE_ORDER, true, "TIFR",
-             [](size_t p, size_t d, size_t x, size_t v, size_t, size_t) { return (d * 2 + p) * v + x; });
-}
-TEST(NativeIndexing, legacy_gauge_bqcd)
-{
-  RUN_LEGACY(BQCDOrder, QUDA_BQCD_GAUGE_ORDER, true, "BQCD",
-             [](size_t p, size_t d, size_t x, size_t, size_t ev, size_t) { return (d * 2 + p) * ev + x; });
+  using Float = typename TypeParam::first_type;
+  using Config = typename TypeParam::second_type;
+  test_legacy_gauge<Float, typename Config::template order<Float>, Config::gauge_order, Config::transposed>(
+    Config::name().c_str(), Config::link_index);
 }
 
-TEST(NativeIndexing, gauge_ghost)
+// Gauge ghost zone and clover: no configuration
+struct NoConfig {
+  static std::string name() { return "native"; }
+};
+
+template <typename T> struct NativeIndexingGaugeGhost : testing::Test {
+};
+using NativeIndexingGaugeGhostTypes = cross_product<FloatingPrecisions, types<NoConfig>>::type;
+TYPED_TEST_SUITE(NativeIndexingGaugeGhost, NativeIndexingGaugeGhostTypes, TestName);
+
+TYPED_TEST(NativeIndexingGaugeGhost, ghost) { test_gauge_ghost<typename TypeParam::first_type>(); }
+
+template <typename T> struct NativeIndexingClover : testing::Test {
+};
+using NativeIndexingCloverTypes = cross_product<AllPrecisions, types<NoConfig>>::type;
+TYPED_TEST_SUITE(NativeIndexingClover, NativeIndexingCloverTypes, TestName);
+
+TYPED_TEST(NativeIndexingClover, clover) { test_clover<typename TypeParam::first_type>(); }
+
+// Color-spinor fields: one typed test per (number of spins, 5-d or 4-d, full or single parity)
+template <int nSpin_, bool five_d_, bool parity_field_> struct colorspinor_t {
+  static constexpr int nSpin = nSpin_;
+  static constexpr bool five_d = five_d_;
+  static constexpr bool parity_field = parity_field_;
+  static std::string name()
+  {
+    return std::string(nSpin == 4 ? "wilson" : "staggered") + (five_d ? "_5d" : "") + (parity_field ? "_parity" : "");
+  }
+};
+
+using ColorSpinors = types<colorspinor_t<4, false, false>, colorspinor_t<4, false, true>, colorspinor_t<4, true, false>,
+                           colorspinor_t<4, true, true>, colorspinor_t<1, false, false>, colorspinor_t<1, false, true>>;
+
+template <typename T> struct NativeIndexingColorSpinor : testing::Test {
+};
+using NativeIndexingColorSpinorTypes = cross_product<AllPrecisions, ColorSpinors>::type;
+TYPED_TEST_SUITE(NativeIndexingColorSpinor, NativeIndexingColorSpinorTypes, TestName);
+
+TYPED_TEST(NativeIndexingColorSpinor, colorspinor)
 {
-  if (prec == QUDA_DOUBLE_PRECISION)
-    test_gauge_ghost<double>();
-  else if (prec == QUDA_SINGLE_PRECISION)
-    test_gauge_ghost<float>();
-  else
-    GTEST_SKIP() << "The ghost test covers single and double precision only";
+  using Config = typename TypeParam::second_type;
+  test_colorspinor<typename TypeParam::first_type, Config::nSpin>(Config::five_d, Config::parity_field);
 }
-
-TEST(NativeIndexing, clover) { RUN_PRECISION(test_clover); }
-
-TEST(NativeIndexing, wilson_colorspinor) { RUN_PRECISION_SPIN(4, false, false); }
-TEST(NativeIndexing, wilson_colorspinor_parity) { RUN_PRECISION_SPIN(4, false, true); }
-TEST(NativeIndexing, wilson_colorspinor_5d) { RUN_PRECISION_SPIN(4, true, false); }
-TEST(NativeIndexing, wilson_colorspinor_5d_parity) { RUN_PRECISION_SPIN(4, true, true); }
-TEST(NativeIndexing, staggered_colorspinor) { RUN_PRECISION_SPIN(1, false, false); }
-TEST(NativeIndexing, staggered_colorspinor_parity) { RUN_PRECISION_SPIN(1, false, true); }
 
 int main(int argc, char **argv)
 {
