@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include <type_traits>
@@ -301,6 +302,83 @@ static void test_legacy_gauge(const char *name, F link_index)
 }
 
 /**
+ * @brief Test the ghost zone of a native gauge field, checking the location of every real in the raw ghost buffer.
+ * The ghost zone is small compared to the bulk field, so this checks that the layout is unchanged rather than
+ * the limits of index_t.
+ * @tparam Float Storage type (single or double)
+ */
+template <typename Float> static void test_gauge_ghost()
+{
+  using Order = gauge::FloatNOrder<Float, 18, QUDA_RECONSTRUCT_NO>;
+  constexpr int N = Order::N;
+  constexpr int M = Order::M;
+  constexpr int Nrem = Order::Nrem;
+  constexpr int reconLen = Order::reconLen;
+
+  lat_dim_t x = {xdim, ydim, zdim, tdim};
+  GaugeFieldParam param(x, prec, QUDA_RECONSTRUCT_NO, 0, QUDA_VECTOR_GEOMETRY, QUDA_GHOST_EXCHANGE_PAD);
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  param.order = QUDA_NATIVE_GAUGE_ORDER;
+  param.setPrecision(prec, true);
+  param.link_type = QUDA_GENERAL_LINKS;
+  param.t_boundary = QUDA_PERIODIC_T;
+  param.siteSubset = QUDA_FULL_SITE_SUBSET;
+  param.nFace = 3;
+  param.create = QUDA_REFERENCE_FIELD_CREATE;
+
+  // creating the field with a padded ghost exchanges the ghost, which reads the bulk field, so first size the
+  // bulk field (without a ghost exchange) and back it with (sparse) memory of that size
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  SparseMemory probe_mem(1 << 20);
+  param.gauge = probe_mem.ptr;
+  const size_t bytes = GaugeField(param).Bytes();
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
+  SparseMemory placeholder(2 * bytes + (1 << 20));
+  param.gauge = placeholder.ptr;
+  GaugeField U(param);
+
+  std::vector<std::unique_ptr<SparseMemory>> ghost_mem;
+  Float *ghost[4];
+  size_t faceCB[4];
+  for (int d = 0; d < 4; d++) {
+    faceCB[d] = static_cast<size_t>(U.SurfaceCB(d)) * U.Nface();
+    ghost_mem.emplace_back(new SparseMemory(2 * faceCB[d] * reconLen * sizeof(Float)));
+    ghost[d] = static_cast<Float *>(ghost_mem.back()->ptr);
+  }
+  Order order(U, static_cast<Float *>(placeholder.ptr), ghost);
+
+  size_t bad = 0;
+  for (int dim = 0; dim < 4; dim++) {
+    auto sites = sample_sites(faceCB[dim]);
+    for (int parity = 0; parity < 2; parity++)
+      for (size_t k = 0; k < sites.size(); k++) {
+        array<native_store_t<Float>, reconLen> v;
+        for (int r = 0; r < reconLen; r++)
+          v[r] = static_cast<native_store_t<Float>>(value<Float>(k + sites.size() * (dim + 4 * parity), r));
+        order.raw_save_ghost(v, sites[k], dim, parity);
+
+        array<native_store_t<Float>, reconLen> w;
+        order.raw_load_ghost(w, sites[k], dim, parity);
+        for (int r = 0; r < reconLen; r++) {
+          size_t pos;
+          if (r < M * N) {
+            pos = ((static_cast<size_t>(r / N) * 2 + parity) * faceCB[dim] + sites[k]) * N + r % N;
+          } else {
+            pos = 2 * faceCB[dim] * M * N + (parity * faceCB[dim] + sites[k]) * Nrem + (r - M * N);
+          }
+          const double expect = value<Float>(k + sites.size() * (dim + 4 * parity), r);
+          if (static_cast<double>(w[r]) != expect || static_cast<double>(ghost[dim][pos]) != expect) {
+            if (bad++ < 10)
+              printfQuda("  mismatch dim %d parity %d site %zu element %d: loaded %g, raw %g, expected %g\n", dim,
+                         parity, sites[k], r, static_cast<double>(w[r]), static_cast<double>(ghost[dim][pos]), expect);
+          }
+        }
+      }
+  }
+  EXPECT_EQ(bad, 0u) << bad << " elements are not where expected";
+}
+
+/**
  * @brief Test a color-spinor field
  * @tparam Float Storage type
  * @tparam nSpin Number of spin components
@@ -576,6 +654,16 @@ TEST(NativeIndexing, legacy_gauge_bqcd)
 {
   RUN_LEGACY(BQCDOrder, QUDA_BQCD_GAUGE_ORDER, true, "BQCD",
              [](size_t p, size_t d, size_t x, size_t, size_t ev, size_t) { return (d * 2 + p) * ev + x; });
+}
+
+TEST(NativeIndexing, gauge_ghost)
+{
+  if (prec == QUDA_DOUBLE_PRECISION)
+    test_gauge_ghost<double>();
+  else if (prec == QUDA_SINGLE_PRECISION)
+    test_gauge_ghost<float>();
+  else
+    GTEST_SKIP() << "The ghost test covers single and double precision only";
 }
 
 TEST(NativeIndexing, clover) { RUN_PRECISION(test_clover); }

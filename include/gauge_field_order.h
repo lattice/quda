@@ -361,6 +361,21 @@ namespace quda {
       return conj(static_cast<complex<Float>>(a));
     }
 
+    /**
+       @brief Check that the ghost zone of a direction (in elements)
+       can be indexed with index_t.  Errors with a pointer to
+       QUDA_64BIT_INDEXING otherwise.
+       @param[in] order Name of the accessor (for the error message)
+       @param[in] max_index Number of elements in the ghost zone of one direction
+    */
+    inline void check_ghost_index(const char *order, size_t max_index)
+    {
+      if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("Gauge ghost zone in %s order with %lu elements is too large for %d-bit field indexing: "
+                  "enable QUDA_64BIT_INDEXING",
+                  order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+    }
+
     template <typename Float, int nColor, QudaGaugeFieldOrder order, typename storeFloat> struct Accessor {
       static constexpr bool is_mma_compatible = false;
       mutable complex<Float> dummy;
@@ -479,7 +494,7 @@ namespace quda {
     struct GhostAccessor<Float, nColor, QUDA_QDP_GAUGE_ORDER, native_ghost, storeFloat> {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
-      unsigned int ghostOffset[8] = {};
+      index_t ghostOffset[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -491,14 +506,16 @@ namespace quda {
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                               static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d].data())) :
                               nullptr;
-          ghostOffset[d] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d]));
 
           ghost[d + 4] = (U.Geometry() != QUDA_COARSE_GEOMETRY) ? nullptr :
             ghost_                                              ? static_cast<complex<storeFloat> *>(ghost_[d + 4]) :
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
-          ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d + 4] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d + 4]));
         }
 
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
@@ -515,7 +532,8 @@ namespace quda {
 
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(ghost[d], parity * ghostOffset[d] + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(ghost[d], parity * ghostOffset[d] + (static_cast<index_t>(x) * nColor + row) * nColor + col,
+                       scale, scale_inv);
       }
     };
 
@@ -612,7 +630,7 @@ namespace quda {
     struct GhostAccessor<Float, nColor, QUDA_MILC_GAUGE_ORDER, native_ghost, storeFloat> {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
-      unsigned int ghostOffset[8] = {};
+      index_t ghostOffset[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -624,14 +642,16 @@ namespace quda {
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                               static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d].data())) :
                               nullptr;
-          ghostOffset[d] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d]));
 
           ghost[d + 4] = (U.Geometry() != QUDA_COARSE_GEOMETRY) ? nullptr :
             ghost_                                              ? static_cast<complex<storeFloat> *>(ghost_[d + 4]) :
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
-          ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d + 4] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d + 4]));
         }
 
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
@@ -652,7 +672,8 @@ namespace quda {
        */
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(ghost[d], parity * ghostOffset[d] + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(ghost[d], parity * ghostOffset[d] + (static_cast<index_t>(x) * nColor + row) * nColor + col,
+                       scale, scale_inv);
       }
     };
 
@@ -803,7 +824,7 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
       const unsigned int volumeCB;
-      unsigned int ghostVolumeCB[8] = {};
+      index_t ghostVolumeCB[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -825,6 +846,8 @@ namespace quda {
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
           ghostVolumeCB[d + 4] = U.Nface() * U.SurfaceCB(d);
+          if (U.GhostExchange() != QUDA_GHOST_EXCHANGE_NO)
+            check_ghost_index("native", 2 * static_cast<size_t>(ghostVolumeCB[d]) * nColor * nColor * 2);
         }
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
       }
@@ -839,7 +862,7 @@ namespace quda {
         }
       }
 
-      __device__ __host__ inline unsigned int indexNative(int dim, int parity, int x_cb, int row, int col) const
+      __device__ __host__ inline index_t indexNative(int dim, int parity, int x_cb, int row, int col) const
       {
         constexpr int reconLen = nColor * nColor * 2;
         constexpr int N = get_vector_order<storeFloat>(reconLen);
@@ -848,16 +871,15 @@ namespace quda {
 
         const int k = row * nColor + col;
         const int r = 2 * k;
-        unsigned int float_off;
+        index_t float_off;
         if (r < M * N) {
           const int i = r / N;
           const int off = r % N;
-          const int vec_idx = (i * 2 + parity) * ghostVolumeCB[dim] + x_cb;
-          float_off = static_cast<unsigned int>(vec_idx * N + off);
+          const index_t vec_idx = (i * 2 + parity) * ghostVolumeCB[dim] + x_cb;
+          float_off = vec_idx * N + off;
         } else {
           const int off2 = r - M * N;
-          float_off = static_cast<unsigned int>(2 * ghostVolumeCB[dim] * M * N
-                                                + Nrem * (parity * ghostVolumeCB[dim] + x_cb) + off2);
+          float_off = 2 * ghostVolumeCB[dim] * M * N + Nrem * (parity * ghostVolumeCB[dim] + x_cb) + off2;
         }
         return float_off >> 1;
       }
@@ -1696,7 +1718,7 @@ namespace quda {
         int_fastdiv X[QUDA_MAX_DIM];
         int R[QUDA_MAX_DIM];
         const unsigned int volumeCB;
-        int faceVolumeCB[4];
+        index_t faceVolumeCB[4];
         const index_t stride;
         const int geometry;
         const index_t phaseOffset;
@@ -1798,6 +1820,12 @@ namespace quda {
                                 static_cast<store_t *>(const_cast<void *>(u.Ghost()[i].data())) :
                                 0;
             faceVolumeCB[i] = u.SurfaceCB(i) * u.Nface(); // face volume equals surface * depth
+            // the ghost zone of each direction is indexed in index_t (the extended ghost holds R layers of
+            // both faces for every geometry and parity)
+            if (u.GhostExchange() != QUDA_GHOST_EXCHANGE_NO) {
+              const size_t layers = u.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED ? 4 * u.Geometry() * u.R()[i] : 2;
+              check_ghost_index("native FloatNOrder", layers * static_cast<size_t>(faceVolumeCB[i]) * reconLen);
+            }
           }
         }
 
@@ -2287,7 +2315,7 @@ namespace quda {
         using real = typename mapper<Float>::type;
         using complex = complex<real>;
         Float *ghost[QUDA_MAX_DIM] = {};
-        int faceVolumeCB[QUDA_MAX_DIM] = {};
+        index_t faceVolumeCB[QUDA_MAX_DIM] = {};
         const index_t volumeCB;
         const int stride;
         const int geometry;
@@ -2307,6 +2335,10 @@ namespace quda {
               u.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ? (Float *)(u.Ghost()[i].data()) :
                                                              nullptr;
             faceVolumeCB[i] = u.SurfaceCB(i) * u.Nface(); // face volume equals surface * depth
+            if (u.GhostExchange() != QUDA_GHOST_EXCHANGE_NO) {
+              const size_t layers = u.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED ? 4 * u.Geometry() * u.R()[i] : 2;
+              check_ghost_index("legacy", layers * static_cast<size_t>(faceVolumeCB[i]) * length);
+            }
           }
         }
 
