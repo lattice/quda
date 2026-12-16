@@ -588,7 +588,8 @@ namespace quda {
         static constexpr int M = (compressed_block + N - 1) / N; /** number of short vectors per chiral block we need to read */
         static constexpr int M_offset = compressed_block / N;    /** the block offset that contains the second chiral block */
         static constexpr int Nrem = compressed_block % N; /** the remainder of the chiral block not divisible by N */
-        static_assert(Nrem == 0 || N % Nrem == 0, "Remainder vector length must divide the main vector length");
+        static_assert(Nrem == 0 || N % (Nrem > 0 ? Nrem : 1) == 0,
+                      "Remainder vector length must divide the main vector length");
         store_t *clover;
         norm_type nrm;
         norm_type nrm_inv;

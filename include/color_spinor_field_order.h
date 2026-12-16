@@ -1191,7 +1191,8 @@ namespace quda
       FloatNOrder() = default;
       FloatNOrder(const FloatNOrder &) = default;
 
-      static_assert(Nrem == 0 || N % Nrem == 0, "Remainder vector length must divide the main vector length");
+      static_assert(Nrem == 0 || N % (Nrem > 0 ? Nrem : 1) == 0,
+                    "Remainder vector length must divide the main vector length");
 
       /**
          @brief Index (in units of N-vectors) of the start of the main
@@ -1268,7 +1269,9 @@ namespace quda
           errorQuda(
             "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
             static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
-        if (half % N != 0 || (Nrem > 0 && half % Nrem != 0))
+        bool aligned = half % N == 0;
+        if constexpr (Nrem > 0) aligned = aligned && half % Nrem == 0;
+        if (!aligned)
           errorQuda("Parity offset %lu is not a multiple of the vector length", static_cast<unsigned long>(half));
       }
       FloatNOrder &operator=(const FloatNOrder &) = default;
