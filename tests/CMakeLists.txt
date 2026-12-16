@@ -6,11 +6,8 @@ target_link_libraries(quda_test PUBLIC QUDA::quda)
 set_target_properties(quda_test PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(
   quda_test PUBLIC
-  $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CONFIG:RELEASE>,-w,-Wall -Wextra>>
-  $<$<COMPILE_LANGUAGE:CXX>:$<$<CONFIG:STRICT>:-Werror>>
-  # nvcc does not take the host compiler's warning flags directly (and -Werror takes a value there)
-  $<$<COMPILE_LANGUAGE:CUDA>:$<IF:$<CONFIG:RELEASE>,-w,-Xcompiler=-Wall$<COMMA>-Wextra>>
-  $<$<COMPILE_LANGUAGE:CUDA>:$<$<CONFIG:STRICT>:-Xcompiler=-Werror>>
+  $<IF:$<CONFIG:RELEASE>,-w,-Wall -Wextra>
+  $<$<CONFIG:STRICT>:-Werror>
 )
 
 # ignore any unkown pragmas if not using OpenMP
@@ -19,7 +16,6 @@ if(NOT ${QUDA_OPENMP})
     $<$<CXX_COMPILER_ID:Clang>:-Wno-unknown-pragmas>
     $<$<CXX_COMPILER_ID:GNU>:-Wno-unknown-pragmas>
     >)
-  target_compile_options(quda_test PUBLIC $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wno-unknown-pragmas>)
 endif()
 
 if(BUILD_SHARED_LIBS)
@@ -242,20 +238,10 @@ target_link_libraries(gauge_exchange_test ${TEST_LIBS})
 quda_checkbuildtest(gauge_exchange_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS gauge_exchange_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-# The native accessors are device code, so this test is compiled with the CUDA compiler (CUDA targets only).  The CUDA
-# language was enabled in the lib subdirectory, so its compiler information is not in scope here: load it.
-if(CMAKE_CUDA_COMPILER)
-  if(NOT _CMAKE_CUDA_WHOLE_FLAG)
-    include(${CMAKE_BINARY_DIR}/CMakeFiles/${CMAKE_VERSION}/CMakeCUDACompiler.cmake)
-    include(CMakeCUDAInformation)
-  endif()
-  add_executable(native_index_test native_index_test.cu)
-  target_link_libraries(native_index_test ${TEST_LIBS})
-  target_include_directories(native_index_test SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/include/targets/cuda/externals)
-  target_compile_options(native_index_test PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--expt-relaxed-constexpr>)
-  quda_checkbuildtest(native_index_test QUDA_BUILD_ALL_TESTS)
-  install(TARGETS native_index_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
-endif()
+add_executable(native_index_test native_index_test.cpp)
+target_link_libraries(native_index_test ${TEST_LIBS})
+quda_checkbuildtest(native_index_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS native_index_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(QUDA_DIRAC_COVDEV)
   add_executable(covdev_test covdev_test.cpp)

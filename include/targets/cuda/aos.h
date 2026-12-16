@@ -1,7 +1,9 @@
 #pragma once
 
 #include <target_device.h>
+#ifdef QUDA_CUDA_CC
 #include <trove/ptr.h>
+#endif
 
 namespace quda
 {
@@ -25,12 +27,14 @@ namespace quda
     template <typename T> __host__ __device__ inline T operator()(const T *in) { return *(in); }
   };
 
+#ifdef QUDA_CUDA_CC
   /**
      @brief Device block_load that uses trove
   */
   template <> struct block_load_impl<true> {
     template <typename T> __device__ inline T operator()(const T *in) { return *(trove::coalesced_ptr<const T>(in)); }
   };
+#endif
 
   /**
      @brief Load n-length block of memory of type T and return in local array
@@ -66,6 +70,7 @@ namespace quda
     template <typename T> __host__ __device__ inline void operator()(T *out, const T &in) { *out = in; }
   };
 
+#ifdef QUDA_CUDA_CC
   /**
      @brief Device block_store that uses trove
   */
@@ -75,6 +80,7 @@ namespace quda
       *(trove::coalesced_ptr<T>(out)) = in;
     }
   };
+#endif
 
   /**
      @brief Store n-length array of type T in block of memory

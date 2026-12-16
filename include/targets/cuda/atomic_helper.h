@@ -59,6 +59,7 @@ namespace quda
     }
   };
 
+#ifdef QUDA_CUDA_CC
   template <> struct atomic_fetch_add_impl<true> {
     template <typename T> __device__ inline void operator()(T *addr, T val)
     {
@@ -78,6 +79,7 @@ namespace quda
       }
     }
   };
+#endif
 
   /**
      @brief atomic_fetch_add function performs similarly as atomic_ref::fetch_add
@@ -122,6 +124,7 @@ namespace quda
     }
   };
 
+#ifdef QUDA_CUDA_CC
   template <> struct atomic_fetch_abs_max_impl<true> {
     /**
        @brief Implementation of single-precision atomic max specialized
@@ -139,6 +142,7 @@ namespace quda
       atomicMax(addr_, val_);
     }
   };
+#endif
 
   /**
      @brief atomic_fetch_max function that does an atomic max.

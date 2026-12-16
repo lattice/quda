@@ -1,7 +1,9 @@
 #pragma once
 
 #include <register_traits.h>
+#ifdef QUDA_CUDA_CC
 #include <inline_ptx.h>
+#endif
 #include <tma_helper.hpp>
 
 namespace quda
@@ -20,6 +22,7 @@ namespace quda
   template <size_t prefetch> struct prefetch_t;
 
   // CUDA specializations of the vector_load
+#ifdef QUDA_CUDA_CC
   template <> struct vector_load_impl<true> {
     template <typename T, size_t prefetch_size>
     __device__ inline void operator()(T &value, const void *ptr, index_t idx, const prefetch_t<prefetch_size> &) {
@@ -93,11 +96,13 @@ namespace quda
     }
 
   };
+#endif // QUDA_CUDA_CC
 
   // pre-declaration of vector_store that we wish to specialize
   template <bool> struct vector_store_impl;
 
   // CUDA specializations of the vector_store using inline ptx
+#ifdef QUDA_CUDA_CC
   template <> struct vector_store_impl<true> {
     template <typename T> __device__ inline void operator()(void *ptr, index_t idx, const T &value)
     {
@@ -156,11 +161,13 @@ namespace quda
       this->operator()(ptr, idx, *reinterpret_cast<const short2 *>(&value)); // A char4 is the same as a short2
     }
   };
+#endif // QUDA_CUDA_CC
 
   // pre-declaration of the prefetch_cache that we wish to specialize
   template <bool> struct prefetch_cache_line_imp;
 
   // CUDA specialization of the prefetch_cache that uses inline ptx
+#ifdef QUDA_CUDA_CC
   template <> struct prefetch_cache_line_imp<true> {
     __device__ inline void operator()(const void *p) { prefetch_L2(p); }
   };
@@ -220,6 +227,7 @@ namespace quda
     }
   };
 #endif
+#endif // QUDA_CUDA_CC
 
 } // namespace quda
 
