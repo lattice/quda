@@ -642,10 +642,13 @@ namespace quda {
 
        Two equivalent implementations: real indexing (#if 0) as reference; complex indexing (#else)
        default for fewer ops. Toggle #if 0 to compare or debug.
+
+       The stride and offset are index_t so that all index arithmetic is promoted to index_t (unsigned, 32- or 64-bit
+       according to QUDA_64BIT_INDEXING) rather than being evaluated in signed int, which overflows at 2^31.
      */
     template <int nColor, int N>
-    __device__ __host__ inline unsigned int indexFloatN(int dim, int parity, int x_cb, int row, int col, int stride,
-                                                        unsigned int offset_cb, int geometry)
+    __device__ __host__ inline index_t indexFloatN(int dim, int parity, int x_cb, int row, int col, index_t stride,
+                                                   index_t offset_cb, int geometry)
     {
 #if 0
       // real-value indexing (reference; must match gauge::FloatNOrder bulk raw_load/raw_save)
@@ -655,7 +658,7 @@ namespace quda {
 
       const int k = row * nColor + col;
       const int r = k + k;
-      int float_off;
+      index_t float_off;
       if (Nrem == 0 || r < M * N) {
         const int i = r / N;
         const int off = r % N;
@@ -664,7 +667,7 @@ namespace quda {
         const int off2 = r - M * N;
         float_off = stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2;
       }
-      return parity * offset_cb + static_cast<unsigned int>(float_off >> 1);
+      return parity * offset_cb + static_cast<index_t>(float_off >> 1);
 #else
       // complex-value indexing (optimal; equivalent to real path above when N is even)
       static_assert(N % 2 == 0, "indexFloatN expects even vector width N (reals per vector load)");
@@ -678,11 +681,11 @@ namespace quda {
       if (Nrem == 0 || k < kMainLim) {
         const int j = k / (N / 2);
         const int i = k % (N / 2);
-        return parity * offset_cb + static_cast<unsigned int>((N / 2) * (stride * (dim * M + j) + x_cb) + i);
+        return parity * offset_cb + static_cast<index_t>((N / 2) * (stride * (dim * M + j) + x_cb) + i);
       } else {
         const int off2 = k + k - M * N;
         return parity * offset_cb
-          + static_cast<unsigned int>((stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2) >> 1);
+          + static_cast<index_t>((stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2) >> 1);
       }
 #endif
     }
@@ -692,9 +695,9 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = false;
       complex<storeFloat> *u;
-      const unsigned int offset_cb;
+      const index_t offset_cb;
       const unsigned int volumeCB;
-      const unsigned int stride;
+      const index_t stride;
       const int geometry;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
@@ -707,6 +710,11 @@ namespace quda {
         stride(U.Stride()),
         geometry(U.Geometry())
       {
+        if (const size_t elements = U.Bytes() / sizeof(complex<storeFloat>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    elements, static_cast<int>(8 * sizeof(index_t)));
         resetScale(U.Scale() * (U.LinkMax() == 0.0 ? 1.0 : U.LinkMax()));
       }
 
@@ -1733,6 +1741,24 @@ namespace quda {
           if (geom() == QUDA_COARSE_GEOMETRY)
             errorQuda("This accessor does not support coarse-link fields (lacks support for bidirectional ghost zone");
 
+          {
+            // the main and remainder blocks are indexed in units of N- and Nrem-vectors respectively, and the phase
+            // (recon 9 and 13) in units of reals, using index_t.  Check that the field is small enough for this
+            const size_t half = u.Bytes() / (2 * sizeof(Float)); // reals per parity
+            size_t max_index = half * 2 / N;
+            if (half % N != 0) errorQuda("Parity offset %lu is not a multiple of the vector length %d", half, N);
+            if constexpr (Nrem > 0) {
+              if (half % Nrem != 0)
+                errorQuda("Parity offset %lu is not a multiple of the remainder vector length %d", half, Nrem);
+              max_index = std::max(max_index, half * 2 / Nrem);
+            }
+            if constexpr (hasPhase) max_index = std::max(max_index, half * 2);
+            if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+              errorQuda("Gauge field with %lu reals is too large for %d-bit field indexing (reconstruct %d): "
+                        "enable QUDA_64BIT_INDEXING",
+                        half * 2, static_cast<int>(8 * sizeof(index_t)), static_cast<int>(recon));
+          }
+
           // static_assert( !(stag_phase!=QUDA_STAGGERED_PHASE_NO && reconLenParam != 18 && reconLenParam != 12),
           // 	       "staggered phase only presently supported for 18 and 12 reconstruct");
           for (int i = 0; i < 4; i++) {
@@ -1746,6 +1772,38 @@ namespace quda {
           }
         }
 
+        /**
+           @brief Index of the first element of the main block of direction dir in parity parity, in units of
+           N-vectors.  Indexing in vectors rather than reals extends the range of index_t by a factor of N.  This is
+           exact since offset is a multiple of N (checked on construction) and all other terms are multiples of N
+         */
+        __device__ __host__ inline index_t main_index(int parity, int dir) const
+        {
+          return parity * (offset / N) + dir * M * stride;
+        }
+
+        /**
+           @brief Index of the first element of the remainder block of direction dir in parity parity, in units of
+           Nrem-vectors.  Nrem divides N, hence M * N / Nrem is an integer
+         */
+        __device__ __host__ inline index_t rem_index(int parity, int dir) const
+        {
+          static_assert(Nrem > 0, "There is no remainder block");
+          return parity * (offset / Nrem) + (geom() * (M * N / Nrem) + dir) * stride;
+        }
+
+        /** @brief Pointer to element idx (in N-vectors) of the main block, using 64-bit pointer arithmetic */
+        __device__ __host__ inline const store_t *main_ptr(int parity, int dir, index_t idx) const
+        {
+          return gauge + static_cast<size_t>(main_index(parity, dir) + idx) * N;
+        }
+
+        /** @brief Pointer to element idx (in Nrem-vectors) of the remainder block, using 64-bit pointer arithmetic */
+        __device__ __host__ inline const store_t *rem_ptr(int parity, int dir, index_t idx) const
+        {
+          return gauge + static_cast<size_t>(rem_index(parity, dir) + idx) * Nrem;
+        }
+
         __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real phase = real(1.0)) const
         {
           real tmp[reconLen];
@@ -1753,14 +1811,14 @@ namespace quda {
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          auto vecTmp = vector_load<store_t, N>(gauge, parity * offset + dir * (M * N) * stride, i * stride + x);
+          auto vecTmp = vector_load<store_t, N>(gauge, main_index(parity, dir) + i * stride + x);
           // second do copy converting into register type with combined scaling
           copy_and_scale(tmp + i * N, vecTmp, combined_scale);
         }
 
         // now load any remainder
         if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x);
+          auto vecTmp = vector_load<store_t, Nrem>(gauge, rem_index(parity, dir) + x);
           copy_and_scale(tmp + M * N, vecTmp, combined_scale);
         }
 
@@ -1781,13 +1839,13 @@ namespace quda {
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          auto vecTmp = vector_load<store_t, N>(gauge, parity * offset + dir * (M * N) * stride, i * stride + x);
+          auto vecTmp = vector_load<store_t, N>(gauge, main_index(parity, dir) + i * stride + x);
           copy_raw(&v[i * N], vecTmp);
         }
 
         // now load any remainder
         if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x);
+          auto vecTmp = vector_load<store_t, Nrem>(gauge, rem_index(parity, dir) + x);
           copy_raw(&v[M * N], vecTmp);
         }
 
@@ -1798,12 +1856,10 @@ namespace quda {
       {
         if constexpr (type == PrefetchType::THREAD) { // use per-thread prefetching
 #pragma unroll
-          for (int i = 0; i < M; i++)
-            prefetch_cache_line(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N));
+          for (int i = 0; i < M; i++) prefetch_cache_line(main_ptr(parity, dir, i * stride + x));
 
           // now load any remainder
-          if constexpr (Nrem > 0)
-            prefetch_cache_line(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem));
+          if constexpr (Nrem > 0) prefetch_cache_line(rem_ptr(parity, dir, x));
 
           if constexpr (loadPhase) prefetch_cache_line(gauge + (parity * offset + phaseOffset + stride * dir + x));
         } else if constexpr (type == PrefetchType::BULK) { // bulk prefetch
@@ -1811,13 +1867,10 @@ namespace quda {
           if (target::is_thread_zero()) {
 #pragma unroll
             for (int i = 0; i < M; i++)
-              prefetch_cache_bulk(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N),
-                                  block_size * N * sizeof(Float));
+              prefetch_cache_bulk(main_ptr(parity, dir, i * stride + x), block_size * N * sizeof(Float));
 
             // now load any remainder
-            if constexpr (Nrem > 0)
-              prefetch_cache_bulk(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem),
-                                  block_size * Nrem * sizeof(Float));
+            if constexpr (Nrem > 0) prefetch_cache_bulk(rem_ptr(parity, dir, x), block_size * Nrem * sizeof(Float));
 
             if constexpr (loadPhase)
               prefetch_cache_bulk(gauge + (parity * offset + phaseOffset + stride * dir + x), block_size * sizeof(Float));
@@ -1832,11 +1885,11 @@ namespace quda {
         } else { // L1 prefetching
 #pragma unroll
           for (int i = 0; i < M; i++)
-            prefetch_L1_cache_line(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N));
+            prefetch_L1_cache_line(main_ptr(parity, dir, i * stride + x));
 
           // now load any remainder
           if constexpr (Nrem > 0)
-            prefetch_L1_cache_line(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem));
+            prefetch_L1_cache_line(rem_ptr(parity, dir, x));
 
           if constexpr (loadPhase) prefetch_L1_cache_line(gauge + (parity * offset + phaseOffset + stride * dir + x));
 #endif
@@ -1873,7 +1926,7 @@ namespace quda {
 #pragma unroll
           for (int j = 0; j < N; j++) copy(vecTmp[j], tmp[i * N + j]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + dir * (M * N) * stride, x + i * stride, vecTmp);
+          vector_store(gauge, main_index(parity, dir) + x + i * stride, vecTmp);
         }
 
         // now save any remainder
@@ -1882,7 +1935,7 @@ namespace quda {
 #pragma unroll
           for (int j = 0; j < Nrem; j++) copy(vecTmp[j], tmp[M * N + j]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x, vecTmp);
+          vector_store(gauge, rem_index(parity, dir) + x, vecTmp);
         }
 
         if constexpr (hasPhase) {
@@ -1898,7 +1951,7 @@ namespace quda {
           array<store_t, N> vecTmp;
           copy_raw(vecTmp, &v[i * N]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + dir * (M * N) * stride, x + i * stride, vecTmp);
+          vector_store(gauge, main_index(parity, dir) + x + i * stride, vecTmp);
         }
 
         // now save any remainder
@@ -1906,7 +1959,7 @@ namespace quda {
           array<store_t, Nrem> vecTmp;
           copy_raw(vecTmp, &v[M * N]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x, vecTmp);
+          vector_store(gauge, rem_index(parity, dir) + x, vecTmp);
         }
 
         if constexpr (hasPhase) gauge[parity * offset + phaseOffset + dir * stride + x] = v[M * N + Nrem];
