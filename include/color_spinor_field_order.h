@@ -1205,12 +1205,16 @@ namespace quda
          @brief Index (in units of N-vectors) of the start of the main
          part of the given parity.  Indexing in vector rather than
          scalar units extends the addressable range by a factor of N.
+         @param[in] parity Parity
+         @return Index in units of N-vectors
       */
       __device__ __host__ inline index_t main_index(int parity) const { return parity * offset_N; }
 
       /**
          @brief Index (in units of Nrem-vectors) of the start of the
          remainder part of the given parity.
+         @param[in] parity Parity
+         @return Index in units of Nrem-vectors
       */
       __device__ __host__ inline index_t rem_index(int parity) const
       {
@@ -1223,6 +1227,10 @@ namespace quda
       /**
          @brief Pointer to the vector of the main part for block i and site x: the index is index_t, the scaling to
          bytes is done by the pointer arithmetic
+         @param[in] parity Parity
+         @param[in] i Index of the N-vector block within the site (0 <= i < M)
+         @param[in] x Checkerboard site index
+         @return Pointer to the N-vector
       */
       __device__ __host__ inline const void *main_ptr(int parity, int i, int x) const
       {
@@ -1232,6 +1240,9 @@ namespace quda
 
       /**
          @brief Pointer to the vector of the remainder part for site x
+         @param[in] parity Parity
+         @param[in] x Checkerboard site index
+         @return Pointer to the Nrem-vector
       */
       __device__ __host__ inline const void *rem_ptr(int parity, int x) const
       {
@@ -1241,6 +1252,7 @@ namespace quda
       /**
          @brief Offset (in units of norm_t) of the norms for the given parity.  Only fixed-point precisions have norms.
          @param[in] parity Parity
+         @return Offset in units of norm_t (zero for non-fixed-point precisions)
       */
       __device__ __host__ inline index_t norm_offset(int parity) const
       {

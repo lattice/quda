@@ -1833,6 +1833,9 @@ namespace quda {
            @brief Index of the first element of the main block of direction dir in parity parity, in units of
            N-vectors.  Indexing in vectors rather than reals extends the range of index_t by a factor of N.  This is
            exact since offset is a multiple of N (checked on construction) and all other terms are multiples of N
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @return Index in units of N-vectors
          */
         __device__ __host__ inline index_t main_index(int parity, int dir) const
         {
@@ -1842,6 +1845,9 @@ namespace quda {
         /**
            @brief Index of the first element of the remainder block of direction dir in parity parity, in units of
            Nrem-vectors.  Nrem divides N, hence M * N / Nrem is an integer
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @return Index in units of Nrem-vectors
          */
         __device__ __host__ inline index_t rem_index(int parity, int dir) const
         {
@@ -1849,14 +1855,26 @@ namespace quda {
           return parity * offset_Nrem + (geom() * (M * N / Nrem) + dir) * stride;
         }
 
-        /** @brief Pointer to element idx (in N-vectors) of the main block: the index is index_t, the scaling to bytes
-         * is done by the pointer arithmetic */
+        /**
+           @brief Pointer to element idx (in N-vectors) of the main block: the index is index_t, the scaling to bytes
+           is done by the pointer arithmetic
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @param[in] idx Element index within the main block of this direction, in units of N-vectors
+           @return Pointer to the N-vector
+         */
         __device__ __host__ inline const void *main_ptr(int parity, int dir, index_t idx) const
         {
           return reinterpret_cast<const typename VectorType<store_t, N>::type *>(gauge) + (main_index(parity, dir) + idx);
         }
 
-        /** @brief Pointer to element idx (in Nrem-vectors) of the remainder block */
+        /**
+           @brief Pointer to element idx (in Nrem-vectors) of the remainder block
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @param[in] idx Element index within the remainder block of this direction, in units of Nrem-vectors
+           @return Pointer to the Nrem-vector
+         */
         __device__ __host__ inline const void *rem_ptr(int parity, int dir, index_t idx) const
         {
           return reinterpret_cast<const typename VectorType<store_t, Nrem>::type *>(gauge)
