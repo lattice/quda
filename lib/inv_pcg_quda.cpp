@@ -53,7 +53,7 @@ namespace quda
   {
     Solver::create(x, b);
 
-    if (!init || r.size() != b.size()) {
+    if (!init || r.size() != b.size() || !ColorSpinorField::are_compatible(r[0], b[0])) {
       getProfile().TPSTART(QUDA_PROFILE_INIT);
 
       ColorSpinorParam csParam(b[0]);
@@ -96,6 +96,8 @@ namespace quda
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
       init = true;
     }
+
+    update_nvec_actual(b, r, y, Ap, x_sloppy, r_sloppy, minvr_sloppy, r_pre, minvr_pre);
   }
 
   void PCG::solve_and_collect(cvector_ref<ColorSpinorField> &x, cvector_ref<const ColorSpinorField> &b,

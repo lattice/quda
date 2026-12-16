@@ -469,6 +469,16 @@ namespace quda {
     void generateNullVectors(std::vector<ColorSpinorField> &B, bool refresh = false);
 
     /**
+       @brief Rebuild this level and every coarser level from this level's updated null-space
+       vectors, top down.  Each coarser level starts from the restricted vectors, which are
+       refined there if generating on all levels.  Used by the iterative setup with an MG setup
+       solver, so that each iteration uses a consistent hierarchy.
+       @param refresh Whether we are refreshing pre-existing vectors (passed to the coarse-level
+       null-space generation)
+    */
+    void rebuildFromNullSpace(bool refresh = false);
+
+    /**
        @brief Generate lowest eigenvectors
     */
     void generateEigenVectors();
