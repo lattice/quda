@@ -150,11 +150,10 @@ namespace quda
 
     /**
        @brief Check that the per-parity offsets used by the BLAS
-       spinor accessor fit in index_t (the field has at most twice
-       this many elements).  Errors with a pointer to
+       spinor accessor fit in index_t.  Errors with a pointer to
        QUDA_64BIT_INDEXING otherwise.
        @param[in] x The field being accessed
-       @param[in] half Largest per-parity element count (reals or norms) that is indexed
+       @param[in] half Largest element count (reals or norms) per stored parity that is indexed
     */
     inline void check_blas_field_size(const ColorSpinorField &x, size_t half)
     {
@@ -176,7 +175,8 @@ namespace quda
       data_t(const ColorSpinorField &x) :
         spinor(x.data<store_t *>()), stride(x.VolumeCB()), cb_offset(x.Bytes() / (2 * sizeof(store_t)))
       {
-        check_blas_field_size(x, x.Bytes() / (2 * sizeof(store_t)));
+        // per stored parity: a single-parity field has all of its elements in the one parity
+        check_blas_field_size(x, x.Bytes() / (x.SiteSubset() * sizeof(store_t)));
       }
     };
 
@@ -202,7 +202,8 @@ namespace quda
         cb_offset(x.Bytes() / (2 * sizeof(store_t))),
         cb_norm_offset(x.Bytes() / (2 * sizeof(norm_t)))
       {
-        check_blas_field_size(x, std::max(x.Bytes() / (2 * sizeof(store_t)), x.Bytes() / (2 * sizeof(norm_t))));
+        const size_t parity_bytes = x.Bytes() / x.SiteSubset(); // bytes per stored parity
+        check_blas_field_size(x, std::max(parity_bytes / sizeof(store_t), parity_bytes / sizeof(norm_t)));
       }
     };
 
