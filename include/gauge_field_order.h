@@ -813,7 +813,7 @@ namespace quda {
         const unsigned int count = count_;
         auto init = reducer::init();
         std::vector<decltype(init)> result = {init, init};
-        std::vector<decltype(u)> v = {u + 0 * offset_cb + start * count, u + 1 * offset_cb + start * count};
+        std::vector<decltype(u)> v = {u + 0 * offset_cb + start * count_, u + 1 * offset_cb + start * count_};
         ::quda::transform_reduce<reducer>(location, result, v, count, h);
         return reducer::apply(result[0], result[1]);
       }
