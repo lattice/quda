@@ -1667,7 +1667,9 @@ namespace quda {
         static constexpr int Nrem = reconLen - hasPhase - M * N;
         static_assert(Nrem == 0 || (Nrem > 0 && (Nrem & (Nrem - 1)) == 0), "Nrem must be a power of 2");
         store_t *gauge;
-        const index_t offset;
+        const index_t offset;      // reals per parity: needed for the phase, which is indexed in reals
+        const index_t offset_N;    // N-vectors per parity
+        const index_t offset_Nrem; // Nrem-vectors per parity
         store_t *ghost[4];
         QudaGhostExchange ghostExchange;
         int coords[QUDA_MAX_DIM];
@@ -1718,6 +1720,8 @@ namespace quda {
           reconstruct(u),
           gauge(gauge_ ? gauge_ : u.data<store_t *>()),
           offset(u.Bytes() / (2 * sizeof(Float))),
+          offset_N(u.Bytes() / (2 * sizeof(Float) * N)),
+          offset_Nrem(Nrem > 0 ? u.Bytes() / (2 * sizeof(Float) * (Nrem > 0 ? Nrem : 1)) : 0),
           ghostExchange(u.GhostExchange()),
           volumeCB(u.VolumeCB()),
           stride(u.Stride()),
@@ -1784,7 +1788,7 @@ namespace quda {
          */
         __device__ __host__ inline index_t main_index(int parity, int dir) const
         {
-          return parity * (offset / N) + dir * M * stride;
+          return parity * offset_N + dir * M * stride;
         }
 
         /**
@@ -1794,7 +1798,7 @@ namespace quda {
         __device__ __host__ inline index_t rem_index(int parity, int dir) const
         {
           static_assert(Nrem > 0, "There is no remainder block");
-          return parity * (offset / Nrem) + (geom() * (M * N / Nrem) + dir) * stride;
+          return parity * offset_Nrem + (geom() * (M * N / Nrem) + dir) * stride;
         }
 
         /** @brief Pointer to element idx (in N-vectors) of the main block: the index is index_t, the scaling to bytes

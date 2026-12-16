@@ -1182,7 +1182,10 @@ namespace quda
       using complex = complex<real>;
       using norm_t = float;
       store_t *field = nullptr;
-      index_t offset = 0;
+      index_t offset_N = 0;    // N-vectors per parity
+      index_t offset_Nrem = 0; // Nrem-vectors per parity
+      index_t norm_base = 0;   // offset of the norms of the first parity (in units of norm_t)
+      index_t offset_norm = 0; // norm_t elements per parity
       index_t volumeCB = 0;
 
       FloatNOrder() = default;
@@ -1195,7 +1198,7 @@ namespace quda
          part of the given parity.  Indexing in vector rather than
          scalar units extends the addressable range by a factor of N.
       */
-      __device__ __host__ inline index_t main_index(int parity) const { return parity * (offset / N); }
+      __device__ __host__ inline index_t main_index(int parity) const { return parity * offset_N; }
 
       /**
          @brief Index (in units of Nrem-vectors) of the start of the
@@ -1204,7 +1207,7 @@ namespace quda
       __device__ __host__ inline index_t rem_index(int parity) const
       {
         if constexpr (Nrem > 0)
-          return parity * (offset / Nrem) + volumeCB * (M * N / Nrem);
+          return parity * offset_Nrem + volumeCB * (M * N / Nrem);
         else
           return 0;
       }
@@ -1234,7 +1237,7 @@ namespace quda
       __device__ __host__ inline index_t norm_offset(int parity) const
       {
         if constexpr (isFixed<Float>::value)
-          return (volumeCB * length + parity * offset) / (sizeof(norm_t) / sizeof(Float));
+          return norm_base + parity * offset_norm;
         else
           return 0;
       }
@@ -1242,9 +1245,16 @@ namespace quda
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
         GhostNOrder(a, nFace, ghost_),
         field(buffer ? reinterpret_cast<store_t *>(buffer) : a.data<store_t *>()),
-        offset(a.Bytes() / (2 * sizeof(Float))),
+        offset_N(a.Bytes() / (2 * sizeof(Float) * N)),
+        offset_Nrem(Nrem > 0 ? a.Bytes() / (2 * sizeof(Float) * (Nrem > 0 ? Nrem : 1)) : 0),
         volumeCB(a.VolumeCB())
       {
+        if constexpr (isFixed<Float>::value) {
+          // the norms of each parity follow its elements
+          constexpr size_t ratio = sizeof(norm_t) / sizeof(Float);
+          norm_base = (static_cast<size_t>(volumeCB) * length) / ratio;
+          offset_norm = (a.Bytes() / (2 * sizeof(Float))) / ratio;
+        }
         // all indexing is in units of vectors (or norm_t for the norms): check that this fits in index_t
         const size_t half = a.Bytes() / (2 * sizeof(Float));
         // (the parity offset is held in scalars, so it must fit as well)
@@ -1258,8 +1268,8 @@ namespace quda
           errorQuda(
             "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
             static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
-        if (offset % N != 0 || (Nrem > 0 && offset % Nrem != 0))
-          errorQuda("Parity offset %lu is not a multiple of the vector length", static_cast<unsigned long>(offset));
+        if (half % N != 0 || (Nrem > 0 && half % Nrem != 0))
+          errorQuda("Parity offset %lu is not a multiple of the vector length", static_cast<unsigned long>(half));
       }
       FloatNOrder &operator=(const FloatNOrder &) = default;
 
@@ -1359,7 +1369,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return offset * 2ll * sizeof(Float); }
+      size_t Bytes() const { return offset_N * 2ll * sizeof(Float) * N; }
     };
 
     template <bool spin_project> struct GhostNOrder<short, 1, 3, spin_project, false> {
