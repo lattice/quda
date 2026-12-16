@@ -54,7 +54,7 @@ namespace quda {
 	 @param[in] x_cb Checkerboarded space-time index we are accessing
 	 @param[in] parity Parity we are accessing
        */
-      __device__ __host__ inline gauge_wrapper<Float, T>(T &gauge, int dim, int x_cb, int parity, Float phase = Float(1)) :
+      __device__ __host__ inline gauge_wrapper(T &gauge, int dim, int x_cb, int parity, Float phase = Float(1)) :
         dim(dim), x_cb(x_cb), parity(parity), phase(phase), gauge(gauge)
       {
       }
@@ -142,8 +142,8 @@ namespace quda {
 	 @param[in] ghost_idx Ghost index we are accessing
 	 @param[in] parity Parity we are accessing
        */
-      __device__ __host__ inline gauge_ghost_wrapper<Float, T>(T &gauge, int dim, int ghost_idx, int parity,
-                                                               Float phase = Float(1)) :
+      __device__ __host__ inline gauge_ghost_wrapper(T &gauge, int dim, int ghost_idx, int parity,
+                                                     Float phase = Float(1)) :
         dim(dim), ghost_idx(ghost_idx), parity(parity), phase(phase), gauge(gauge)
       {
       }
@@ -1124,7 +1124,7 @@ namespace quda {
               QudaStaggeredPhase = QUDA_STAGGERED_PHASE_NO, bool = false>
     struct Reconstruct {
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       real scale;
       real scale_inv;
       Reconstruct(const GaugeField &u) :
@@ -1237,7 +1237,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_12, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const real anisotropy;
         const real tBoundary;
         const int firstTimeSliceBound;
@@ -1311,7 +1311,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_10, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
 
         Reconstruct(const GaugeField &) { ; }
 
@@ -1359,7 +1359,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_13, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const Reconstruct<18, Float, QUDA_RECONSTRUCT_12, ghostExchange_> reconstruct_12;
         const real scale;
         const real scale_inv;
@@ -1440,7 +1440,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_8, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const complex anisotropy; // imaginary value stores inverse
         const complex tBoundary;  // imaginary value stores inverse
         const int firstTimeSliceBound;
@@ -1590,7 +1590,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_9, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const Reconstruct<18, Float, QUDA_RECONSTRUCT_8, ghostExchange_, stag_phase, shifted> reconstruct_8;
         const real scale;
         const real scale_inv;
@@ -1699,7 +1699,7 @@ namespace quda {
         static constexpr int length = length_;
         static constexpr QudaReconstructType recon = recon_;
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         Reconstruct<length, Float, recon, ghostExchange_, stag_phase, shifted> reconstruct;
         static constexpr int reconLen = recon;
         static constexpr int hasPhase = (reconLen == 9 || reconLen == 13) ? 1 : 0;
@@ -2313,7 +2313,7 @@ namespace quda {
         using Accessor = LegacyOrder<Float, length>;
         using store_t = Float;
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         Float *ghost[QUDA_MAX_DIM] = {};
         index_t faceVolumeCB[QUDA_MAX_DIM] = {};
         const index_t volumeCB;
@@ -2394,7 +2394,7 @@ namespace quda {
     template <typename Float, int length> struct QDPOrder : public LegacyOrder<Float,length> {
       using Accessor = QDPOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
       const index_t volumeCB;
       QDPOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
@@ -2443,7 +2443,7 @@ namespace quda {
     template <typename Float, int length> struct QDPJITOrder : public LegacyOrder<Float,length> {
       using Accessor = QDPJITOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
       const index_t volumeCB;
       QDPJITOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
@@ -2508,7 +2508,7 @@ namespace quda {
   template <typename Float, int length> struct MILCOrder : public LegacyOrder<Float,length> {
     using Accessor = MILCOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
     const index_t volumeCB;
     const int geometry;
@@ -2570,7 +2570,7 @@ namespace quda {
   template <typename Float, int length> struct MILCSiteOrder : public LegacyOrder<Float,length> {
     using Accessor = MILCSiteOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
     const index_t volumeCB;
     const int geometry;
@@ -2632,7 +2632,7 @@ namespace quda {
   template <typename Float, int length> struct CPSOrder : LegacyOrder<Float,length> {
     using Accessor = CPSOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
     const index_t volumeCB;
     const real anisotropy;
@@ -2703,7 +2703,7 @@ namespace quda {
     template <typename Float, int length> struct BQCDOrder : LegacyOrder<Float,length> {
       using Accessor = BQCDOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
       const index_t volumeCB;
       index_t exVolumeCB; // extended checkerboard volume
@@ -2768,7 +2768,7 @@ namespace quda {
     template <typename Float, int length> struct TIFROrder : LegacyOrder<Float,length> {
       using Accessor = TIFROrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
       const index_t volumeCB;
       static constexpr int Nc = 3;
@@ -2834,7 +2834,7 @@ namespace quda {
     template <typename Float, int length> struct TIFRPaddedOrder : LegacyOrder<Float,length> {
       using Accessor = TIFRPaddedOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
       const index_t volumeCB;
       index_t exVolumeCB;
@@ -2929,7 +2929,7 @@ namespace quda {
 
       using Accessor = OpenQCDOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
 
       Float *gauge;
       const int volumeCB;

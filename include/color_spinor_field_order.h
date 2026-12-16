@@ -51,7 +51,7 @@ namespace quda
        @param[in] x_cb checkerboarded space-time index we are accessing
        @param[in] parity Parity we are accessing
     */
-    __device__ __host__ inline colorspinor_wrapper<Float, T>(const T &field, int x_cb, int parity) :
+    __device__ __host__ inline colorspinor_wrapper(const T &field, int x_cb, int parity) :
       field(field), x_cb(x_cb), parity(parity)
     {
     }
@@ -135,8 +135,7 @@ namespace quda
        @param[in] ghost_idx Checkerboarded space-time ghost index we are accessing
        @param[in] parity Parity we are accessing
     */
-    __device__ __host__ inline colorspinor_ghost_wrapper<Float, T>(const T &field, int dim, int dir, int ghost_idx,
-                                                                   int parity) :
+    __device__ __host__ inline colorspinor_ghost_wrapper(const T &field, int dim, int dir, int ghost_idx, int parity) :
       dim(dim), dir(dir), ghost_idx(ghost_idx), parity(parity), field(field)
     {
     }
@@ -787,7 +786,8 @@ namespace quda
     class FieldOrderCB : public GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>
     {
       static_assert((block_float && nVec == 1) || !block_float, "Not supported");
-      using GhostOrder = GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>;
+      using GhostOrder
+        = quda::colorspinor::GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>;
       using norm_t = float;
 
     public:
@@ -1040,7 +1040,7 @@ namespace quda
       static constexpr int Nrem = length_ghost - M * N;
       using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       array<index_t, 4> faceVolumeCB = {};
       mutable array<store_t *, 8> ghost = {};
@@ -1184,9 +1184,9 @@ namespace quda
       static constexpr int M = length / N;
       static constexpr int Nrem = length - M * N;
       using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = quda::colorspinor::GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_t = float;
       store_t *field = nullptr;
       index_t offset_N = 0;    // N-vectors per parity
@@ -1389,7 +1389,7 @@ namespace quda
       static constexpr int length_ghost = 2 * Ns * Nc;
       using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       array<index_t, 4> faceVolumeCB = {};
       mutable array<Float *, 8> ghost = {};
@@ -1496,9 +1496,9 @@ namespace quda
       static constexpr int Nc = 3;
       static constexpr int length = 2 * Ns * Nc;
       using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = quda::colorspinor::GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       Float *field = nullptr;
       index_t offset = 0;
@@ -1607,7 +1607,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct SpaceColorSpinorOrder {
       using Accessor = SpaceColorSpinorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1697,7 +1697,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct SpaceSpinorColorOrder {
       using Accessor = SpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1778,7 +1778,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct PaddedSpaceSpinorColorOrder {
       using Accessor = PaddedSpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1890,7 +1890,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct QDPJITDiracOrder {
       using Accessor = QDPJITDiracOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *field;
       index_t volumeCB;
       int nParity;
@@ -1948,7 +1948,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct OpenQCDDiracOrder {
       using Accessor = OpenQCDDiracOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
 
       static constexpr int length = 2 * Ns * Nc; // 12 complex (2 floats) numbers per spinor color field
       Float *field;

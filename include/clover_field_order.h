@@ -48,7 +48,7 @@ namespace quda {
        @param[in] parity Parity we are accessing
        @param[in] chirality Chirality we are accessing
     */
-    __device__ __host__ inline clover_wrapper<Float, T>(const T &field, int x_cb, int parity, int chirality) :
+    __device__ __host__ inline clover_wrapper(const T &field, int x_cb, int parity, int chirality) :
       field(field), x_cb(x_cb), parity(parity), chirality(chirality)
     {
     }

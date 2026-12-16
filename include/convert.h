@@ -161,6 +161,7 @@ namespace quda
   /**
      @brief Fast double-to-integer round used on the device
   */
+#ifdef QUDA_CUDA_CC
   template <> struct d2i<true> {
     __device__ inline int operator()(double d)
     {
@@ -168,6 +169,7 @@ namespace quda
       return reinterpret_cast<int &>(d);
     }
   };
+#endif
 
   /**
      @brief Copy function which is trival between floating point
