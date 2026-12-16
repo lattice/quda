@@ -13,8 +13,11 @@
 #include <float128_math.h>
 #endif
 
-#if defined(__CUDACC__) || defined(_NVHPC_CUDA) || (defined(__clang__) && defined(__CUDA__))
+// QUDA_CUDA_CC is also defined by target_device.h and used by other headers, so only undefine it at the end of this
+// file if it was this file that defined it
+#if (defined(__CUDACC__) || defined(_NVHPC_CUDA) || (defined(__clang__) && defined(__CUDA__))) && !defined(QUDA_CUDA_CC)
 #define QUDA_CUDA_CC
+#define QUDA_MATH_HELPER_DEFINED_CUDA_CC
 #endif
 
 #if (CUDA_VERSION >= 11070) && defined(QUDA_CUDA_CC) && !defined(_NVHPC_CUDA)
@@ -663,7 +666,10 @@ namespace quda
 
 } // namespace quda
 
+#ifdef QUDA_MATH_HELPER_DEFINED_CUDA_CC
 #undef QUDA_CUDA_CC
+#undef QUDA_MATH_HELPER_DEFINED_CUDA_CC
+#endif
 
 #else
 
