@@ -9,6 +9,8 @@
  */
 
 #include <type_traits>
+#include <bit>
+#include <cstdint>
 #include <target_device.h>
 #include <register_traits.h>
 #include <math_helper.h>
@@ -161,15 +163,14 @@ namespace quda
   /**
      @brief Fast double-to-integer round used on the device
   */
-#ifdef QUDA_CUDA_CC
   template <> struct d2i<true> {
     __device__ inline int operator()(double d)
     {
       d += 6755399441055744.0;
-      return reinterpret_cast<int &>(d);
+      // the rounded integer is in the low 32 bits of the double's bit pattern
+      return static_cast<int>(std::bit_cast<uint64_t>(d));
     }
   };
-#endif
 
   /**
      @brief Copy function which is trival between floating point
