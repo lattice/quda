@@ -162,6 +162,20 @@ void projectDDHost(quda::ColorSpinorField &a, const quda::DDParam &dd)
       errorQuda("QUDA_DOMAIN_DECOMPOSITION = %d does not enable the time-based DD", QUDA_DOMAIN_DECOMPOSITION);
     }
     break;
+  case QUDA_DD_BLOCK_MASK:
+    // The 4D block mask: a site is in the active domain iff the label of the block
+    // it lies in is one of the regions the piece writes (DDParam::region_out, see
+    // DDHopRule).  The classification is the one of the site test the device
+    // projector and the operators of a masked call use (DDBlockMask::isZero): its
+    // host branch reads the host master copy of the labels (see DDMask), so the
+    // sites zeroed here are exactly the ones the device zeroes.
+    if constexpr (quda::is_enabled(QUDA_DD_BLOCK_MASK)) {
+      const quda::DDBlockMask site_test(dd);
+      project_dd_sites(a, [&](const DDHostCoord &x) { return site_test.isZero(x); });
+    } else {
+      errorQuda("QUDA_DOMAIN_DECOMPOSITION = %d does not enable the 4D block mask", QUDA_DOMAIN_DECOMPOSITION);
+    }
+    break;
   default: errorQuda("DD type %d is not implemented by the host projector", static_cast<int>(dd.type));
   }
 }

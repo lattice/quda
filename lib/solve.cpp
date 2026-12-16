@@ -168,6 +168,17 @@ namespace quda
 
     dirac.prepare(out, in, x, b, param.solution_type);
 
+    // The extent of the lattice the solve runs on: a 4D block mask request
+    // (QudaInvertParam::dd) is resolved from it, since the label array of its coarse
+    // grid holds prod(nb[d]) entries with nb[d] = gDim[d]/block_dim[d] and
+    // gDim[d] = comm_dim(d)*local_dim[d] (see dd_mask_from_request).  It is a
+    // property of the lattice rather than of the parameters, so the solver
+    // parameters built below are handed the extent of the source (full_dim is the
+    // full local extent, also for a parity field): the four directions a dslash
+    // works on are a mask's directions, so the rest stay zero.
+    int local_dim[QUDA_MAX_DIM] = {};
+    for (int d = 0; d < 4; d++) local_dim[d] = in[0].full_dim(d);
+
     // A block-Schwarz solve inverts the operator restricted to the active domain of
     // its decomposition (see SolverParam::do_block_schwarz): the hops out of the
     // active domain are dropped, the operator zeroes its output at the inactive sites
@@ -200,10 +211,19 @@ namespace quda
     // Schwarz alternate between the regions (see MR).  The projected field is what
     // the decomposition-unaware reductions need it to be, whether it carries the
     // decomposition or not.
-    const SolverParam dparam(param);
+    const SolverParam dparam(param, local_dim);
     const bool block_schwarz = (param.inv_type == QUDA_GCR_INVERTER || param.inv_type == QUDA_CA_GCR_INVERTER
                                 || param.inv_type == QUDA_MR_INVERTER)
       && dparam.do_block_schwarz();
+    // A 4D block mask is the decomposition of a solve: only the block-Schwarz cycles
+    // act on a decomposition (see SolverParam::do_block_schwarz and the attach of the
+    // cycles in inv_gcr_quda.cpp, inv_ca_gcr.cpp and inv_mr_quda.cpp), so any other
+    // solver would invert the undecomposed operator and ignore the request.
+    if (dparam.do_mask_schwarz() && !block_schwarz)
+      errorQuda("The decomposition of this solve is the 4D block mask of %d regions, which the solver of the call "
+                "(QudaInvertParam::inv_type = %d) does not act on: a solve of a decomposed system needs one of the "
+                "block-Schwarz solvers (GCR, CA-GCR or MR, see SolverParam::do_block_schwarz)",
+                dparam.dd.mask.region_count(), static_cast<int>(param.inv_type));
     const DDParam dd = block_schwarz ? dparam.block_schwarz_dd() : DDParam();
     if (dd.type != QUDA_DD_NO) {
       // Reduced before the projection as well: the source is a full field, but the
@@ -300,7 +320,7 @@ namespace quda
       }
     } else if (!mat_solution && direct_solve) { // perform the first of two solves: A^dag y = b
       DiracMdag m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
-      SolverParam solverParam(param);
+      SolverParam solverParam(param, local_dim);
       Solver *solve = Solver::create(solverParam, m, mSloppy, mPre, mEig);
       (*solve)(out, in);
       blas::copy(in, out);
@@ -310,7 +330,7 @@ namespace quda
 
     if (direct_solve) {
       DiracM m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
-      SolverParam solverParam(param);
+      SolverParam solverParam(param, local_dim);
 
       // chronological forecasting
       if (param.chrono_use_resident && chronoResident[param.chrono_index].size() > 0) {
@@ -325,7 +345,7 @@ namespace quda
       solverParam.updateInvertParam(param);
     } else if (!norm_error_solve) {
       DiracMdagM m(dirac), mSloppy(diracSloppy), mPre(diracPre), mEig(diracEig);
-      SolverParam solverParam(param);
+      SolverParam solverParam(param, local_dim);
 
       // chronological forecasting
       if (param.chrono_use_resident && chronoResident[param.chrono_index].size() > 0) {
@@ -368,7 +388,7 @@ namespace quda
           out[i].DD(dd);
         }
       }
-      SolverParam solverParam(param);
+      SolverParam solverParam(param, local_dim);
       Solver *solve = Solver::create(solverParam, m, mSloppy, mPre, mEig);
       (*solve)(tmp, in);    // y = (M M^\dag) b
       dirac.Mdag(out, tmp); // x = M^dag y

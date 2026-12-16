@@ -596,6 +596,13 @@ namespace quda {
   {
     if (!do_block_schwarz()) return DDParam(); // no decomposition: the solve is not confined to a domain
 
+    // The 4D block mask of the interface is the decomposition itself: it carries
+    // the coarse grid it labels, the regions a call acts on (region_in and
+    // region_out) and the piece of the operator the call forms (its hop rule), i.e.
+    // there is neither a region selection nor a pattern for the cycle to derive
+    // (see SolverParam::do_mask_schwarz).
+    if (dd.type == QUDA_DD_BLOCK_MASK) return dd;
+
     if (do_time_schwarz()) {
       // The same region selection the cycles attach to their fields (see MR::create
       // and GCR::create): multiplicative Schwarz inverts the two regions one after
@@ -624,6 +631,15 @@ namespace quda {
 
   bool SolverParam::local_reduction(const ColorSpinorField &field) const
   {
+    // A 4D block mask keeps the hops within its regions (its regions are the domain
+    // of a solve, see block_schwarz_dd), and a region is a set of blocks rather than
+    // a block: the border between two blocks of one region is kept, so the
+    // block-border test of the red-black branch below does not describe a mask (the
+    // points where a mask cuts a rank boundary are the region borders, whose labels
+    // are the two blocks that meet there - not tested yet, so the solve uses the
+    // global reductions, which are correct in either case).
+    if (dd.type == QUDA_DD_BLOCK_MASK) return false;
+
     // The spatial directions of the time-based DD are cut only if the hops
     // between the time slices are dropped as well (see DDTime::doHopping); the
     // solvers never request that.

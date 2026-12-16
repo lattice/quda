@@ -312,6 +312,16 @@ module quda_fortran
      QudaBoolean :: dd_black_active
      QudaBoolean :: dd_no_block_hopping
      QudaBoolean :: dd_no_spatial_hopping
+     ! The 4D block mask (QudaDDParam, QUDA_DD_BLOCK_MASK in quda.h): the label
+     ! array of its coarse grid — a *host* array of prod(nb[d]) entries, mirrored
+     ! as the 8-byte integer that holds its pointer, since the module has no C
+     ! pointer type — plus the number of its regions and the (region_in,
+     ! region_out) pair of the piece, which name a region of the mask by a bit
+     integer(8) :: dd_region_label
+     integer(4) :: dd_region_count
+     integer(4) :: dd_region_in
+     integer(4) :: dd_region_out
+     QudaBoolean :: dd_no_region_hopping
      ! The block-local request of the red-black decomposition, the shorthand the
      ! domain-decomposed operators of the qcd library use (QudaInvertParam::
      ! dd_enable in quda.h): the block size per direction and the colours of the

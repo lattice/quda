@@ -645,6 +645,11 @@ typedef enum QudaDDType_s {
   QUDA_DD_RED_BLACK,
   QUDA_DD_TIME_BASIC,     // Basic time decomposition (no frozen region, T1 = 0, period 2*T0)
   QUDA_DD_TIME_EVEN_ODD,  // Even+odd regions separated by frozen ones (period 2*(T0 + T1))
+  // 4D block mask: the region of every block of the coarse grid is stored
+  // explicitly (see quda::DDMask and doc/DD4D_Schur_complement_plan.md), so the
+  // decomposition can have more than two regions and an arbitrary shape, unlike
+  // the red-black one, whose region is the parity of the block indices
+  QUDA_DD_BLOCK_MASK,
   QUDA_DD_INVALID = QUDA_INVALID_ENUM
 } QudaDDType;
 

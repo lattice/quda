@@ -183,12 +183,23 @@ namespace quda
     if (param.do_block_schwarz()) {
       commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
 
-      // a positive time block size selects the time-based decomposition (the
-      // active/frozen pattern in the time direction, see DDTime), otherwise the
-      // red-black block decomposition is used
+      // The decomposition the cycle acts on: the 4D block mask of the interface
+      // (the request itself, see SolverParam::do_mask_schwarz), a positive time
+      // block size selects the time-based decomposition (the active/frozen pattern
+      // in the time direction, see DDTime), otherwise the red-black block
+      // decomposition is used
       const bool time_dd = param.do_time_schwarz();
 
-      if (time_dd) {
+      if (param.do_mask_schwarz()) {
+        // The cycle acts on the request as it is (its regions and the rule of its
+        // selectors, see SolverParam::block_schwarz_dd), i.e. it inverts the operator
+        // restricted to the region_out of the request (the block-local piece, whose
+        // hops the operator keeps within a region).  A mask names the one piece the
+        // solve acts on, so the piece is the same in every step of the cycle and it
+        // is attached once here.
+        const DDParam dd = param.block_schwarz_dd();
+        for (auto i = 0u; i < r.size(); i++) r[i].DD(dd);
+      } else if (time_dd) {
         // Which of the time regions are inverted: the region selection of the DD
         // (see DDTimeCase), i.e. schwarz_blocks 0 = even and odd (default),
         // 1 = even, 2 = odd, 3 = omega0, 4 = omega1; a decomposition the interface

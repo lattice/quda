@@ -371,4 +371,248 @@ namespace quda
     return out;
   }
 
+  // 4D block mask DD: the site test of the mask layer (§3.2-§3.4 of
+  // doc/DD4D_Schur_complement_plan.md)
+  //
+  // The decomposition splits the global lattice into uniform 4D blocks of
+  // block_dim[d] sites (a zero entry = the direction is not cut) and labels every
+  // block of the coarse grid with a region, so the site test is the lookup of the
+  // label of the block a site lies in (see DDMask, which owns the label array).
+  // Unlike DDRedBlack, which derives the region of a site from the parity of its
+  // block indices, the region is stored, which is what lets a decomposition have
+  // more than two regions and an arbitrary shape (the regular pattern built by
+  // build_dd_block_mask is the only source of labels today, see §3.5).
+  //
+  // The site test is the one of the operator piece the call asks for (§3.6): the
+  // region selectors of the decomposition (DDParam::region_in/region_out/hop) say
+  // which regions the piece reads and writes and which of the hops of the lattice
+  // contribute (DDHopRule).  A hop is kept if the rule keeps it and the regions of
+  // its two ends are the selected ones, and a site is zero if its region is not
+  // one the piece writes.
+  //
+  // The labels have two owners (see DDMask): the host master copy, which is what a
+  // host-side caller of the predicates reads, and the device copy the kernels
+  // read.  Both are raw pointers here, because the site test is part of the
+  // dslash argument struct and is copied to the device, i.e. it has to stay
+  // trivially copyable; labels() picks the one that matches where the predicate
+  // runs.
+  struct DDBlockMask {
+
+    /// A block mask labels a 4D coarse grid (the four lattice directions)
+    static constexpr int nDim = 4;
+
+    const uint8_t *label = nullptr;      // the device copy of the labels (what the kernels read)
+    const uint8_t *host_label = nullptr; // the host master copy (what a host-side caller reads)
+    int_fastdiv block_dim[nDim] = {};    // the block size per direction (0 = the direction is not cut)
+    int stride[nDim] = {};               // index stride of the block index of a direction
+    uint64_t in_active[DDRegionSet::n_words] = {};  // the regions a hop reads (DDParam::region_in)
+    uint64_t out_active[DDRegionSet::n_words] = {}; // the regions a hop writes (DDParam::region_out)
+    DDHopRule hop = DDHopRule::all;      // which hops contribute (DDParam::hop)
+
+    DDBlockMask(const DDParam &dd) : hop(dd.type == QUDA_DD_NO ? DDHopRule::all : dd.hop)
+    {
+      if (dd.type != QUDA_DD_NO && dd.type != QUDA_DD_BLOCK_MASK) { errorQuda("Unsupported type %d", dd.type); }
+      if (dd.type == QUDA_DD_NO) return; // no decomposition: the full operator (see hop)
+
+      // A decomposition of this type carries the labels of its coarse grid and the
+      // region selectors of the piece the call asks for.  DDParam::check validates
+      // that on the host before an operator is launched, but a kernel argument has
+      // to be self-contained and the site test cannot work without the labels.
+      label = dd.mask.device_label();
+      host_label = dd.mask.host_label ? dd.mask.host_label->data() : nullptr;
+      if (dd.mask.empty() || !label || !host_label)
+        errorQuda("A block-mask decomposition needs the label array of its coarse grid: the mask of the decomposition "
+                  "is empty (see build_dd_block_mask)");
+      for (int i = 0; i < DDRegionSet::n_words; i++) {
+        in_active[i] = dd.region_in.word[i];
+        out_active[i] = dd.region_out.word[i];
+      }
+      if (hop != DDHopRule::all && set_empty(out_active))
+        errorQuda("The hop rule %s of a block-mask decomposition needs the regions it acts on (region_out is empty)",
+                  to_string(hop).c_str());
+      if (hop == DDHopRule::in_to_out && set_empty(in_active))
+        errorQuda("The hopping from region_in into region_out needs the regions it reads (region_in is empty)");
+
+      // the geometry of the coarse grid is the one of the mask (its block sizes
+      // describe the same grid as DDParam::block_dim, see DDParam::check) and the
+      // strides are the ones of the packed block index (see dd_block_index)
+      for (int d = 0; d < nDim; d++) {
+        block_dim[d] = dd.mask.block_size(d);
+        stride[d] = d == 0 ? 1 : stride[d - 1] * dd.mask.blocks(d - 1);
+      }
+    }
+
+    // Only DDNo returns true. All others return false
+    constexpr bool operator!() const { return false; }
+
+    /// @param[in] set The words of a DDRegionSet (copied into the argument by value)
+    /// @param[in] region Region to test
+    /// @return Whether @a region is one of the regions of @a set
+    __host__ __device__ static bool in_set(const uint64_t *set, int region)
+    {
+      return (set[region / 64] >> (region % 64)) & uint64_t(1);
+    }
+
+    /// @param[in] set The words of a DDRegionSet
+    /// @return Whether @a set holds no region
+    __host__ __device__ static bool set_empty(const uint64_t *set)
+    {
+      for (int i = 0; i < DDRegionSet::n_words; i++)
+        if (set[i]) return false;
+      return true;
+    }
+
+    /// @return The label array to read where the predicate runs: the device copy in
+    /// device code and the host master copy in host code, which are the two owners
+    /// of the labels of the mask (see DDMask).  The two hold the same labels, so a
+    /// host-side caller of the predicates classifies a site exactly as the kernels
+    /// do.
+    __host__ __device__ const uint8_t *labels() const
+    {
+#ifdef __CUDA_ARCH__
+      return label;
+#else
+      return host_label;
+#endif
+    }
+
+    /// @brief The packed index of the block the site @a x lies in, i.e. the index
+    /// of its block in the label array (see dd_block_index)
+    /// @param[in] x Site coordinate (local, global and global dimension)
+    /// @return The index of the block, in [0, prod nb)
+    template <typename Coord> __host__ __device__ int block_index(const Coord &x) const
+    {
+      int index = 0;
+      for (int d = 0; d < nDim; d++) {
+        // a direction that is not cut (a zero block size) is a single block of the
+        // whole extent: it contributes nothing to the index, whatever the
+        // coordinate is (see DDRegionPattern)
+        if (block_dim[d] > 0) index += (x.gx[d] / block_dim[d]) * stride[d];
+      }
+      return index;
+    }
+
+    /// @brief The region of the site @a x: the label of the block it lies in
+    /// @param[in] x Site coordinate (local, global and global dimension)
+    /// @return The region of the site (a label of the mask)
+    template <typename Coord> __host__ __device__ int region_of(const Coord &x) const
+    {
+      return labels()[block_index(x)];
+    }
+
+    /// @brief The region of the site the hop of @a x in direction @a mu (at
+    /// distance @a dist) reads, i.e. the region of its neighbour
+    ///
+    /// The coordinate is wrapped over the periodic boundary, as DDRedBlack does
+    /// (see on_border): the decomposition classifies the sites of the global
+    /// lattice, so the neighbour of the last site of a direction is the first one.
+    ///
+    /// @param[in] x Site coordinate (local, global and global dimension)
+    /// @param[in] mu Direction of the hop
+    /// @param[in] dist Distance of the hop (+1 or -1)
+    /// @return The region of the neighbouring site
+    template <typename Coord> __host__ __device__ int neighbour_region(const Coord &x, int mu, int dist) const
+    {
+      int index = 0;
+      for (int d = 0; d < nDim; d++) {
+        int gx = x.gx[d];
+        if (d == mu) {
+          gx += dist;
+          if (gx < 0) gx += x.gDim[d];
+          if (gx >= x.gDim[d]) gx -= x.gDim[d];
+        }
+        if (block_dim[d] > 0) index += (gx / block_dim[d]) * stride[d];
+      }
+      return labels()[index];
+    }
+
+    /// @brief Whether field at given coord is zero, i.e. whether the site lies
+    /// outside of the regions the piece writes (region_out)
+    ///
+    /// This is what decouples the regions of a decomposition from each other: a
+    /// site the piece does not write holds zero, whatever the operator would
+    /// compute there (which is what lets the solvers and the BLAS reductions
+    /// ignore it).
+    ///
+    /// @param[in] x Site coordinate (local, global and global dimension)
+    /// @return true if the site is outside of the active domain of the piece
+    template <typename Coord> __host__ __device__ bool isZero(const Coord &x) const
+    {
+      if (hop == DDHopRule::all) return false; // the full operator: every site is written
+      return !in_set(out_active, region_of(x));
+    }
+
+    /// @brief Whether do hopping with field at given coord, i.e. whether the hop
+    /// from the site at coord + dist * e_mu into the site at coord contributes
+    ///
+    /// Which hops a piece keeps is its hop rule (see DDHopRule): the block-local
+    /// piece keeps the hops whose two ends lie in the same region of the piece,
+    /// the one-sided hop keeps the ones that read in region_in and write in
+    /// region_out, and the pure projector keeps none.  A hop the rule drops
+    /// contributes nothing, so the result does not depend on what the field at the
+    /// other end of the hop holds.
+    ///
+    /// @param[in] x Site coordinate (local, global and global dimension)
+    /// @param[in] mu Direction of the hop
+    /// @param[in] dist Distance of the hop (+1 or -1)
+    /// @return true if the hop contributes
+    template <typename Coord> __host__ __device__ bool doHopping(const Coord &x, int mu, int dist) const
+    {
+      if (hop == DDHopRule::all) return true;
+      if (hop == DDHopRule::none) return false;
+
+      const int written = region_of(x);               // the end of the hop this site writes
+      const int read = neighbour_region(x, mu, dist); // the end of the hop it reads
+      // the block-local piece: both ends lie in the same region, which has to be
+      // one of the regions the piece acts on (this is DDRedBlack::doHopping without
+      // the hopping between the blocks: a hop between two blocks of one region is
+      // kept, since it is the region and not the block that is decomposed)
+      if (hop == DDHopRule::within_region) return read == written && in_set(out_active, written);
+      // the one-sided hop D_XY of §3.6: it reads its source in region_in and writes
+      // its target in region_out
+      return in_set(in_active, read) && in_set(out_active, written);
+    }
+
+    /// @return Whether the rule of this piece keeps a hop at all, i.e. whether a
+    /// halo can be needed for it
+    __host__ __device__ bool hop_possible() const
+    {
+      if (hop == DDHopRule::all) return true;
+      if (hop == DDHopRule::none) return false;
+      // a hop is kept iff the regions of its two ends are the ones the piece
+      // selects (see doHopping), so the piece has to select at least one on either
+      // side of the hop
+      if (set_empty(out_active)) return false;
+      return hop != DDHopRule::in_to_out || !set_empty(in_active);
+    }
+
+    // Whether comms are required along given direction
+    template <typename DDArg, typename Arg> __host__ __device__ bool commDim(int, const DDArg &dd, const Arg &) const
+    {
+      // A halo along a direction is needed iff a hop in that direction can
+      // contribute, which is what the hop rule says (the geometry does not restrict
+      // it: a block and a region can span ranks, and a hop can cross the periodic
+      // boundary within a region).  The two fields of a call have to agree, so the
+      // rule of either of them can require the halo (conservative, as
+      // DDRedBlack::commDim and DDTime::commDim are).
+      return hop_possible() || dd.hop_possible();
+    }
+  };
+
+  inline std::ostream &operator<<(std::ostream &out, const DDBlockMask &arg)
+  {
+    DDRegionSet in, active;
+    for (int i = 0; i < DDRegionSet::n_words; i++) {
+      in.word[i] = arg.in_active[i];
+      active.word[i] = arg.out_active[i];
+    }
+
+    out << "4D block mask domain decomposition: hop = " << to_string(arg.hop) << ", region_in = " << in.str()
+        << ", region_out = " << active.str() << ", block =";
+    for (int d = 0; d < DDBlockMask::nDim; d++) out << " " << arg.block_dim[d];
+    out << std::endl;
+
+    return out;
+  }
+
 } // namespace quda

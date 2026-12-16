@@ -30,6 +30,7 @@ namespace quda
       case QUDA_DD_RED_BLACK: strcat(aux, ",DDRedBlack"); break;
       case QUDA_DD_TIME_BASIC: strcat(aux, ",DDTimeBasic"); break;
       case QUDA_DD_TIME_EVEN_ODD: strcat(aux, ",DDTimeEvenOdd"); break;
+      case QUDA_DD_BLOCK_MASK: strcat(aux, ",DDBlockMask"); break;
       default: errorQuda("DD type %d not implemented", out.DD().type);
       }
 
@@ -113,6 +114,12 @@ namespace quda
         genericProjectDD<Float, DDTime>(a);
       else
         errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable time-based DD", QUDA_DOMAIN_DECOMPOSITION);
+      break;
+    case QUDA_DD_BLOCK_MASK:
+      if constexpr (is_enabled(QUDA_DD_BLOCK_MASK))
+        genericProjectDD<Float, DDBlockMask>(a);
+      else
+        errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable the 4D block mask", QUDA_DOMAIN_DECOMPOSITION);
       break;
     default: errorQuda("DD type %d not implemented", a.DD().type);
     }

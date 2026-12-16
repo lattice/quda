@@ -90,15 +90,25 @@ namespace quda
           dd_arg.commCoord[d] = comm_coord(d) * x[0].full_dim(d);
         }
 
+        // the index a work item carries is the index of a site only when a whole
+        // site is unrolled onto it (n is the number of real components it covers);
+        // otherwise the site test recovers the site index from the index of the
+        // vector the work item covers (see BlasDDArg)
+        updateItemSite(dd_arg, n, x[0]);
+
         // Detect the domain decomposition of the participating fields: they must
         // all describe the same decomposition, otherwise the sites to skip are
         // not well defined (DDParam::match returns true if either is a full
-        // field, so a mix of full and decomposed fields is allowed).
-        updateDD(dd_arg.dd_param, dd_arg.dd, x);
-        updateDD(dd_arg.dd_param, dd_arg.dd, y);
-        updateDD(dd_arg.dd_param, dd_arg.dd, z);
-        updateDD(dd_arg.dd_param, dd_arg.dd, w);
-        updateDD(dd_arg.dd_param, dd_arg.dd, v);
+        // field, so a mix of full and decomposed fields is allowed).  The
+        // representative decomposition is a host-side accumulator (it is not part
+        // of the kernel argument, see BlasDDArg): a DDParam owns the label array
+        // of a block mask and is therefore not trivially copyable.
+        DDParam dd_param;
+        updateDD(dd_param, dd_arg.dd, x);
+        updateDD(dd_param, dd_arg.dd, y);
+        updateDD(dd_param, dd_arg.dd, z);
+        updateDD(dd_param, dd_arg.dd, w);
+        updateDD(dd_param, dd_arg.dd, v);
       }
     };
 

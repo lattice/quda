@@ -68,6 +68,11 @@ namespace quda
         instantiate<Apply, Recon, Float, 3, DDTime>(out, in, x, U, args...);
       else
         errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable Time-based DD", QUDA_DOMAIN_DECOMPOSITION);
+    } else if (out.DD().type == QUDA_DD_BLOCK_MASK || in.DD().type == QUDA_DD_BLOCK_MASK) {
+      if constexpr (is_enabled(QUDA_DD_BLOCK_MASK))
+        instantiate<Apply, Recon, Float, 3, DDBlockMask>(out, in, x, U, args...);
+      else
+        errorQuda("QUDA_DOMAIN_DECOMPOSITION=%d does not enable the 4D block mask DD", QUDA_DOMAIN_DECOMPOSITION);
     } else {
       errorQuda("Unsupported DD type %d\n", out.DD().type);
     }

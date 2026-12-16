@@ -1969,8 +1969,10 @@ void dslashQuda(void *h_out, void *h_in, QudaInvertParam *inv_param, QudaParity 
   // the operator acts on the active domain of the decomposition the parameters
   // request (QudaInvertParam::dd, or the block-local request of
   // QudaInvertParam::dd_enable): the fields of the operation carry it.  A request
-  // for no decomposition (the default) leaves them as they are.
-  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
+  // for no decomposition (the default) leaves them as they are.  A request of the
+  // 4D block mask also labels its own coarse grid, whose block counts follow from
+  // the global extent of this lattice (gauge.X() is the full local one).
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param), gauge.X().data);
 
   cpuParam.v = h_out;
   cpuParam.location = inv_param->output_location;
@@ -2052,7 +2054,9 @@ void projectDDQuda(void *h_in, QudaInvertParam *inv_param)
   ColorSpinorParam cpuParam(h_in, *inv_param, gauge.X(), pc, inv_param->input_location);
   ColorSpinorField in_h(cpuParam);
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
-  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
+  // a 4D block mask labels its own coarse grid, whose block counts follow from the
+  // global extent of this lattice (gauge.X() is the full local one)
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param), gauge.X().data);
   ColorSpinorField in(cudaParam);
   // the field is the input of an operation, so a block-local request projects it
   // onto the blocks of the colour its first colour names
@@ -2514,14 +2518,15 @@ void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
   // the operator acts on the active domain of the decomposition the parameters
   // request (QudaInvertParam::dd, or the block-local request of
-  // QudaInvertParam::dd_enable), if any, so both fields carry it
-  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
+  // QudaInvertParam::dd_enable), if any, so both fields carry it.  A 4D block mask
+  // additionally labels its own coarse grid, whose block counts follow from the
+  // global extent of this lattice (gauge.X() is the full local one).
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param), gauge.X().data);
   ColorSpinorField in(cudaParam);
   // the colours of the input and of the output of a block-local request
   set_dd_field(in, *inv_param, true);
-  in = in_h;
 
-  logQuda(QUDA_DEBUG_VERBOSE, "In CPU %e CUDA %e\n", blas::norm2(in_h), blas::norm2(in));
+  in = in_h;
 
   cudaParam.create = QUDA_NULL_FIELD_CREATE;
   cudaParam.location = QUDA_CUDA_FIELD_LOCATION;
@@ -2558,7 +2563,6 @@ void MatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   ColorSpinorField out_h(cpuParam);
   out_h = out;
 
-  logQuda(QUDA_DEBUG_VERBOSE, "Out CPU %e CUDA %e\n", blas::norm2(out_h), blas::norm2(out));
   popVerbosity();
 }
 
@@ -2585,8 +2589,10 @@ void MatDagMatQuda(void *h_out, void *h_in, QudaInvertParam *inv_param)
   ColorSpinorParam cudaParam(cpuParam, *inv_param, QUDA_CUDA_FIELD_LOCATION);
   // the operator acts on the active domain of the decomposition the parameters
   // request (QudaInvertParam::dd, or the block-local request of
-  // QudaInvertParam::dd_enable), if any, so both fields carry it
-  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param));
+  // QudaInvertParam::dd_enable), if any, so both fields carry it.  A 4D block mask
+  // additionally labels its own coarse grid, whose block counts follow from the
+  // global extent of this lattice (gauge.X() is the full local one).
+  cudaParam.dd = quda::dd_param(quda::dd_request(*inv_param), gauge.X().data);
   ColorSpinorField in(cudaParam);
   // the colours of the input and of the output of a block-local request
   set_dd_field(in, *inv_param, true);

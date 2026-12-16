@@ -33,8 +33,14 @@
 #     copyGenericGauge.
 #   * QUDA_MULTIGRID=ON: the DD tests of the qcd library solve with the
 #     multigrid preconditioner (inv_type_precondition = QUDA_MG_INVERTER)
-#   * QUDA_DOMAIN_DECOMPOSITION=1: the red-black DD (bit 0); the time-based DD
-#     (bit 1, value 3) is not needed by these tests
+#   * QUDA_DOMAIN_DECOMPOSITION=7: all three domain decompositions of this tree —
+#     the red-black DD (bit 0, the one the qcd DD interface requests through
+#     dd_enable/dd_block_size/dd_color), the time-based DD (bit 1) and the 4D block
+#     mask (bit 2, QUDA_DD_BLOCK_MASK).  The qcd library itself only needs bit 0,
+#     but the DD tests of this tree (tests/dd_test.cpp, tests/dd_invert_test.cpp)
+#     cover the other two as well, and instantiating all three in one build avoids
+#     repeated full rebuilds (any change of a DD argument rebuilds the library, see
+#     doc/DD4D_Schur_complement_plan.md §5, Phase 2)
 #   * QUDA_DIRAC_STAGGERED=OFF and the two ndeg options OFF: the qcd library uses
 #     Wilson/clover/twisted-mass operators only
 #
@@ -93,7 +99,7 @@ ${CMAKE_BIN} -S ${SRCDIR} -B build \
 -DQUDA_DIRAC_CLOVER=ON \
 -DQUDA_DIRAC_STAGGERED=OFF \
 -DQUDA_MULTIGRID=ON \
--DQUDA_DOMAIN_DECOMPOSITION=1 \
+-DQUDA_DOMAIN_DECOMPOSITION=7 \
 -DQUDA_PRECISION=14 \
 -DQUDA_RECONSTRUCT=7 \
 -DQUDA_DOWNLOAD_EIGEN=ON \

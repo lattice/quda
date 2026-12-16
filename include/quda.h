@@ -111,8 +111,12 @@ extern "C" {
   typedef struct QudaDDParam_s {
 
     /** The type of the decomposition: QUDA_DD_NO (the default, i.e. no
-        decomposition), QUDA_DD_RED_BLACK, QUDA_DD_TIME_BASIC or
-        QUDA_DD_TIME_EVEN_ODD (see @ref domain_decomposition). */
+        decomposition), QUDA_DD_RED_BLACK, QUDA_DD_TIME_BASIC,
+        QUDA_DD_TIME_EVEN_ODD or QUDA_DD_BLOCK_MASK (see
+        @ref domain_decomposition).  The 4D block mask is the general
+        decomposition: it labels every block of its coarse grid with a region of
+        its own (region_label/region_count below), so that its active domain can
+        have more than two regions and an arbitrary shape. */
     QudaDDType type;
 
     /** Which regions of the time-based decomposition are active (see
@@ -169,6 +173,61 @@ extern "C" {
         and the decomposition describes a set of independent time-slab problems.
         Ignored by the other types. */
     QudaBoolean no_spatial_hopping;
+
+    /** The 4D block mask: the label array of its coarse grid.  It is a *host*
+        array of prod(nb[d]) entries, one per block of the coarse grid in the
+        packed order of dd_block_index (x the fastest direction, t the slowest of
+        the four, see DDRegionPattern), each of them the region of that block
+        (0 <= label < region_count).  The number of blocks of a direction is
+        nb[d] = gDim[d]/block_dim[d], with gDim[d] the *global* extent of the
+        lattice the call runs on (a zero block size is a single block).
+
+        The struct only *borrows* the array: the request is deep-copied into the
+        decomposition that owns it (see dd_param in domain_decomposition.h), so
+        the caller's buffer only has to live for the duration of the call.
+
+        A request with type = QUDA_DD_BLOCK_MASK has to name this array, since
+        the decomposition cannot be built without it (check_dd_param rejects a
+        request without one).  Ignored by the other types. */
+    unsigned char *region_label;
+
+    /** The 4D block mask: the number of regions K of its label array, i.e. the
+        regions of the decomposition are the labels in [0, region_count).  It has
+        to be in [1, 32], since region_in and region_out name a region by a bit
+        of a 32-bit mask; the decomposition itself stores up to
+        DD_MASK_MAX_REGIONS = 256, which the patterns of the host builder use.
+        Ignored by the other types. */
+    int region_count;
+
+    /** The 4D block mask: the regions the piece *reads*, i.e. its mask_in (see
+        §3.6 of doc/DD4D_Schur_complement_plan.md), as a bitmask over the regions
+        of the mask: bit r is set iff region r is part of the set.  The set of
+        the block-local operator is region_out itself (see no_region_hopping).
+        Bits outside of [0, region_count) have to be zero.  Ignored by the other
+        types. */
+    int region_in;
+
+    /** The 4D block mask: the regions the piece *writes*, i.e. its mask_out (see
+        §3.6 of doc/DD4D_Schur_complement_plan.md), as a bitmask over the regions
+        of the mask (see region_in).  It is the active domain of the operation:
+        the sites outside of it are not written, so they hold zero in the output
+        of a call, which is what decouples the parts of the decomposition from
+        each other (the operators, the solvers and the BLAS reductions all ignore
+        the sites outside of the active domain).  Bits outside of
+        [0, region_count) have to be zero.  Ignored by the other types. */
+    int region_out;
+
+    /** The 4D block mask: whether the hopping *between* the regions of the piece
+        is switched off (QUDA_BOOLEAN_TRUE), so that every region of its set acts
+        on its own, i.e. the operator is the block-local (Schwarz) operator of
+        the regions and the decomposition separates them (this is the
+        generalisation of QudaDDParam::no_block_hopping to more than two
+        regions).  With QUDA_BOOLEAN_FALSE the hops between the regions are kept,
+        so a hop contributes iff it reads in region_in and writes in region_out,
+        i.e. the operator is P_out D P_in (with the region sets of the whole
+        coarse grid it is the undecomposed operator).  Ignored by the other
+        types. */
+    QudaBoolean no_region_hopping;
 
   } QudaDDParam;
 

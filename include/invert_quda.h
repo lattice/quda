@@ -244,7 +244,9 @@ namespace quda {
         decomposition agree.  Unlike the legacy description it also carries the
         frozen width, the pattern offset and the hopping flags of the
         decomposition, which the solvers pass on to their fields (see
-        time_schwarz_dd). */
+        time_schwarz_dd), and for a 4D block mask (type QUDA_DD_BLOCK_MASK) the
+        regions a call acts on (region_in and region_out with the hop rule of its
+        selectors) and the coarse grid it labels (mask). */
     DDParam dd;
 
     /** The type of accelerator type to use for preconditioner */
@@ -292,9 +294,24 @@ namespace quda {
     /**
        Constructor that matches the initial values to that of the
        QudaInvertParam instance
+
+       A 4D block mask request (QudaInvertParam::dd, see DDParam::mask) needs the
+       extent of the lattice the solve runs on: the label array of its coarse grid
+       has prod(nb[d]) entries, and nb[d] = gDim[d]/block_dim[d] follows from the
+       global extent comm_dim(d)*local_dim[d] (see dd_mask_from_request).  It is a
+       property of the lattice rather than of the parameters, so it is passed in by
+       the paths that build a solver from the fields of a call; a path that has no
+       field cannot build a mask and a mask request through it is rejected.
+
        @param param The QudaInvertParam instance from which the values are copied
+       @param local_dim Full local extent of the lattice the solve runs on, i.e. the
+                        global extent is comm_dim(d)*local_dim[d] (a parity field
+                        reports the full extent through
+                        ColorSpinorField::full_dim), or nullptr if it is not known
+                        (the mask request of @a param is then rejected; every other
+                        decomposition ignores the extent)
      */
-    SolverParam(const QudaInvertParam &param) :
+    SolverParam(const QudaInvertParam &param, const int local_dim[QUDA_MAX_DIM] = nullptr) :
       inv_type(param.inv_type),
       inv_type_precondition(param.inv_type_precondition),
       preconditioner(param.preconditioner),
@@ -383,7 +400,75 @@ namespace quda {
       // of the solvers, and the legacy description that follows is derived from it,
       // so that both describe the same decomposition for the rest of the code.  The
       // two descriptions must not be mixed.
-      dd = quda::dd_param(quda::dd_request(param));
+      const QudaDDParam request = quda::dd_request(param);
+      if (request.type == QUDA_DD_BLOCK_MASK) {
+        // A mask describes a solve as well: its region_out is the domain the solve
+        // inverts, and the rule of its selectors is the piece of the operator the
+        // solve acts on.  The two conditions of that are checked on the request,
+        // i.e. host-side and before the labels are copied to the device (see
+        // dd_param below), so that an invalid request is rejected without touching
+        // anything.
+        //
+        // A solve inverts an operator of the domain it names, so the piece has to be
+        // one: it has to read and write the same region set, i.e. its region_in and
+        // region_out have to be the same set (a one-sided hop D_XY with X != Y maps
+        // the domain Y into the domain X, which is a system of *two* domains and not
+        // a square system of one, so it cannot be solved).  Both hop rules of the
+        // mask describe such a piece (see §2.1 and §3.6 of
+        // doc/DD4D_Schur_complement_plan.md):
+        //
+        //   * no_region_hopping = QUDA_BOOLEAN_TRUE (DDHopRule::within_region): the
+        //     block-local piece, whose *regions* act on their own.  A hop
+        //     contributes iff both of its ends lie in the same region, which has to
+        //     be one the piece acts on: with one region R it is exactly P_R D P_R,
+        //     while with several regions the hops *between* them are dropped, so it
+        //     is the block-diagonal operator of the regions (the additive Schwarz
+        //     operator of the set, which is the piece the DD checks of
+        //     tests/dd_invert_test.cpp solve).  The *blocks* of one region stay
+        //     connected either way: it is the region and not the block that is
+        //     decomposed.
+        //   * no_region_hopping = QUDA_BOOLEAN_FALSE (DDHopRule::in_to_out): a hop
+        //     contributes iff both of its ends lie in the region set, i.e. the piece
+        //     is exactly P_R D P_R - the domain R as *one* domain, with the hops
+        //     between its regions kept.  This is the operator of the domain the
+        //     Schur-complement pieces of the plan invert: the D_Ωi = [[D_ii, D_if],
+        //     [D_fi, D_ff]] of §2 (Ωi = i ∪ f consists of two regions), whose
+        //     inverse the ω coupling of the multi-level decomposition is built from
+        //     (the identity det S_ii = det D_Ωi / det D_ff holds for the coupled
+        //     piece, not for the block-diagonal one).  The two rules describe the
+        //     same operator when the domain is one region.
+        //
+        // A mixed request (region_in != region_out) is left to the one-sided pieces,
+        // which are applies and not solves (DDHopRule::in_to_out with two different
+        // sets), and is the only case rejected here: check_dd_param has already
+        // rejected a block-local request with two different sets (its region_in is
+        // region_out) and an empty one.
+        if (request.region_in != request.region_out)
+          errorQuda("A 4D block mask solve needs a piece of the domain it inverts, i.e. the regions it reads and "
+                    "the regions it writes have to be the same set (QudaDDParam::region_in = %d, "
+                    "QudaDDParam::region_out = %d); a one-sided hop (region_in != region_out) maps the domain it "
+                    "reads into the one it writes and is not a square system of one domain",
+                    request.region_in, request.region_out);
+        // The request names the domain of the solve as one region set, and its
+        // regions are inverted together (an additive, overlapping Schwarz
+        // decomposition of that domain), while a multiplicative cycle alternates
+        // between two disjoint regions (see the MR solver): the request describes
+        // the one piece the solve acts on, so there is nothing to alternate between.
+        if (schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ)
+          errorQuda("A 4D block mask cannot be used with multiplicative Schwarz: the request describes the domain "
+                    "of the solve as one region set (QudaDDParam::region_out = %d), whose regions are inverted "
+                    "together (see QudaDDParam::no_region_hopping and §3.6 of the DD plan)",
+                    request.region_out);
+        // The labels of the coarse grid are tied to the lattice the solve runs on
+        // (prod(nb[d]) of them, see dd_mask_from_request), so a path that builds its
+        // solver parameters without the fields of the solve cannot resolve a mask:
+        // it has no lattice and no way to attach the decomposition to one either.
+        if (local_dim == nullptr)
+          errorQuda("A 4D block mask request needs the lattice of the solve (the label array of its coarse grid holds "
+                    "prod(nb[d]) entries, see dd_mask_from_request), which this solver path does not describe: only a "
+                    "solver built from the fields of the call (see SolverParam::SolverParam) can resolve one");
+      }
+      dd = quda::dd_param(request, local_dim);
       if (dd.type != QUDA_DD_NO && param.schwarz_blocks != 0)
         errorQuda("QudaInvertParam::dd and the legacy schwarz_blocks = %d describe different domain decompositions "
                   "(use one of the two)",
@@ -407,6 +492,14 @@ namespace quda {
         schwarz_blocks = param.schwarz_blocks;
       } else if (dd.type == QUDA_DD_RED_BLACK) {
         schwarz_blocks = dd.is(DD::red_active) && dd.is(DD::black_active) ? 0 : (dd.is(DD::red_active) ? 1 : 2);
+      } else if (dd.type == QUDA_DD_BLOCK_MASK) {
+        // A mask has no legacy region selector: a call acts on the regions of its
+        // own selectors (region_in and region_out together with the hop rule they
+        // imply, which the cycles take from the decomposition itself), and the
+        // regions of region_out are inverted together rather than selected one by
+        // one.  Zero is the legacy value of "every region" (see the two other
+        // cases), i.e. the one a selector that does not apply to the call means.
+        schwarz_blocks = 0;
       } else {
         // the region selection of the time-based DD is its case (see DDTimeCase);
         // the basic variant has every time slice active, i.e. no region to select
@@ -443,8 +536,24 @@ namespace quda {
     // for incremental eigCG:
     void updateRhsIndex(QudaInvertParam &param) { rhs_idx = param.rhs_idx; }
 
+    /** @brief Whether the decomposition of the solve is the 4D block mask the
+        interface requests (QudaInvertParam::dd, see DDParam::mask).
+
+        The mask is a decomposition in itself - it carries its own regions and the
+        piece of the operator a call acts on - so, unlike the legacy description
+        below, it needs no Schwarz type to describe a decomposition.  A solve of one
+        still is a Schwarz solve (the interface sets schwarz_type, see QudaInvertParam)
+        and the cycles attach the decomposition to their fields. */
+    inline bool do_mask_schwarz() const { return dd.type == QUDA_DD_BLOCK_MASK; }
+
+    /** @brief Whether the solve acts on a block-Schwarz decomposition: the 4D block
+        mask of the interface request (do_mask_schwarz) or, for the legacy
+        description, a Schwarz type together with a block size (see schwarz_block,
+        which the constructor derives from the decomposition of the interface, if
+        there is one). */
     inline bool do_block_schwarz() const
     {
+      if (do_mask_schwarz()) return true;
       if (schwarz_type == QUDA_INVALID_SCHWARZ) return false;
       for (int i = 0; i < QUDA_MAX_DIM; i++)
         if (schwarz_block[i] > 0) return true;
@@ -482,7 +591,12 @@ namespace quda {
        of them and the alternation is the job of the MR solver, while otherwise the
        region selection of the decomposition (schwarz_blocks) is the one being
        inverted.  For the red-black DD it is the flag-based decomposition the
-       cycles request (the two block colours, no_block_hopping).
+       cycles request (the two block colours, no_block_hopping).  For the 4D block
+       mask of the interface it is the request itself: a solve acts on the piece of
+       its region set (the operator of that domain, see the constructor: the
+       block-local rule with one region and the coupled rule describe P_R D P_R,
+       while the block-local rule with several regions is the block-diagonal
+       operator of them), which is the same piece in every step of every cycle.
 
        This is the decomposition an operator apply of the solve has to act on as
        well: an apply takes the decomposition of its fields, so a transform of the
@@ -517,7 +631,13 @@ namespace quda {
        boundary in time is cut if one of the two time slices that meet there is
        inactive (tested for every rank phase, see DDParam::time_slice_active);
        its spatial directions are not cut, since the solvers do not switch the
-       spatial hopping off.
+       spatial hopping off.  A 4D block mask keeps the hops within its regions
+       (the block-local piece, see block_schwarz_dd), and a region is a set of
+       blocks rather than a block: the hops between two blocks of one region are
+       kept, so a rank boundary inside a region is not cut, and the test of
+       whether the boundaries that fall on a region border are cut needs the
+       labels of the two blocks that meet there (until that is worked out, a mask
+       solve uses the global reductions, which are correct either way).
 
        @param[in] field A field of the solve (of the level the solver acts on)
        @return true if the reductions of the solve can be rank-local

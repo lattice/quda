@@ -627,6 +627,17 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(dd.black_active, QUDA_BOOLEAN_TRUE); // (schwarz_blocks = 0 inverts both blocks)
   P(dd.no_block_hopping, QUDA_BOOLEAN_FALSE);
   P(dd.no_spatial_hopping, QUDA_BOOLEAN_FALSE);
+  // the 4D block mask: a request of that type names the label array of its own
+  // coarse grid (region_label is borrowed by the request, see quda.h), the
+  // number of its regions and the (region_in, region_out) pair of the operator
+  // it asks for.  A zeroed request names none of them, which check_dd_param
+  // rejects for a mask (a decomposition of that type cannot be built without its
+  // labels).
+  P(dd.region_label, nullptr);
+  P(dd.region_count, 0);
+  P(dd.region_in, 0);
+  P(dd.region_out, 0);
+  P(dd.no_region_hopping, QUDA_BOOLEAN_FALSE);
 #else
   if (param->inv_type_precondition == QUDA_BICGSTAB_INVERTER || param->inv_type_precondition == QUDA_CG_INVERTER
       || param->inv_type_precondition == QUDA_CA_CG_INVERTER || param->inv_type_precondition == QUDA_MR_INVERTER) {
@@ -649,6 +660,13 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(dd.black_active, 0);
   P(dd.no_block_hopping, 0);
   P(dd.no_spatial_hopping, 0);
+  // the 4D block mask: the label array is printed on its own, since the
+  // parameter macro prints integers (see quda.h for the members)
+  printfQuda("dd.region_label = %p\n", static_cast<void *>(param->dd.region_label));
+  P(dd.region_count, 0);
+  P(dd.region_in, 0);
+  P(dd.region_out, 0);
+  P(dd.no_region_hopping, 0);
 #elif defined CHECK_PARAM
   // the decomposition of the operator: it is validated as the interface takes it
   // (see check_dd_param and DDParam in domain_decomposition.h), since the

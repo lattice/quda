@@ -35,7 +35,7 @@ set (QUDA_OBJS
   inv_cg3_quda.cpp inv_ca_gcr.cpp inv_ca_cg.cpp
   inv_gcr_quda.cpp inv_mr_quda.cpp inv_sd_quda.cpp
   inv_pcg_quda.cpp inv_mre.cpp interface_quda.cpp util_quda.cpp
-  color_spinor_field.cpp color_spinor_util.cu color_spinor_project_domain_decomp.cu
+  color_spinor_field.cpp color_spinor_util.cu color_spinor_project_domain_decomp.cu domain_decomposition_mask.cpp
   field_cache.cpp
   gauge_covdev.cpp dirac.cpp
   clover_field.cpp lattice_field.cpp gauge_field.cpp
@@ -272,6 +272,12 @@ endif()
 check_bit(${QUDA_DOMAIN_DECOMPOSITION} 1)
 if(BIT_CHECK)
   list(APPEND QUDA_DSLASH_DDARG_LIST "DDTime")
+endif()
+
+# the 4D block mask DD (DDBlockMask): the third bit of QUDA_DOMAIN_DECOMPOSITION
+check_bit(${QUDA_DOMAIN_DECOMPOSITION} 2)
+if(BIT_CHECK)
+  list(APPEND QUDA_DSLASH_DDARG_LIST "DDBlockMask")
 endif()
 
 message(STATUS "QUDA_DSLASH_FILENAME_LIST=${QUDA_DSLASH_FILENAME_LIST}")

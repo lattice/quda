@@ -32,6 +32,17 @@ namespace quda
       csParam.create = QUDA_NULL_FIELD_CREATE;
       csParam.setPrecision(param.precision_sloppy);
 
+      // The fields of the solver are full-lattice work fields: the decomposition
+      // of a step is attached to Ar and r_sloppy in operator() below (and to the
+      // solution x, which the caller owns).  Copying b[0] would give the sloppy
+      // accumulator x_sloppy the caller's decomposition (for a multiplicative
+      // cycle the union of the alternating regions), whose time case differs from
+      // the per-step case of Ar/r_sloppy and makes the BLAS consistency check
+      // reject the caxpyxmaz update.  The site mask of those BLAS calls comes from
+      // the tagged fields, so x_sloppy stays untagged and is still written only
+      // on the active sites of the step.
+      csParam.dd = DDParam();
+
       // Setting the value of block_dim and checking if the decomposition leaves
       // the ranks independent (see SolverParam::local_reduction)
       for (int i = 0; i < QUDA_MAX_DIM; i++) csParam.dd.block_dim[i] = param.schwarz_block[i];
@@ -99,16 +110,23 @@ namespace quda
       // like the steps of the cycles do
       commGlobalReductionPush(param.global_reduction);
 
-      // the block sizes are only described by the fields this solver created for
-      // itself (see create), so they are taken from one of those
-      cycle_dd = Ar[0].DD();
-      cycle_dd.set(DD::reset);
-      if (param.do_time_schwarz()) {
+      if (param.do_mask_schwarz()) {
+        // The 4D block mask of the interface is the decomposition itself (its
+        // regions and the rule of its selectors, see SolverParam::block_schwarz_dd):
+        // the cycle inverts the operator restricted to its region_out, and that piece
+        // is the same in every step (a mask names one region set, so there is nothing
+        // to alternate between, unlike the time regions of a multiplicative cycle)
+        cycle_dd = param.block_schwarz_dd();
+      } else if (param.do_time_schwarz()) {
         const DDTimeCase regions = param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ ?
           DDTimeCase::even_odd :
           static_cast<DDTimeCase>(param.schwarz_blocks);
         cycle_dd = param.time_schwarz_dd(regions);
       } else {
+        // The block sizes are only described by the fields this solver created for
+        // itself (see create), so they are taken from one of those.
+        cycle_dd = Ar[0].DD();
+        cycle_dd.set(DD::reset);
         cycle_dd.set(DD::red_black_type, DD::no_block_hopping);
         if (param.schwarz_type == QUDA_MULTIPLICATIVE_SCHWARZ || param.schwarz_blocks != 2)
           cycle_dd.set(DD::red_active);
@@ -170,12 +188,27 @@ namespace quda
         commGlobalReductionPush(param.global_reduction); // use local reductions for DD solver
 
         if (param.do_block_schwarz()) {
-          // a positive time block size selects the time-based decomposition (the
-          // active/frozen pattern in the time direction, see DDTime), otherwise
-          // the red-black block decomposition is used
+          // The decomposition of the step: the 4D block mask of the interface (the
+          // same piece at every step, see cycle_dd above), a positive time block size
+          // selects the time-based decomposition (the active/frozen pattern in the
+          // time direction, see DDTime), otherwise the red-black block decomposition
+          // is used (whose colour alternates for multiplicative Schwarz)
           const bool time_dd = param.do_time_schwarz();
 
-          if (time_dd) {
+          if (param.do_mask_schwarz()) {
+            // A mask names the one piece the solve acts on (see
+            // SolverParam::block_schwarz_dd), so the decomposition of the step is the
+            // one of the cycle: the end of a step takes it off Ar and r_sloppy again
+            // (see below), so it is reattached here like the decompositions of the
+            // other two branches.  Unlike those it is the same region set at both
+            // ends of the step, so the alternation of a multiplicative cycle (and the
+            // restrictions on it, e.g. the even number of steps) does not apply.
+            const DDParam dd = param.block_schwarz_dd();
+            for (auto i = 0u; i < b.size(); i++) {
+              (Ar[i]).DD(dd);
+              (r_sloppy[i]).DD(dd);
+            }
+          } else if (time_dd) {
             // the time regions are inverted alternately for multiplicative
             // Schwarz (mirroring the red/black alternation below), which needs
             // the two independent regions, i.e. the even and the odd one (the

@@ -1,8 +1,17 @@
 #pragma once
 
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <vector>
 
 #include <quda.h>
+
+// The header uses the fixed-size array (DDParam::flags and the block sizes), the
+// printfQuda/errorQuda of the library and the DECLARE_ENUM macro, so it includes
+// them itself rather than relying on the order its includers use them in.
+#include <array.h>
+#include <util_quda.h>
 
 #include "declare_enum.h"
 
@@ -10,8 +19,10 @@
    @file domain_decomposition.h
    @brief The domain decomposition (DD) of the lattice: DDParam, the DD flags, the
    helpers used by the DD-aware operators and by the block-Schwarz solvers of the
-   GCR, CA-GCR and MR preconditioners, and the conversion of the decomposition as
-   the public interface describes it (QudaDDParam, see QudaInvertParam::dd).
+   GCR, CA-GCR and MR preconditioners, the 4D block mask (DDMask, DDRegionPattern,
+   build_dd_block_mask, see doc/DD4D_Schur_complement_plan.md) and the conversion
+   of the decomposition as the public interface describes it (QudaDDParam, see
+   QudaInvertParam::dd).
 
    See @ref domain_decomposition for the user-facing documentation.
 */
@@ -74,6 +85,546 @@ namespace quda
                all,        // 5: all time slices (the basic variant, which has T1 = 0)
   );
 
+  // ---------------------------------------------------------------------------
+  // The 4D block mask: the region of every block of the coarse grid as an
+  // explicit per-block label.  This is "the mask layer" of the 4D
+  // Schur-complement decomposition (doc/DD4D_Schur_complement_plan.md, §3): it
+  // generalises the functional 2-valued label of DDRedBlack (the parity of the
+  // block indices) and the time-slice pattern of DDTime (see
+  // domain_decomposition_helper.cuh) to arbitrarily many regions of whole 4D
+  // blocks, which the operators, the projectors and the block-Schwarz solvers of
+  // the Schur complement are built from.
+  // ---------------------------------------------------------------------------
+
+  /// The number of regions a DDMask can hold: its per-block label is a uint8_t
+  /// (§3.2 of the plan, K <= 256).
+  constexpr int DD_MASK_MAX_REGIONS = 256;
+
+  /// The number of labels the regular pattern of §3.4 uses: the two active
+  /// species and the frozen blocks between them.
+  constexpr int DD_REGION_LABELS = 3;
+
+  /// The number of regions a QudaDDParam names at most (§4.2 of the plan): its
+  /// region_in/region_out pair is a 32-bit mask, one bit per region, while a
+  /// DDMask itself holds up to DD_MASK_MAX_REGIONS regions (the patterns of the
+  /// host builder use DD_REGION_LABELS of them).
+  constexpr int DD_MAX_INTERFACE_REGIONS = 32;
+
+  /**
+     @brief The level of the pattern a DDRegionPattern describes (§3.4 of the
+     plan).
+
+     Both levels label the same three regions; they differ in how the two active
+     species are derived from the coarse grid: level 1 labels the two active
+     windows of the alternation itself (the even and the odd region of the
+     DDTime-like pattern), level 2 labels the two colours of the checkerboard the
+     active blocks form (the same checkerboard DDRedBlack builds).
+  */
+  enum class DDRegionLevel : int {
+    level1 = 1, ///< e/o/f: the two active windows of the pattern and the frozen blocks between them
+    level2 = 2, ///< r/b/w: one active region of level 1, its blocks split by the coarse checkerboard
+  };
+
+  /// @brief The level @a level as a string (the names the plan uses)
+  inline std::string to_string(DDRegionLevel level)
+  {
+    switch (level) {
+    case DDRegionLevel::level1: return "level1";
+    case DDRegionLevel::level2: return "level2";
+    }
+    return "unknown";
+  }
+
+  /**
+     @brief The label of one region of a DDRegionPattern, i.e. the value a DDMask
+     carries per block and the site test of the kernels reads (§3.2/§3.3 of the
+     plan).
+
+     The two levels name the same three regions differently (§3.4/§3.6): level 1
+     calls the two active windows of its pattern even and odd and the frozen
+     blocks between them frozen (e/o/f), level 2 calls the two checkerboard
+     colours of its active blocks red and blue and the frozen blocks white
+     (r/b/w).  The regions of level 2 are therefore the relabelling of the level-1
+     ones inside one active region, which is all to_string() can report.
+
+     This is not a DECLARE_ENUM: the label is stored per block as a uint8_t (see
+     DDMask), so its underlying type is the storage type and K <= 256.
+  */
+  enum class DDRegionLabel : uint8_t {
+    even = 0,   ///< level 1: e — level 2: red (r)
+    odd = 1,    ///< level 1: o — level 2: blue (b)
+    frozen = 2, ///< level 1: f — level 2: white (w)
+  };
+
+  /// @brief The label @a label as a string (the level-1 names, see DDRegionLabel)
+  inline std::string to_string(DDRegionLabel label)
+  {
+    switch (label) {
+    case DDRegionLabel::even: return "even";
+    case DDRegionLabel::odd: return "odd";
+    case DDRegionLabel::frozen: return "frozen";
+    }
+    return "unknown";
+  }
+
+  /**
+     @brief The hop rule of an operator piece of a block mask (§3.6 of the plan):
+     which hops of the lattice contribute to the action of the piece on its region.
+
+     Every piece is a triple (mask_in, mask_out, hop rule), i.e. the regions it
+     reads (DDParam::region_in), the regions it writes (DDParam::region_out) and
+     the rule below.  Which hops the rule keeps is evaluated by the site test of
+     the piece (DDBlockMask::doHopping); the sites outside of the regions a piece
+     writes are zeroed whatever the rule is (DDBlockMask::isZero).
+  */
+  enum class DDHopRule {
+    /// every hop contributes: the piece acts on the whole lattice.  This is the
+    /// undecomposed (full) operator, which is what a field without a mask carries
+    all,
+    /// a hop contributes iff both of its ends lie in the same region, which has to
+    /// be one of the regions the piece acts on: the block-local (Schwarz) piece,
+    /// whose regions are independent (D_ee, D_ff, ... of §3.6).  This is the
+    /// generalisation of DDRedBlack::doHopping with the hopping between the blocks
+    /// switched off
+    within_region,
+    /// a hop contributes iff the end it reads lies in region_in and the end it
+    /// writes lies in region_out: the one-sided hop D_XY of §3.6 (e.g. D_ef, the
+    /// hop from the frozen blocks into the even ones)
+    in_to_out,
+    /// no hop contributes: the piece is a pure projector, i.e. only isZero acts
+    none,
+    /// the number of rules (for iterating over all of them)
+    size
+  };
+
+  /// @brief The hop rule @a rule as a string
+  inline std::string to_string(DDHopRule rule)
+  {
+    switch (rule) {
+    case DDHopRule::all: return "all";
+    case DDHopRule::within_region: return "within_region";
+    case DDHopRule::in_to_out: return "in_to_out";
+    case DDHopRule::none: return "none";
+    case DDHopRule::size: break;
+    }
+    return "unknown";
+  }
+
+  /**
+     @brief A set of regions of a block mask: which regions of the coarse grid an
+     operator piece reads resp. writes (its mask_in resp. mask_out).
+
+     A region is a label of the mask (see DDMask and DDRegionLabel), i.e. a value
+     in [0, K).  The set is stored as a bitset of DD_MASK_MAX_REGIONS bits, so that
+     an argument struct can carry one by value: the site test of a piece is copied
+     to the device (see DDBlockMask) and has to stay trivially copyable, which is
+     why the set has no storage of its own beyond the bitset.
+
+     A set that holds no region is empty (see empty).  Only labels of the mask a
+     piece belongs to are meaningful: a label beyond K selects a region the mask
+     does not label, which the piece never matches (DDParam::check rejects such a
+     selector).
+  */
+  struct DDRegionSet {
+    /// The words of the bitset: DD_MASK_MAX_REGIONS bits (a multiple of 64)
+    static constexpr int n_words = DD_MASK_MAX_REGIONS / 64;
+
+    uint64_t word[n_words] = {};
+
+    DDRegionSet() = default;
+
+    /// @param[in] region Region to hold
+    /// @return The set that holds the single region @a region (the mask_in ==
+    /// mask_out set of a block-local piece)
+    static constexpr DDRegionSet of(int region)
+    {
+      DDRegionSet set;
+      set.insert(region);
+      return set;
+    }
+
+    /// @brief Adds @a region to the set (a region outside of [0, DD_MASK_MAX_REGIONS) is ignored)
+    constexpr void insert(int region)
+    {
+      if (region >= 0 && region < DD_MASK_MAX_REGIONS) word[region / 64] |= uint64_t(1) << (region % 64);
+    }
+
+    /// @brief Removes @a region from the set
+    constexpr void erase(int region)
+    {
+      if (region >= 0 && region < DD_MASK_MAX_REGIONS) word[region / 64] &= ~(uint64_t(1) << (region % 64));
+    }
+
+    /// @param[in] region Region to test
+    /// @return Whether @a region is one of the regions of the set
+    constexpr bool contains(int region) const
+    {
+      return region >= 0 && region < DD_MASK_MAX_REGIONS && ((word[region / 64] >> (region % 64)) & uint64_t(1));
+    }
+
+    /// @return Whether the set holds no region
+    constexpr bool empty() const
+    {
+      for (int i = 0; i < n_words; i++)
+        if (word[i]) return false;
+      return true;
+    }
+
+    /// @return The number of regions of the set
+    constexpr int count() const
+    {
+      int n = 0;
+      for (int i = 0; i < n_words; i++) {
+        uint64_t w = word[i];
+        while (w) {
+          n += static_cast<int>(w & uint64_t(1));
+          w >>= 1;
+        }
+      }
+      return n;
+    }
+
+    /// @param[in] count Number of regions of the mask the set has to belong to
+    /// @return Whether every region of the set is in [0, @a count)
+    constexpr bool within(int count) const
+    {
+      for (int region = count; region < DD_MASK_MAX_REGIONS; region++)
+        if (contains(region)) return false;
+      return true;
+    }
+
+    constexpr bool operator==(const DDRegionSet &other) const
+    {
+      for (int i = 0; i < n_words; i++)
+        if (word[i] != other.word[i]) return false;
+      return true;
+    }
+
+    constexpr bool operator!=(const DDRegionSet &other) const { return !(*this == other); }
+
+    /// @return The set as a string, e.g. "{0 (even), 2 (frozen)}"
+    std::string str() const
+    {
+      std::string out = "{";
+      bool first = true;
+      for (int region = 0; region < DD_MASK_MAX_REGIONS; region++) {
+        if (!contains(region)) continue;
+        if (!first) out += ", ";
+        first = false;
+        out += std::to_string(region);
+        // the first three labels are the level-1 regions of the regular pattern
+        if (region <= static_cast<int>(DDRegionLabel::frozen))
+          out += " (" + to_string(static_cast<DDRegionLabel>(region)) + ")";
+      }
+      return out + "}";
+    }
+  };
+
+  /**
+     @brief The pattern a 4D block mask is built from: the geometry of the coarse
+     grid and the alternation of active and frozen windows, which
+     build_dd_block_mask() turns into the explicit per-block labels of a DDMask
+     (§3.4 of the plan).
+
+     The (global) lattice @a gDim is tiled into uniform 4D blocks of size
+     @a block_dim — the same block sizes the red-black block decomposition uses —
+     so that the coarse grid of blocks has nb[d] = gDim[d]/block_dim[d] blocks per
+     direction (1 if the direction is not cut, i.e. block_dim[d] = 0).  The blocks
+     are labelled by the alternation
+
+       [ even l_active ][ frozen l_frozen ][ odd l_active ][ frozen l_frozen ]
+
+     along the coarse index
+
+       s(b) = sum_d (b_d - offset[d]),
+
+     i.e. the generalisation of the DDTime pattern [ even T0 ][ frozen T1 ][ odd
+     T0 ][ frozen T1 ] to whole blocks of any of the four directions, with the
+     period P = 2*(l_active + l_frozen) of the alternation and a per-direction
+     offset (the coarse block the pattern starts at, the analogue of
+     DDParam::time_offset).  The coarse index is the parity argument of the
+     red-black decomposition: for l_active = 1 and l_frozen = 0 (no frozen region,
+     period 2) the alternation labels every block by that parity alone, which is
+     exactly DDRedBlack::block_parity.
+
+     The level selects the two active species of the pattern: level 1 labels the
+     two active windows of the alternation (even = the first window, odd = the
+     second), level 2 splits the active blocks by the parity
+
+       parity(b) = (sum_d b_d) % 2
+
+     of the coarse block itself (§3.4: the same checkerboard reused on the active
+     sub-grid), the frozen blocks being the ones the alternation leaves out.  A
+     pattern without a frozen window (l_frozen = 0) has the two species and no
+     frozen blocks, i.e. it labels the whole coarse grid with K = 2 regions.
+
+     Only the four lattice directions can be cut (a block mask labels a 4D coarse
+     grid): block_dim[d] has to be zero for d >= 4, which build_dd_block_labels()
+     validates.
+
+     The coarse grid has to close over the (anti-)periodic boundary: the period of
+     the alternation must divide the number of blocks of every cut direction
+     (nb[d] % P == 0, which implies that nb[d] is even, see §3.4).  It is the same
+     condition the time-based DD applies to its pattern
+     (global_t % 2*(T0 + T1) == 0, see DDParam::check): the label of a block is a
+     function of its global coordinates, so the pattern has to repeat consistently
+     around the boundary, otherwise the alternation has a phase jump there.
+  */
+  struct DDRegionPattern {
+    int gDim[QUDA_MAX_DIM] = {};      // the global extent per direction (the lattice the pattern tiles)
+    int block_dim[QUDA_MAX_DIM] = {}; // the block size per direction (0 = direction not cut)
+    int offset[QUDA_MAX_DIM] = {};    // the coarse block the pattern starts at, per direction
+    int l_active = 1;                 // the width of an active window, in coarse blocks
+    int l_frozen = 0;                 // the width of a frozen window, in coarse blocks
+    DDRegionLevel level = DDRegionLevel::level1; // what the two active species are derived from
+
+    // Prints the pattern
+    void print() const
+    {
+      printfQuda("Printing DDRegionPattern (%s)\n", to_string(level).c_str());
+      for (int d = 0; d < QUDA_MAX_DIM; d++)
+        printfQuda("gDim[%d] = %d, block_dim[%d] = %d, offset[%d] = %d\n", d, gDim[d], d, block_dim[d], d, offset[d]);
+      printfQuda("l_active = %d, l_frozen = %d, period = %d\n", l_active, l_frozen, 2 * (l_active + l_frozen));
+    }
+  };
+
+  /// The device copy of the label array of a DDMask is a device_vector (see
+  /// device_vector.h).  It is only declared here: the header of the decomposition
+  /// is included by every translation unit of the library (device code included),
+  /// so it must not pull in the allocation helpers of the library, and only the
+  /// builder (lib/domain_decomposition_mask.cpp) constructs one.
+  template <class real> class device_vector;
+
+  /**
+     @brief The packed index of the block (b0..b3) of a coarse grid with @a nb
+     blocks per direction, with x the fastest varying direction.
+
+     This is the linearisation the label array of a DDMask uses; it is the same
+     order the lattice uses, and the accumulation order of
+     DDRedBlack::block_parity, so the two agree on the degenerate two-region case
+     (§3.2 of the plan).
+
+     @param[in] block The block index per direction
+     @param[in] nb The number of blocks per direction (1 for a direction the
+                   pattern does not cut)
+     @return The index of the block, in [0, prod nb)
+  */
+  constexpr int dd_block_index(const int block[QUDA_MAX_DIM], const int nb[QUDA_MAX_DIM])
+  {
+    int index = 0;
+    for (int d = QUDA_MAX_DIM - 1; d >= 0; d--) index = index * nb[d] + block[d];
+    return index;
+  }
+
+  /**
+     @brief The mask of the 4D DD: the region of every block of the coarse grid,
+     as an explicit per-block label (§3.2 of the plan).
+
+     The mask is a *value member* of the decomposition that uses it (DDParam),
+     since a decomposition is copied by value into every field: the label storage
+     is therefore owned here, through two shared owners — the host master copy
+     (host_label, which is what the host-side lookups and the comparison read) and
+     the device copy the kernels read (label, see the site test of §3.3).  The
+     storage is immutable once the mask has been built, so the copies share it and
+     copying a decomposition stays cheap (an internal owner is explicitly allowed
+     by §3.2/§7 of the plan).
+
+     A mask that is not in use (a QUDA_DD_NO request, or one of the other DD
+     types) is empty: K = 0 and no label storage, i.e. every accessor reports "no
+     mask" (see empty).  K is the number of regions the label array stores values
+     of, i.e. a label is in [0, K) with K <= DD_MASK_MAX_REGIONS.
+  */
+  struct DDMask {
+
+    int block_dim[QUDA_MAX_DIM] = {}; // the block size per direction (0 = direction not cut)
+    int nb[QUDA_MAX_DIM] = {};        // the number of blocks per direction (1 if the direction is not cut)
+    int nblocks = 0;                  // the number of blocks of the coarse grid, prod nb[d]
+    int K = 0;                        // the number of regions of the mask (0 if it is not in use)
+
+    /// The label of every block of the coarse grid, in dd_block_index() order, on
+    /// the host: the master copy of the mask
+    std::shared_ptr<std::vector<uint8_t>> host_label;
+
+    /// The device copy of host_label, which the site test of the kernels reads
+    std::shared_ptr<device_vector<uint8_t>> label;
+
+    // The label storage is shared and immutable, so the implicit copy and move of
+    // the two owners is what the by-value copies of a decomposition need; they are
+    // stated explicitly because the tune key of the operators is built from a
+    // decomposition and has to stay stable (see operator==)
+    DDMask() = default;
+    DDMask(const DDMask &) = default;
+    DDMask(DDMask &&) = default;
+    DDMask &operator=(const DDMask &) = default;
+    DDMask &operator=(DDMask &&) = default;
+    ~DDMask() = default;
+
+    /// @return Whether this is a mask that is not in use (no label storage)
+    bool empty() const { return nblocks <= 0 || !host_label || !label; }
+
+    /// @return The number of regions of the mask (0 if it is not in use)
+    int region_count() const { return K; }
+
+    /// @return The number of blocks of the coarse grid the mask labels
+    int size() const { return nblocks; }
+
+    /// @param[in] d Direction
+    /// @return The block size of direction @a d (0 if the direction is not cut)
+    int block_size(int d) const { return block_dim[d]; }
+
+    /// @param[in] d Direction
+    /// @return The number of blocks of direction @a d (1 if the direction is not cut)
+    int blocks(int d) const { return nb[d]; }
+
+    // Prints the mask
+    void print() const
+    {
+      if (empty()) {
+        printfQuda("Block mask not in use\n");
+        return;
+      }
+      printfQuda("Printing DDMask: %d regions, %d blocks\n", K, nblocks);
+      for (int d = 0; d < QUDA_MAX_DIM; d++)
+        printfQuda("block_dim[%d] = %d, nb[%d] = %d\n", d, block_dim[d], d, nb[d]);
+    }
+
+    /**
+       @brief The packed index of the block @a block of the coarse grid
+       (see dd_block_index)
+
+       @param[in] block The block index per direction
+       @return The index of the block, in [0, size())
+    */
+    int block_index(const int block[QUDA_MAX_DIM]) const { return dd_block_index(block, nb); }
+
+    /**
+       @brief The label of the block of the coarse grid with the packed index
+       @a index.
+
+       This is the host-side lookup: it reads the host master copy of the label
+       array, so it neither needs a device nor synchronises with one (the hot path
+       is the site test of the kernels, which reads the device copy, see §3.3).
+
+       @param[in] index The index of the block, in [0, size())
+       @return The region of the block (a DDRegionLabel value, < K)
+    */
+    uint8_t label_at(int index) const
+    {
+      if (index < 0 || index >= nblocks) errorQuda("Block index %d is out of range [0, %d)", index, nblocks);
+      return (*host_label)[index];
+    }
+
+    /**
+       @brief The region of the block @a block of the coarse grid, i.e. the label
+       region_of() of the site test evaluates for the sites of that block (§3.3 of
+       the plan).
+
+       @param[in] block The block index per direction (a direction the pattern does
+                        not cut has a zero entry)
+       @return The region of the block (a DDRegionLabel value, < K)
+    */
+    uint8_t region_of(const int block[QUDA_MAX_DIM]) const { return label_at(dd_block_index(block, nb)); }
+
+    /// @return The label array of the mask on the host (empty if it is not in use)
+    std::vector<uint8_t> to_host() const { return empty() ? std::vector<uint8_t>() : *host_label; }
+
+    /**
+       @brief The device copy of the label array, i.e. the pointer the site test of
+       the kernels reads (DDBlockMask::region_of), or nullptr if the mask is not in
+       use.
+
+       This is what an argument struct takes over, so it is a raw pointer (the
+       structs are copied to the device and have to stay trivially copyable).  The
+       definition is out of line (lib/domain_decomposition_mask.cpp), because it
+       needs the definition of the device copy (device_vector), which this header
+       must not pull into every translation unit of the library (see above).
+
+       @return The device copy of the label array, or nullptr
+    */
+    const uint8_t *device_label() const;
+
+    /**
+       @brief Whether @a other is the same mask: the geometry and the label array,
+       compared by value.
+
+       Copying a decomposition shares the label storage, but a mask rebuilt from
+       the same pattern has to compare equal as well, since the tune key of the
+       operators is built from the decomposition (see §3.2/§7 of the plan).
+
+       @param[in] other The mask to compare with
+       @return true if the two masks describe the same decomposition
+    */
+    bool operator==(const DDMask &other) const
+    {
+      if (empty() || other.empty()) return empty() == other.empty();
+      if (nblocks != other.nblocks || K != other.K) return false;
+      for (int d = 0; d < QUDA_MAX_DIM; d++)
+        if (block_dim[d] != other.block_dim[d] || nb[d] != other.nb[d]) return false;
+      return *host_label == *other.host_label;
+    }
+
+    bool operator!=(const DDMask &other) const { return !(*this == other); }
+
+    /**
+       @brief A mask with the given label array.
+
+       This is how a mask that is not built from a regular pattern is made, and how
+       the labels the public interface hands over are taken over (§4.2 of the plan:
+       the array is copied, so the caller's one only has to live for the duration of
+       the call).  The device copy is allocated here, i.e. the device has to be
+       initialised when this is called.
+
+       @param[in] K The number of regions, in [1, DD_MASK_MAX_REGIONS]
+       @param[in] block_dim The block size per direction (0 = the direction is not cut)
+       @param[in] nb The number of blocks per direction (1 if the direction is not cut)
+       @param[in] host_label The label of every block of the coarse grid, in
+                             dd_block_index() order, with prod nb[d] entries, each
+                             of them a region (< K)
+       @return The mask
+    */
+    static DDMask from_labels(int K, const int block_dim[QUDA_MAX_DIM], const int nb[QUDA_MAX_DIM],
+                              const uint8_t *host_label);
+  };
+
+  /**
+     @brief The label array of the pattern @a p, i.e. the host-side geometry of a
+     4D block mask (§3.4 of the plan), without a device.
+
+     Every block of the coarse grid is labelled by the alternation of the pattern
+     (see DDRegionPattern): the block is in the *even window* if its position in
+     the pattern is in [0, l_active), in a *frozen window* if it is in [l_active,
+     l_active + l_frozen) or in [2*l_active + l_frozen, 2*(l_active + l_frozen)),
+     and in the *odd window* if it is in [l_active + l_frozen, 2*l_active +
+     l_frozen).  The level selects what the two active windows are labelled with
+     (the windows themselves for level 1, the checkerboard of the coarse grid for
+     level 2), and a pattern without a frozen window labels every block with one of
+     its two active species (K = 2).
+
+     The pattern is validated here and errorQuda is called if it does not describe
+     a mask: no cut direction (every block_dim entry is zero), a block size that is
+     negative, that cuts a direction beyond t (block_dim[d] != 0 for d >= 4) or
+     that does not divide the extent of its direction, and a period that does not
+     divide the number of blocks of a cut direction, i.e. a pattern that does not
+     close over the periodic boundary (see DDRegionPattern).
+
+     @param[in] p The pattern
+     @return The label of every block, in dd_block_index() order (prod nb[d]
+             entries, each of them < K)
+  */
+  std::vector<uint8_t> build_dd_block_labels(const DDRegionPattern &p);
+
+  /**
+     @brief The mask of the pattern @a p: build_dd_block_labels together with the
+     device copy of the label array that the kernels read.
+
+     The device copy is allocated here, i.e. the device has to be initialised when
+     this is called.
+
+     @param[in] p The pattern
+     @return The mask (its labels are the ones of build_dd_block_labels)
+  */
+  DDMask build_dd_block_mask(const DDRegionPattern &p);
+
   // Params for domain decompation
   struct DDParam {
 
@@ -101,6 +652,21 @@ namespace quda
     // (see time_schwarz_dd_param) and DDTime turns it into the active/frozen
     // region flags of the pattern.
     DDTimeCase time_case = DDTimeCase::all;
+
+    // Additional parameters of the 4D block mask (ignored by the other types).
+    // The mask labels every block of the coarse grid of the decomposition (see
+    // DDMask, and build_dd_block_mask for how a regular pattern is turned into
+    // it); the three selectors below describe the operator piece of §3.6 that
+    // acts on it, i.e. which regions of the mask the piece reads (region_in, its
+    // mask_in) and writes (region_out, its mask_out) and which of the hops of the
+    // lattice contribute (hop, see DDHopRule).  A decomposition whose type is not
+    // QUDA_DD_BLOCK_MASK keeps the mask empty, in which case the selectors are
+    // ignored (a field without a mask is the full operator, i.e. no site is zero
+    // and every hop contributes).
+    DDMask mask;                              // the region of every block of the coarse grid
+    DDRegionSet region_in;                    // the regions the piece reads
+    DDRegionSet region_out;                   // the regions the piece writes
+    DDHopRule hop = DDHopRule::within_region; // the hop rule of the piece
 
     // Default constructor
     DDParam() = default;
@@ -168,6 +734,7 @@ namespace quda
       case QUDA_DD_RED_BLACK: type_str = "red_black"; break;
       case QUDA_DD_TIME_BASIC: type_str = "time_basic"; break;
       case QUDA_DD_TIME_EVEN_ODD: type_str = "time_even_odd"; break;
+      case QUDA_DD_BLOCK_MASK: type_str = "block_mask"; break;
       case QUDA_DD_INVALID: type_str = "invalid"; break;
       }
       printfQuda("type = %d (%s)\n", type, type_str);
@@ -177,6 +744,11 @@ namespace quda
       if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
         printfQuda("time_case = %d (%s), T0 = %d, T1 = %d, time_offset = %d\n", static_cast<int>(time_case),
                    to_string(time_case).c_str(), block_dim[DD_TIME_DIM], time_frozen_width, time_offset);
+      if (type == QUDA_DD_BLOCK_MASK) {
+        printfQuda("hop = %s, region_in = %s, region_out = %s\n", to_string(hop).c_str(), region_in.str().c_str(),
+                   region_out.str().c_str());
+        mask.print();
+      }
     }
 
     // Checks if this matches to given DDParam
@@ -264,6 +836,67 @@ namespace quda
                          block_dim[i]);
             return false;
           }
+        }
+      } else if (type == QUDA_DD_BLOCK_MASK) {
+        // The 4D block mask: the label array of the mask describes the coarse grid
+        // of the decomposition (a decomposition of this type without a mask has no
+        // regions, i.e. nothing to act on) and the block sizes of the
+        // decomposition have to tile the lattice with the same grid.  A direction
+        // with a positive block size is cut into gDim[d]/block_dim[d] blocks,
+        // while one with a zero block size is a single block of the whole extent
+        // (the convention the red-black DD uses as well, see DDRegionPattern); the
+        // mask labels the four lattice directions only.
+        if (mask.empty()) {
+          if (verbose) printfQuda("the block mask of the decomposition is empty (its label array is missing)\n");
+          return false;
+        }
+        for (int i = 0; i < QUDA_MAX_DIM; i++) {
+          if (block_dim[i] < 0) {
+            if (verbose) printfQuda("block_dim[%d] = %d is negative\n", i, block_dim[i]);
+            return false;
+          }
+          if (i >= 4 && block_dim[i] != 0) {
+            if (verbose)
+              printfQuda("block_dim[%d] = %d has to be zero (a block mask labels a 4D coarse grid)\n", i, block_dim[i]);
+            return false;
+          }
+          // the number of blocks the block size and the lattice make (1 for a
+          // direction that is not cut, i.e. a single block of the whole extent)
+          if (i < 4 && block_dim[i] > 0) {
+            const int globalDim = comm_dim(i) * field.full_dim(i);
+            if (globalDim % block_dim[i] != 0) {
+              if (verbose) printfQuda("block_dim[%d] = %d does not divide %d \n", i, block_dim[i], globalDim);
+              return false;
+            }
+            if (mask.blocks(i) != globalDim / block_dim[i]) {
+              if (verbose)
+                printfQuda("the mask has nb[%d] = %d blocks while block_dim[%d] = %d makes %d \n", i, mask.blocks(i), i,
+                           block_dim[i], globalDim / block_dim[i]);
+              return false;
+            }
+          } else if (mask.blocks(i) != 1) {
+            if (verbose)
+              printfQuda("the direction %d is not cut, so the mask has to hold a single block (nb[%d] = %d) \n", i, i,
+                         mask.blocks(i));
+            return false;
+          }
+        }
+        // the selectors of the piece can only name regions the mask labels
+        if (!region_in.within(mask.region_count()) || !region_out.within(mask.region_count())) {
+          if (verbose)
+            printfQuda("the region selectors (%s and %s) can only name the %d regions of the mask\n",
+                       region_in.str().c_str(), region_out.str().c_str(), mask.region_count());
+          return false;
+        }
+        // a piece that keeps hops needs the regions to hop between: which of the
+        // two sets it reads from is what the rule says (see DDHopRule)
+        if (hop != DDHopRule::all && region_out.empty()) {
+          if (verbose) printfQuda("the hop rule %s needs a region_out \n", to_string(hop).c_str());
+          return false;
+        }
+        if (hop == DDHopRule::in_to_out && region_in.empty()) {
+          if (verbose) printfQuda("the hopping from region_in into region_out needs a region_in \n");
+          return false;
         }
       }
 
@@ -365,6 +998,18 @@ namespace quda
         return 0.5 * colours;
       }
 
+      if (type == QUDA_DD_BLOCK_MASK) {
+        // the active domain of a piece is the union of the blocks it writes
+        // (region_out): every block holds the same number of sites, so the
+        // fraction of the sites is the fraction of the blocks.  The labels of the
+        // mask are read on the host (an empty mask keeps the whole lattice).
+        if (mask.empty()) return 1.0;
+        int active = 0;
+        for (int b = 0; b < mask.size(); b++)
+          if (region_out.contains(mask.label_at(b))) active++;
+        return static_cast<double>(active) / mask.size();
+      }
+
       return 1.0; // no decomposition
     }
 
@@ -391,6 +1036,11 @@ namespace quda
       if (is(DD::no_spatial_hopping)) return true; // the spatial hopping is off
 
       if (type == QUDA_DD_RED_BLACK) return is(DD::no_block_hopping) || active_fraction() < 1.0;
+
+      // the block mask keeps every hop only for the full operator (HOP_ALL, e.g.
+      // a field without a mask); every other rule drops at least the hops that
+      // would leave the regions of the piece (see DDHopRule and doHopping)
+      if (type == QUDA_DD_BLOCK_MASK) return hop != DDHopRule::all;
 
       // the time-based DD (and a decomposition that is not in use, whose fraction
       // is 1) drops a hop iff a time slice is inactive
@@ -444,6 +1094,22 @@ namespace quda
             printfQuda("time case %s != %s\n", to_string(time_case).c_str(), to_string(dd.time_case).c_str());
           return false;
         }
+      } else if (type == QUDA_DD_BLOCK_MASK) {
+        // The block sizes and the label array of the mask describe the coarse grid
+        // the piece acts on: two masks that label it differently are different
+        // decompositions (the region selectors of the piece are not compared here,
+        // just as the active block colours of the red-black DD are not: they pick
+        // the active domain of one operation, which its callers check, see updateDD
+        // of the BLAS).
+        for (int i = 0; i < QUDA_MAX_DIM; i++)
+          if (block_dim[i] != dd.block_dim[i]) {
+            if (verbose) printfQuda("block_dim[%d] = %d != %d \n", i, block_dim[i], dd.block_dim[i]);
+            return false;
+          }
+        if (!(mask == dd.mask)) {
+          if (verbose) printfQuda("the masks of the two decompositions do not match\n");
+          return false;
+        }
       }
 
       return true;
@@ -463,13 +1129,24 @@ namespace quda
         if (flags[i] != dd.flags[i]) return false;
 
       // checking block_dim matches when needed
-      if (type == QUDA_DD_RED_BLACK || type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
+      if (type == QUDA_DD_RED_BLACK || type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD
+          || type == QUDA_DD_BLOCK_MASK)
         for (int i = 0; i < QUDA_MAX_DIM; i++)
           if (block_dim[i] != dd.block_dim[i]) return false;
 
       // checking the additional time-based DD parameters matches when needed
       if (type == QUDA_DD_TIME_BASIC || type == QUDA_DD_TIME_EVEN_ODD)
         if (time_frozen_width != dd.time_frozen_width || time_offset != dd.time_offset || time_case != dd.time_case)
+          return false;
+
+      // checking the mask and the region selectors of a block mask matches when
+      // needed: the tune key of the operators is built from a decomposition, so
+      // two pieces that act on different regions (or that keep different hops)
+      // must not compare equal.  The mask is compared by value (see
+      // DDMask::operator==), so a mask rebuilt from the same pattern compares
+      // equal to the stored one.
+      if (type == QUDA_DD_BLOCK_MASK)
+        if (!(mask == dd.mask) || region_in != dd.region_in || region_out != dd.region_out || hop != dd.hop)
           return false;
 
       return true;
@@ -577,8 +1254,74 @@ namespace quda
   {
     if (dd.type == QUDA_DD_NO) return; // no decomposition: the other members are ignored
 
-    if (dd.type != QUDA_DD_RED_BLACK && dd.type != QUDA_DD_TIME_BASIC && dd.type != QUDA_DD_TIME_EVEN_ODD)
+    if (dd.type != QUDA_DD_RED_BLACK && dd.type != QUDA_DD_TIME_BASIC && dd.type != QUDA_DD_TIME_EVEN_ODD
+        && dd.type != QUDA_DD_BLOCK_MASK)
       errorQuda("Invalid domain decomposition type %d (see QudaDDType)", static_cast<int>(dd.type));
+
+    if (dd.type == QUDA_DD_BLOCK_MASK) {
+      // The 4D block mask carries the label array of its own coarse grid and the
+      // (region_in, region_out) pair of one operation (§4.2 of the plan).  The
+      // request is validated here as far as the interface can: the *length* of
+      // the label array is prod(nb[d]), with nb[d] the number of blocks a
+      // direction is cut into, which follows from the extents of the lattice the
+      // call runs on and is therefore checked where the decomposition is built
+      // (see dd_mask_from_request); DDParam::check then validates the built
+      // decomposition against the field of the call.
+      if (dd.region_label == nullptr)
+        errorQuda("A 4D block mask request needs the label array of its coarse grid (QudaDDParam::region_label): a "
+                  "zero-initialised request names none (see build_dd_block_labels)");
+      if (dd.region_count < 1 || dd.region_count > DD_MAX_INTERFACE_REGIONS)
+        errorQuda("Invalid number of regions %d of a 4D block mask (QudaDDParam::region_count must be in [1, %d]: "
+                  "region_in/region_out name a region by a bit of a 32-bit mask, while the decomposition itself holds "
+                  "up to %d regions)",
+                  dd.region_count, DD_MAX_INTERFACE_REGIONS, DD_MASK_MAX_REGIONS);
+      if (dd.no_region_hopping != QUDA_BOOLEAN_TRUE && dd.no_region_hopping != QUDA_BOOLEAN_FALSE)
+        errorQuda("Invalid QudaDDParam::no_region_hopping %d (must be QUDA_BOOLEAN_TRUE or QUDA_BOOLEAN_FALSE)",
+                  static_cast<int>(dd.no_region_hopping));
+
+      bool decomposed = false;
+      for (int i = 0; i < QUDA_MAX_DIM; i++) {
+        if (dd.block_dim[i] < 0) errorQuda("Invalid block_dim[%d] = %d (must be non-negative)", i, dd.block_dim[i]);
+        if (i >= 4 && dd.block_dim[i] != 0)
+          errorQuda("A 4D block mask labels a 4D coarse grid, so block_dim[%d] = %d has to be zero", i, dd.block_dim[i]);
+        decomposed = decomposed || dd.block_dim[i] > 0;
+      }
+      if (!decomposed) errorQuda("A 4D block mask needs a positive block size (every block_dim entry is zero)");
+
+      // The selectors are bitmasks over the regions of the mask, so a bit outside
+      // of [0, region_count) names no region: it is rejected instead of silently
+      // acting on nothing.
+      const unsigned int in = static_cast<unsigned int>(dd.region_in);
+      const unsigned int out = static_cast<unsigned int>(dd.region_out);
+      for (int r = dd.region_count; r < DD_MAX_INTERFACE_REGIONS; r++) {
+        if (((in >> r) & 1u) != 0)
+          errorQuda("QudaDDParam::region_in names the region %d, but the mask has only %d regions (a bit outside of "
+                    "[0, region_count) names no region)",
+                    r, dd.region_count);
+        if (((out >> r) & 1u) != 0)
+          errorQuda("QudaDDParam::region_out names the region %d, but the mask has only %d regions (a bit outside of "
+                    "[0, region_count) names no region)",
+                    r, dd.region_count);
+      }
+
+      // The rule of the piece: the block-local one (no_region_hopping) acts on the
+      // regions of region_out on their own, so its two sets are the same, while
+      // the coupled one keeps the hops between the sets and therefore needs both.
+      if (dd.region_out == 0)
+        errorQuda("A 4D block mask request needs the regions the piece acts on (QudaDDParam::region_out); a request "
+                  "that names none has no active domain");
+      if (dd.no_region_hopping == QUDA_BOOLEAN_TRUE) {
+        if (dd.region_in != dd.region_out)
+          errorQuda("The block-local 4D block mask (no_region_hopping) acts on one region set, so region_in and "
+                    "region_out have to name the same regions (got %d and %d); a one-sided piece sets "
+                    "no_region_hopping to QUDA_BOOLEAN_FALSE",
+                    dd.region_in, dd.region_out);
+      } else if (dd.region_in == 0) {
+        errorQuda("A 4D block mask whose hopping between the regions is kept (no_region_hopping = QUDA_BOOLEAN_FALSE) "
+                  "needs the regions the piece reads (QudaDDParam::region_in): a hop contributes iff it reads there");
+      }
+      return;
+    }
 
     if (dd.type == QUDA_DD_RED_BLACK) {
       if (dd.red_active != QUDA_BOOLEAN_TRUE && dd.black_active != QUDA_BOOLEAN_TRUE)
@@ -632,6 +1375,79 @@ namespace quda
   }
 
   /**
+     @brief The DDRegionSet of a QudaDDParam region selector, i.e. of the bitmask
+     that names the regions of a 4D block mask request (QudaDDParam::region_in /
+     region_out): bit r of @a regions is the region r of the set.
+
+     @param[in] regions Selector of the request
+     @return The set of the regions the selector names
+  */
+  inline DDRegionSet dd_region_set(int regions)
+  {
+    DDRegionSet set;
+    const unsigned int mask = static_cast<unsigned int>(regions);
+    for (int r = 0; r < DD_MAX_INTERFACE_REGIONS; r++)
+      if (((mask >> r) & 1u) != 0) set.insert(r);
+    return set;
+  }
+
+  /**
+     @brief The mask of a 4D block mask request: the DDMask handle of its label
+     array, i.e. the labels of the coarse grid together with the device copy the
+     site test of the kernels reads (§3.2 of the plan).
+
+     The coarse grid of the mask is the one the request describes: a direction
+     with a positive block size is cut into gDim[d]/block_dim[d] blocks, with
+     gDim[d] = comm_dim(d)*local_dim[d] the *global* extent of the lattice the call
+     runs on, while a zero block size is a single block of the whole extent.  The
+     request's label array has to hold prod(nb[d]) entries, which is why the
+     extent is needed here (check_dd_param validates the rest of the request, and
+     DDMask::from_labels validates the labels themselves).
+
+     The label array is *copied* — the request only borrows it (see
+     QudaDDParam::region_label) — and the device copy is allocated here, i.e. the
+     device has to be initialised when this is called.
+
+     @param[in] dd Decomposition as the interface describes it (its type has to be
+                    QUDA_DD_BLOCK_MASK)
+     @param[in] local_dim Full local extent of the lattice the call runs on (a
+                          parity field reports the full extent through
+                          ColorSpinorField::full_dim), or nullptr if it is not
+                          known
+     @return The mask of the request
+  */
+  inline DDMask dd_mask_from_request(const QudaDDParam &dd, const int local_dim[QUDA_MAX_DIM])
+  {
+    check_dd_param(dd); // validates region_label, region_count, block_dim and the selectors
+    if (dd.type != QUDA_DD_BLOCK_MASK)
+      errorQuda("A decomposition of type %d has no block mask to build (see QudaDDType)", static_cast<int>(dd.type));
+    if (local_dim == nullptr)
+      errorQuda("A 4D block mask needs the global extent of the lattice it labels: the label array of its coarse grid "
+                "holds prod(nb[d]) entries, with nb[d] = gDim[d]/block_dim[d] and gDim[d] the global extent of direction "
+                "d (see dd_param, through which the interface passes the parameters of the field of the call)");
+
+    // the number of blocks per direction: a positive block size cuts its direction
+    // into gDim[d]/block_dim[d] blocks, a zero one is a single block of the whole
+    // extent (the convention the red-black DD uses as well, see DDRegionPattern)
+    int nb[QUDA_MAX_DIM] = {};
+    for (int d = 0; d < QUDA_MAX_DIM; d++) {
+      nb[d] = 1;
+      if (dd.block_dim[d] > 0) {
+        const long global_dim = static_cast<long>(comm_dim(d)) * local_dim[d];
+        if (global_dim <= 0 || global_dim % dd.block_dim[d] != 0)
+          errorQuda("block_dim[%d] = %d does not divide the global extent %ld of direction %d (comm_dim[%d] = %d "
+                    "ranks of %d sites)",
+                    d, dd.block_dim[d], global_dim, d, d, comm_dim(d), local_dim[d]);
+        nb[d] = static_cast<int>(global_dim / dd.block_dim[d]);
+      }
+    }
+
+    // the labels are copied and their device copy is allocated here (the mask owns
+    // both, see DDMask::from_labels)
+    return DDMask::from_labels(dd.region_count, dd.block_dim, nb, dd.region_label);
+  }
+
+  /**
      @brief The DDParam of the decomposition a user requested through the
      interface (QudaDDParam, i.e. QudaInvertParam::dd).
 
@@ -640,10 +1456,20 @@ namespace quda
      the same thing (DDParam::match and DDParam::operator== compare them member by
      member).  check_dd_param() validates the request first.
 
+     A request of the 4D block mask additionally needs the extent of the lattice
+     the call runs on, since the label array of its coarse grid has prod(nb[d])
+     entries and nb[d] = gDim[d]/block_dim[d] follows from the global extent (see
+     dd_mask_from_request); every other type ignores @a local_dim.
+
      @param[in] dd Decomposition as the interface describes it
+     @param[in] local_dim Full local extent of the lattice the call runs on, i.e.
+                          the global extent is comm_dim(d)*local_dim[d] (a parity
+                          field reports the full extent through
+                          ColorSpinorField::full_dim); required for a 4D block
+                          mask, ignored by the other types
      @return The DDParam of the request (the default DDParam if none was requested)
   */
-  inline DDParam dd_param(const QudaDDParam &dd)
+  inline DDParam dd_param(const QudaDDParam &dd, const int local_dim[QUDA_MAX_DIM] = nullptr)
   {
     check_dd_param(dd);
     if (dd.type == QUDA_DD_NO) return DDParam(); // no decomposition was requested
@@ -666,6 +1492,20 @@ namespace quda
       if (dd.no_spatial_hopping == QUDA_BOOLEAN_TRUE) out.set(DD::no_spatial_hopping);
       out.time_frozen_width = dd.time_frozen_width;
       out.time_offset = dd.time_offset;
+    } else if (dd.type == QUDA_DD_BLOCK_MASK) {
+      // The piece of the request: the labels of its coarse grid (deep-copied into
+      // the mask the decomposition owns, see dd_mask_from_request) and its
+      // (region_in, region_out) pair with the rule the two ends of a hop are
+      // selected by (see QudaDDParam::no_region_hopping): the block-local rule
+      // acts on the regions of region_out on their own, while the coupled one
+      // keeps a hop iff it reads in region_in and writes in region_out.  The type
+      // is set directly: the flags of the red-black and the time-based DD select
+      // theirs, but a mask has no flag (it is described by the members below).
+      out.type = QUDA_DD_BLOCK_MASK;
+      out.mask = dd_mask_from_request(dd, local_dim);
+      out.region_in = dd_region_set(dd.region_in);
+      out.region_out = dd_region_set(dd.region_out);
+      out.hop = dd.no_region_hopping == QUDA_BOOLEAN_TRUE ? DDHopRule::within_region : DDHopRule::in_to_out;
     }
 
     return out;
