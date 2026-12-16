@@ -1957,7 +1957,7 @@ namespace quda {
             if constexpr (raw_words) {
               memcpy(&out[j], &in[j], sizeof(int32_t)); // the word encoded by per_link_encode
             } else if constexpr (bitpack) {
-              int32_t i = static_cast<int32_t>(rint(in[j] * fixedMaxValue<int32_t, real>::value));
+              int32_t i = static_cast<int32_t>(rint(in[j] * static_cast<real>(fixedMaxValue<int32_t, double>::value)));
               memcpy(&out[j], &i, sizeof(int32_t));
             } else {
               copy(out[j], in[j]);
@@ -2089,10 +2089,11 @@ namespace quda {
           combined_scale([&]() {
             if constexpr (recon == 18) {
               // QUDA_RECONSTRUCT_NO: combine fixedInvMaxValue with reconstruct.scale
-              return is_fixed ? fixedInvMaxValue<fixed_t, real>::value * reconstruct.scale : real(1.0);
+              return is_fixed ? static_cast<real>(fixedInvMaxValue<fixed_t, double>::value) * reconstruct.scale :
+                                real(1.0);
             } else {
               // Other reconstruction types: only need fixedInvMaxValue (reconstruct.scale doesn't exist)
-              return is_fixed ? fixedInvMaxValue<fixed_t, real>::value : real(1.0);
+              return is_fixed ? static_cast<real>(fixedInvMaxValue<fixed_t, double>::value) : real(1.0);
             }
           }()),
           phase_scale(isFixed<Float>::value ? fixedInvMaxValue<Float>::value * static_cast<real>(2.0) :

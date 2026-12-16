@@ -203,6 +203,11 @@ namespace quda {
     long long bytes() const { return 2 * mom.Bytes() + force.Bytes(); }
   };
 
+  /** UpdateMom for a force field without per-link scales (an alias, since the defaulted per_link parameter
+      prevents passing UpdateMom itself as a template template argument with older clang) */
+  template <typename Float, int nColor, QudaReconstructType recon>
+  using UpdateMomNative = UpdateMom<Float, nColor, recon, false>;
+
   /** UpdateMom for a force field whose links carry their own scales (GaugeField::PerLinkScale) */
   template <typename Float, int nColor, QudaReconstructType recon>
   using UpdateMomPerLink = UpdateMom<Float, nColor, recon, true>;
@@ -218,7 +223,7 @@ namespace quda {
     if (force.Reconstruct() == QUDA_RECONSTRUCT_NO && force.PerLinkScale())
       instantiate<UpdateMomPerLink, ReconstructNone>(force, mom, coeff, fname);
     else
-      instantiate<UpdateMom, ReconstructMom>(force, mom, coeff, fname);
+      instantiate<UpdateMomNative, ReconstructMom>(force, mom, coeff, fname);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

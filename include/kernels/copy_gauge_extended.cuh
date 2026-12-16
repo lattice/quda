@@ -73,7 +73,7 @@ namespace quda {
         const Matrix<complex<typename Arg::real_in_t>, Arg::nColor> in = arg.in(d, xin, parity);
         if (arg.max) {
           // orders that store fewer reals than a full matrix load only the first InOrder::length / 2 elements
-          typename Arg::real_in_t max = 0.0;
+          typename Arg::real_in_t max(0.0);
 #pragma unroll
           for (int i = 0; i < Arg::InOrder_t::length / 2; i++)
             max = fmax(max, fmax(fabs(in(i).real()), fabs(in(i).imag())));

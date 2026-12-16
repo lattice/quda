@@ -80,7 +80,7 @@ namespace quda {
   */
   template <typename Arg, typename M> __device__ __host__ inline void copy_measure(const Arg &arg, const M &m)
   {
-    typename Arg::real_in_t max = 0.0;
+    typename Arg::real_in_t max(0.0);
 #pragma unroll
     for (int i = 0; i < Arg::InOrder_t::length / 2; i++) max = fmax(max, fmax(fabs(m(i).real()), fabs(m(i).imag())));
     atomic_fetch_abs_max(arg.max, static_cast<float>(max * fabs(arg.scale)));
