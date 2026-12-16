@@ -1797,16 +1797,18 @@ namespace quda {
           return parity * (offset / Nrem) + (geom() * (M * N / Nrem) + dir) * stride;
         }
 
-        /** @brief Pointer to element idx (in N-vectors) of the main block, using 64-bit pointer arithmetic */
-        __device__ __host__ inline const store_t *main_ptr(int parity, int dir, index_t idx) const
+        /** @brief Pointer to element idx (in N-vectors) of the main block: the index is index_t, the scaling to bytes
+         * is done by the pointer arithmetic */
+        __device__ __host__ inline const void *main_ptr(int parity, int dir, index_t idx) const
         {
-          return gauge + static_cast<size_t>(main_index(parity, dir) + idx) * N;
+          return reinterpret_cast<const typename VectorType<store_t, N>::type *>(gauge) + (main_index(parity, dir) + idx);
         }
 
-        /** @brief Pointer to element idx (in Nrem-vectors) of the remainder block, using 64-bit pointer arithmetic */
-        __device__ __host__ inline const store_t *rem_ptr(int parity, int dir, index_t idx) const
+        /** @brief Pointer to element idx (in Nrem-vectors) of the remainder block */
+        __device__ __host__ inline const void *rem_ptr(int parity, int dir, index_t idx) const
         {
-          return gauge + static_cast<size_t>(rem_index(parity, dir) + idx) * Nrem;
+          return reinterpret_cast<const typename VectorType<store_t, Nrem>::type *>(gauge)
+            + (rem_index(parity, dir) + idx);
         }
 
         __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real phase = real(1.0)) const

@@ -1210,29 +1210,33 @@ namespace quda
       }
 
       /**
-         @brief Pointer to the start of the main part (64-bit pointer arithmetic)
+         @brief Pointer to the vector of the main part for block i and site x: the index is index_t, the scaling to
+         bytes is done by the pointer arithmetic
       */
-      __device__ __host__ inline const store_t *main_ptr(int parity, int i, int x) const
+      __device__ __host__ inline const void *main_ptr(int parity, int i, int x) const
       {
-        return field + static_cast<size_t>(main_index(parity) + volumeCB * i + x) * N;
+        return reinterpret_cast<const typename VectorType<store_t, N>::type *>(field)
+          + (main_index(parity) + volumeCB * i + x);
       }
 
       /**
-         @brief Pointer to the start of the remainder part (64-bit pointer arithmetic)
+         @brief Pointer to the vector of the remainder part for site x
       */
-      __device__ __host__ inline const store_t *rem_ptr(int parity, int x) const
+      __device__ __host__ inline const void *rem_ptr(int parity, int x) const
       {
-        return field + static_cast<size_t>(rem_index(parity) + x) * Nrem;
+        return reinterpret_cast<const typename VectorType<store_t, Nrem>::type *>(field) + (rem_index(parity) + x);
       }
 
       /**
-         @brief Offset (in units of norm_t) of the norms for the given parity
+         @brief Offset (in units of norm_t) of the norms for the given parity.  Only fixed-point precisions have norms.
          @param[in] parity Parity
       */
-      __device__ __host__ inline size_t norm_offset(int parity) const
+      __device__ __host__ inline index_t norm_offset(int parity) const
       {
-        return (static_cast<size_t>(volumeCB) * 2 * Nc * Ns + static_cast<size_t>(parity) * offset) * sizeof(Float)
-          / sizeof(norm_t);
+        if constexpr (isFixed<Float>::value)
+          return (volumeCB * length + parity * offset) / (sizeof(norm_t) / sizeof(Float));
+        else
+          return 0;
       }
 
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
@@ -1244,8 +1248,11 @@ namespace quda
         // all indexing is in units of vectors (or norm_t for the norms): check that this fits in index_t
         const size_t half = a.Bytes() / (2 * sizeof(Float));
         // (the parity offset is held in scalars, so it must fit as well)
-        size_t max_index = std::max(std::max(half, half * 2 / N),
-                                    isFixed<Float>::value ? a.Bytes() / sizeof(norm_t) : static_cast<size_t>(0));
+        // (the norm offset is computed in index_t from the scalar count, so that must fit for fixed point)
+        size_t max_index
+          = std::max(std::max(half, half * 2 / N),
+                     isFixed<Float>::value ? std::max(a.Bytes() / sizeof(norm_t), a.Bytes() / sizeof(Float)) :
+                                             static_cast<size_t>(0));
         if constexpr (Nrem > 0) max_index = std::max(max_index, half * 2 / Nrem);
         if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
           errorQuda(
@@ -1259,9 +1266,7 @@ namespace quda
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
         real v[length];
-        norm_t nrm = isFixed<Float>::value ?
-          vector_load<norm_t, 1>(field, static_cast<index_t>(x + norm_offset(parity)))[0] :
-          0.0;
+        norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset(parity))[0] : 0.0;
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
