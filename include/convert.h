@@ -46,6 +46,37 @@ namespace quda
   };
 
   /**
+     @brief The maximum value of the fixed-point type T as a real.  For arithmetic real this is the constexpr
+     fixedMaxValue<T, real>::value; for a non-literal real (floatfloat) it is converted at run time.
+     @tparam T The storage type
+     @tparam real The type of the returned value
+     @return The maximum value of T
+  */
+  template <typename T, typename real> __device__ __host__ constexpr real fixed_max_value()
+  {
+    if constexpr (std::is_arithmetic_v<real>)
+      return fixedMaxValue<T, real>::value;
+    else
+      return static_cast<real>(fixedMaxValue<T, double>::value);
+  }
+
+  /**
+     @brief The inverse maximum value of the fixed-point type T, computed in real.  For arithmetic real this
+     is the constexpr fixedInvMaxValue<T, real>::value; for a non-literal real (floatfloat) the division is
+     done in real at run time.
+     @tparam T The storage type
+     @tparam real The type of the returned value
+     @return The inverse maximum value of T
+  */
+  template <typename T, typename real> __device__ __host__ constexpr real fixed_inv_max_value()
+  {
+    if constexpr (std::is_arithmetic_v<real>)
+      return fixedInvMaxValue<T, real>::value;
+    else
+      return static_cast<real>(1) / fixed_max_value<T, real>();
+  }
+
+  /**
      @brief Regular integer to float used on the host
   */
   template <bool is_device> struct i2f {
