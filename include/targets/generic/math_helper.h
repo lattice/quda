@@ -8,6 +8,7 @@
 namespace quda
 {
 
+  inline int abs(const int a) { return ::abs(a); }
   inline float abs(const float a) { return ::fabsf(a); }
   inline double abs(const double a) { return ::fabs(a); }
   inline float fabs(float a) { return ::fabsf(a); }
