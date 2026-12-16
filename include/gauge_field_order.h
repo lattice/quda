@@ -765,7 +765,11 @@ namespace quda {
       {
         if (dim >= geometry) errorQuda("Requested dimension %d exceeds dimensionality of the field %d", dim, geometry);
         auto start = (dim == -1) ? 0 : dim;
-        auto count = (dim == -1 ? geometry : 1) * stride * nColor * nColor;
+        // the reductions are instantiated for 32-bit counts: stride is index_t but the count per parity fits
+        const auto count_ = (dim == -1 ? geometry : 1) * stride * nColor * nColor;
+        if (count_ > std::numeric_limits<unsigned int>::max())
+          errorQuda("Reduction count %lu is too large", static_cast<size_t>(count_));
+        const unsigned int count = count_;
         auto init = reducer::init();
         std::vector<decltype(init)> result = {init, init};
         std::vector<decltype(u)> v = {u + 0 * offset_cb + start * count, u + 1 * offset_cb + start * count};
@@ -1745,7 +1749,8 @@ namespace quda {
             // the main and remainder blocks are indexed in units of N- and Nrem-vectors respectively, and the phase
             // (recon 9 and 13) in units of reals, using index_t.  Check that the field is small enough for this
             const size_t half = u.Bytes() / (2 * sizeof(Float)); // reals per parity
-            size_t max_index = half * 2 / N;
+            // (the parity offset is held in reals, so it must fit as well)
+            size_t max_index = std::max(half, half * 2 / N);
             if (half % N != 0) errorQuda("Parity offset %lu is not a multiple of the vector length %d", half, N);
             if constexpr (Nrem > 0) {
               if (half % Nrem != 0)
