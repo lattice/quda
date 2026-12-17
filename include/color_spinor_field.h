@@ -432,6 +432,12 @@ namespace quda
     bool empty() const { return !init; }
 
     /**
+       @brief Returns if the object is only a ghost
+       @return true if the object is only a ghost
+    */
+    bool is_ghost() const { return ghost_only; }
+
+    /**
        @brief Copy the source field contents into this
        @param[in] src Source from which we are copying
      */
@@ -490,6 +496,15 @@ namespace quda
     size_t GhostFaceBytes(int i) const { return ghost_face_bytes[i]; }
     size_t GhostNormBytes() const { return ghost_bytes; }
     void PrintDims() const { printfQuda("dimensions=%d %d %d %d\n", x[0], x[1], x[2], x[3]); }
+
+    /**
+       @brief Point the field at an existing allocation, which the field
+       does not own.  The field cache uses this to reuse a cached field
+       as a reference to new data.
+       @param[in] v Pointer to the data
+       @param[in] type The memory type of the data
+    */
+    void set_data(void *v, QudaMemoryType type) { this->v = {v, type}; }
 
     /**
        @brief Return pointer to the field allocation
@@ -904,6 +919,15 @@ namespace quda
     static int Compare(const ColorSpinorField &a, const ColorSpinorField &b, const int resolution = 1);
 
     /**
+       @brief Check if two instances are weakly compatible (precision
+       and order can differ)
+       @param[in] a Input field
+       @param[in] b Input field
+       @return Return true if two fields are compatible
+     */
+    static bool are_compatible_weak(const ColorSpinorField &a, const ColorSpinorField &b);
+
+    /**
        @brief Check if two instances are compatible
        @param[in] a Input field
        @param[in] b Input field
@@ -912,13 +936,21 @@ namespace quda
     static bool are_compatible(const ColorSpinorField &a, const ColorSpinorField &b);
 
     /**
-       @brief Check if two instances are weakly compatible (precision
+       @brief Check if a field and a param are weakly compatible (precision
        and order can differ)
        @param[in] a Input field
-       @param[in] b Input field
-       @return Return true if two fields are compatible
+       @param[in] b Input param
+       @return Return true if the two are compatible
      */
-    static bool are_compatible_weak(const ColorSpinorField &a, const ColorSpinorField &b);
+    static bool are_compatible_weak(const ColorSpinorField &a, const ColorSpinorParam &b);
+
+    /**
+       @brief Check if a field and a param are compatible
+       @param[in] a Input field
+       @param[in] b Input param
+       @return Return true if the two are compatible
+     */
+    static bool are_compatible(const ColorSpinorField &a, const ColorSpinorParam &b);
 
     /**
        @brief Test if two instances are compatible.  Throws an error
@@ -935,6 +967,18 @@ namespace quda
        @param[in] b Input field
      */
     static void test_compatible_weak(const ColorSpinorField &a, const ColorSpinorField &b);
+
+    /**
+       @brief Check if two fields are aliases: they are compatible and
+       point to the same data
+       @param[in] a Input field
+       @param[in] b Input field
+       @return Return true if the two fields are aliases
+     */
+    static bool are_aliases(const ColorSpinorField &a, const ColorSpinorField &b)
+    {
+      return are_compatible(a, b) && a.data() == b.data();
+    }
 
     friend std::ostream &operator<<(std::ostream &out, const ColorSpinorField &);
     friend struct ColorSpinorParam;
@@ -961,9 +1005,10 @@ namespace quda
   /**
      @brief Helper function to resize a std::vector of
      ColorSpinorFields.  This should be favored over using
-     std::vector::resize, since it avoids unnecessary copies.  If no
-     src vector is passed, the meta data for the newly constructed
-     fields will be sourced from element 0.
+     std::vector::resize, since it avoids unnecessary copies.  The
+     meta data for the fields are sourced from src if it is passed,
+     with existing elements that do not match it replaced, else from
+     element 0.
 
      @param[in,out] v The vector we are resizing
      @param[in] new_size The size we are resizing the vector to
