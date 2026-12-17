@@ -265,8 +265,8 @@ namespace quda
 
   void comm_init_buffer_localization()
   {
-    localize_p2p_bufs = read_buffer_localization("QUDA_LOCALIZE_P2P_BUFFER");
-    localize_gdr_bufs = read_buffer_localization("QUDA_LOCALIZE_GDR_BUFFER");
+    localize_p2p_bufs = read_buffer_localization("QUDA_LOCALIZE_BUFFERS_P2P");
+    localize_gdr_bufs = read_buffer_localization("QUDA_LOCALIZE_BUFFERS_GDR");
 
     // Fabric imports use the local allocation size, so every rank must request the same placement.
     int settings = (localize_p2p_bufs == QUDA_LOCALIZE_DEFAULT) + 2 * (localize_gdr_bufs == QUDA_LOCALIZE_DEFAULT)
@@ -276,7 +276,7 @@ namespace quda
     int mismatch = settings != root_settings;
     comm_allreduce_int(mismatch);
     if (mismatch)
-      errorQuda("QUDA_LOCALIZE_P2P_BUFFER, QUDA_LOCALIZE_GDR_BUFFER and QUDA_ENABLE_FABRIC_HANDLES must agree across "
+      errorQuda("QUDA_LOCALIZE_BUFFERS_P2P, QUDA_LOCALIZE_BUFFERS_GDR and QUDA_ENABLE_FABRIC_HANDLES must agree across "
                 "ranks");
 
     CUdevice device;
