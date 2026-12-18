@@ -532,6 +532,50 @@ void qudaMomSave(int prec, QudaMILCSiteArg_t *arg)
   qudamilc_called<false>(__func__);
 }
 
+static bool fg_gauge_saved = false;
+
+void qudaMomResidentSave(int zero)
+{
+  qudamilc_called<true>(__func__);
+  if (invalidate_quda_mom) errorQuda("No resident momentum (call qudaMomLoad first)");
+  saveResidentMomQuda(zero);
+  qudamilc_called<false>(__func__);
+}
+
+void qudaMomResidentRestore(void)
+{
+  qudamilc_called<true>(__func__);
+  restoreResidentMomQuda();
+  qudamilc_called<false>(__func__);
+}
+
+void qudaGaugeResidentSave(void)
+{
+  qudamilc_called<true>(__func__);
+  if (fg_gauge_saved) errorQuda("Resident gauge field is already saved");
+  if (have_resident_gauge) {
+    saveResidentGaugeQuda();
+    fg_gauge_saved = true;
+  }
+  qudamilc_called<false>(__func__);
+}
+
+void qudaGaugeResidentRestore(void)
+{
+  qudamilc_called<true>(__func__);
+  if (fg_gauge_saved) {
+    restoreResidentGaugeQuda();
+    have_resident_gauge = true;
+    fg_gauge_saved = false;
+  } else {
+    // nothing was resident at the save; if a field became resident
+    // during the excursion, stop using it so the next call loads the
+    // host field
+    have_resident_gauge = false;
+  }
+  qudamilc_called<false>(__func__);
+}
+
 double qudaMomAction(int prec, QudaMILCSiteArg_t *arg)
 {
   qudamilc_called<true>(__func__);

@@ -148,6 +148,11 @@ namespace quda
         errorQuda("Unsupported Source Precision %d", src.Precision());
       }
     } else {
+      if (ColorSpinorField::are_compatible(dst, src)) {
+        qudaMemcpy(dst.data(), src.data(), src.Bytes(), qudaMemcpyDefault);
+        return;
+      }
+
       if constexpr (is_enabled_multigrid()) {
         if (src.Precision() == QUDA_DOUBLE_PRECISION) {
           if (dst.Precision() == QUDA_DOUBLE_PRECISION) {

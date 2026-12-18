@@ -54,6 +54,10 @@ namespace quda
 
   bool getDslashLaunch();
 
+  /**
+     @brief Initialize dslash events and reset the dslash policy state
+     (policy lists, P2P mask/force bookkeeping and policy string)
+  */
   void createDslashEvents();
   void destroyDslashEvents();
 
