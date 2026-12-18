@@ -1357,22 +1357,17 @@ namespace quda {
 
         __device__ __host__ inline real getPhase(const complex in[9]) const
         {
-#if 1 // phase from cross product
-          // denominator = (U[0][0]*U[1][1] - U[0][1]*U[1][0])*
-          complex denom = conj(in[0] * in[4] - in[1] * in[3]) * scale_inv;
-          complex expI3Phase = in[8] / denom; // numerator = U[2][2]
+          // The third row of the link is exp(3i*phase) times the cross product of its first two rows (up to the real
+          // scale), so the phase follows from the third row's projection onto that cross product, which is the
+          // determinant expanded along the third row.  Dividing U[2][2] by its cofactor alone is ill-conditioned
+          // when both are small, and the error rotates the whole reconstructed third row.
+          const complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
+            + in[8] * (in[0] * in[4] - in[1] * in[3]);
 
           // dynamic phasing
           if constexpr (stag_phase == QUDA_STAGGERED_PHASE_NO) return arg(expI3Phase) / static_cast<real>(3.0 * M_PI);
           // static phasing
           return expI3Phase.real() > 0 ? 1 : -1;
-#else // phase from determinant
-          Matrix<complex, 3> a;
-#pragma unroll
-          for (int i = 0; i < 9; i++) a(i) = scale_inv * in[i];
-          const complex det = getDeterminant(a);
-          return phase = arg(det) / static_cast<real>(3.0 * M_PI);
-#endif
         }
       };
 
@@ -1550,22 +1545,17 @@ namespace quda {
 
         __device__ __host__ inline real getPhase(const complex in[9]) const
         {
-#if 1 // phase from cross product
-          // denominator = (U[0][0]*U[1][1] - U[0][1]*U[1][0])*
-          complex denom = conj(in[0] * in[4] - in[1] * in[3]) * scale_inv;
-          complex expI3Phase = in[8] / denom; // numerator = U[2][2]
+          // The third row of the link is exp(3i*phase) times the cross product of its first two rows (up to the real
+          // scale), so the phase follows from the third row's projection onto that cross product, which is the
+          // determinant expanded along the third row.  Dividing U[2][2] by its cofactor alone is ill-conditioned
+          // when both are small, and the error rotates the whole reconstructed third row.
+          const complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
+            + in[8] * (in[0] * in[4] - in[1] * in[3]);
+
           // dynamic phasing
           if constexpr (stag_phase == QUDA_STAGGERED_PHASE_NO) return arg(expI3Phase) / static_cast<real>(3.0 * M_PI);
           // static phasing
           return expI3Phase.real() > 0 ? 1 : -1;
-#else // phase from determinant
-          Matrix<complex, 3> a;
-#pragma unroll
-          for (int i = 0; i < 9; i++) a(i) = scale_inv * in[i];
-          const complex det = getDeterminant(a);
-          real phase = arg(det) / static_cast<real>(3.0 * M_PI);
-          return phase;
-#endif
         }
 
         // Rescale the U3 input matrix by exp(-I*phase) to obtain an SU3 matrix multiplied by a real scale factor,
