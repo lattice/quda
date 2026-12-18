@@ -48,7 +48,7 @@ namespace quda {
        @param[in] parity Parity we are accessing
        @param[in] chirality Chirality we are accessing
     */
-    __device__ __host__ inline clover_wrapper<Float, T>(const T &field, int x_cb, int parity, int chirality) :
+    __device__ __host__ inline clover_wrapper(const T &field, int x_cb, int parity, int chirality) :
       field(field), x_cb(x_cb), parity(parity), chirality(chirality)
     {
     }
@@ -301,17 +301,32 @@ namespace quda {
       }
     };
 
-    template <int N> constexpr int indexFloatN(int k, int stride, int x)
+    /**
+       @brief Check that the per-parity real count of a clover field
+       fits in index_t, since the generic accessors compute the offset
+       within a parity in index_t.  Errors with a pointer to
+       QUDA_64BIT_INDEXING otherwise.
+       @param[in] A The clover field
+       @param[in] half Number of reals per parity
+    */
+    inline void check_clover_index(const CloverField &A, size_t half)
     {
-      int j = k / N;
-      int i = k % N;
+      if (half > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("CloverField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+                  static_cast<unsigned long>(A.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+    }
+
+    template <int N> constexpr index_t indexFloatN(int k, index_t stride, int x)
+    {
+      const index_t j = k / N;
+      const index_t i = k % N;
       return (j * stride + x) * N + i;
     };
 
     template <typename Float, int nColor, int nSpin, typename storeFloat>
     struct Accessor<Float, nColor, nSpin, QUDA_NATIVE_CLOVER_ORDER, storeFloat> {
       const storeFloat *a;
-      const int stride;
+      const index_t stride;
       const size_t offset_cb;
       const int compressed_block_size;
       static constexpr int N = nColor * nSpin / 2;
@@ -325,6 +340,7 @@ namespace quda {
         compressed_block_size(A.compressed_block_size()),
         recon(double(A.Diagonal()))
       {
+        check_clover_index(A, offset_cb);
       }
 
       __device__ __host__ inline complex<Float> operator()(int parity, int x, int chirality, int s_row, int s_col,
@@ -391,6 +407,7 @@ namespace quda {
         offset_cb(A.Bytes() / (2 * sizeof(storeFloat))),
         zero(complex<Float>(Float(0), Float(0)))
       {
+        check_clover_index(A, offset_cb);
       }
 
       __device__ __host__ inline complex<Float> operator()(int parity, int x, int chirality, int s_row, int s_col,
@@ -400,17 +417,18 @@ namespace quda {
         unsigned int col = s_col * nColor + c_col;
 
         if (row == col) {
-          return complex<Float>(static_cast<Float>(a[parity * offset_cb + (x * 2 + chirality) * N * N + row]));
+          return complex<Float>(
+            static_cast<Float>(a[parity * offset_cb + (static_cast<index_t>(x) * 2 + chirality) * N * N + row]));
         } else if (col < row) {
           // switch coordinates to count from bottom right instead of top left of matrix
 	  int k = N*(N-1)/2 - (N-col)*(N-col-1)/2 + row - col - 1;
-          int idx = (x*2 + chirality)*N*N + N + 2*k;
+          const index_t idx = (static_cast<index_t>(x) * 2 + chirality) * N * N + N + 2 * k;
           return complex<Float>(static_cast<Float>(a[parity * offset_cb + idx]),
                                 static_cast<Float>(a[parity * offset_cb + idx + 1]));
         } else {
           // switch coordinates to count from bottom right instead of top left of matrix
 	  int k = N*(N-1)/2 - (N-row)*(N-row-1)/2 + col - row - 1;
-          int idx = (x*2 + chirality)*N*N + N + 2*k;
+          const index_t idx = (static_cast<index_t>(x) * 2 + chirality) * N * N + N + 2 * k;
           return complex<Float>(static_cast<Float>(a[parity * offset_cb + idx]),
                                 static_cast<Float>(-a[parity * offset_cb + idx + 1]));
         }
@@ -588,13 +606,15 @@ namespace quda {
         static constexpr int M = (compressed_block + N - 1) / N; /** number of short vectors per chiral block we need to read */
         static constexpr int M_offset = compressed_block / N;    /** the block offset that contains the second chiral block */
         static constexpr int Nrem = compressed_block % N; /** the remainder of the chiral block not divisible by N */
+        static_assert(Nrem == 0 || N % (Nrem > 0 ? Nrem : 1) == 0,
+                      "Remainder vector length must divide the main vector length");
         store_t *clover;
         norm_type nrm;
         norm_type nrm_inv;
 
         const bool is_inverse;
         const index_t offset; // offset can be 32-bit or 64-bit
-        const int volumeCB;
+        const index_t volumeCB;
 
         const QudaTwistFlavorType twist_flavor;
         const real mu2;
@@ -632,6 +652,12 @@ namespace quda {
             errorQuda("%p max_element(%d) appears unset", &clover, is_inverse);
 #endif
           if (clover.Diagonal() == 0.0 && clover.Reconstruct()) errorQuda("%p diagonal appears unset", &clover);
+          // all vector indexing is in index_t: check that the field does not overflow
+          // (the remainder is indexed in units of Nrem-vectors, which is the stricter limit)
+          if (const size_t vectors = clover.Bytes() / (sizeof(Float) * (Nrem > 0 ? Nrem : N));
+              vectors > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+            errorQuda("CloverField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+                      static_cast<unsigned long>(clover.Bytes()), static_cast<int>(8 * sizeof(index_t)));
           this->clover = clover_ ? reinterpret_cast<store_t *>(clover_) : clover.data<store_t *>(is_inverse);
         }
 
@@ -731,8 +757,10 @@ namespace quda {
             // first do copy converting into storage type
             copy_and_scale<store_t, real, Nrem>(vecTmp, v + (1 - chirality) * M_offset * N, nrm_inv);
 
-            auto *ptr = clover + (parity * offset + x) * N + volumeCB * (M_offset * N) + chirality * Nrem;
-            vector_store(ptr, 0, vecTmp); // second do vectorized copy into memory
+            // index in units of Nrem-vectors: this extends the range of index_t by a factor of N / Nrem
+            constexpr index_t ratio = N / Nrem;
+            vector_store(clover, (parity * offset + x) * ratio + volumeCB * (M_offset * ratio) + chirality,
+                         vecTmp); // second do vectorized copy into memory
           }
         }
 
@@ -816,8 +844,8 @@ namespace quda {
         static constexpr bool enable_reconstruct = false;
         typedef typename mapper<Float>::type RegType;
         Float *clover;
-        const int volumeCB;
-        const int offset;
+        const index_t volumeCB;
+        const size_t offset; // reals per parity (size_t so that parity * offset cannot wrap)
 
         const QudaTwistFlavorType twist_flavor;
         const Float mu2;
@@ -833,6 +861,7 @@ namespace quda {
           if (clover.Order() != QUDA_PACKED_CLOVER_ORDER) {
             errorQuda("Invalid clover order %d for this accessor", clover.Order());
           }
+          check_clover_index(clover, clover.Bytes() / (2 * sizeof(Float)));
           this->clover = clover_ ? clover_ : clover.data<Float *>(inverse);
         }
 
@@ -843,7 +872,7 @@ namespace quda {
         __device__ __host__ inline void load(RegType v[length], int x, int parity) const {
 	  // factor of 0.5 comes from basis change
           Float v_[length];
-          block_load<Float, length>(v_, &clover[parity * offset + x * length]);
+          block_load<Float, length>(v_, &clover[parity * offset + static_cast<index_t>(x) * length]);
           const auto half = static_cast<RegType>(0.5);
 #pragma unroll
           for (int i = 0; i < length; i++) v[i] = half * static_cast<RegType>(v_[i]);
@@ -855,7 +884,7 @@ namespace quda {
           const auto two = static_cast<In>(2.0);
 #pragma unroll
           for (int i = 0; i < length; i++) v_[i] = store_cast<Float>(two * v[i]);
-          block_store<Float, length>(&clover[parity * offset + x * length], v_);
+          block_store<Float, length>(&clover[parity * offset + static_cast<index_t>(x) * length], v_);
         }
 
         size_t Bytes() const { return length*sizeof(Float); }
@@ -869,7 +898,7 @@ namespace quda {
         typedef typename mapper<Float>::type RegType;
         Float *diag;    /**< Pointers to the off-diagonal terms (two parities) */
         Float *offdiag; /**< Pointers to the diagonal terms (two parities) */
-        const int volumeCB;
+        const index_t volumeCB;
         const QudaTwistFlavorType twist_flavor;
         const Float mu2;
         const Float epsilon2;
@@ -883,6 +912,8 @@ namespace quda {
           if (clover.Order() != QUDA_QDPJIT_CLOVER_ORDER) {
             errorQuda("Invalid clover order %d for this accessor", clover.Order());
           }
+          // the off-diagonal terms span 2 chiralities x 2 parities x 30 reals x volumeCB
+          check_clover_index(clover, 120 * static_cast<size_t>(clover.VolumeCB()));
           offdiag = clover_ ? reinterpret_cast<Float **>(clover_)[0] : clover.data<Float **>(inverse)[0];
           diag = clover_ ? reinterpret_cast<Float **>(clover_)[1] : clover.data<Float **>(inverse)[1];
         }
@@ -951,7 +982,7 @@ namespace quda {
         static constexpr bool enable_reconstruct = false;
         typedef typename mapper<Float>::type RegType;
         Float *clover[2];
-        const int volumeCB;
+        const index_t volumeCB;
         const QudaTwistFlavorType twist_flavor;
         const Float mu2;
         const Float epsilon2;
@@ -965,6 +996,7 @@ namespace quda {
           if (clover.Order() != QUDA_BQCD_CLOVER_ORDER) {
             errorQuda("Invalid clover order %d for this accessor", clover.Order());
           }
+          check_clover_index(clover, static_cast<size_t>(clover.Stride()) * length);
           this->clover[0] = clover_ ? clover_ : clover.data<Float *>(inverse);
           this->clover[1] = (Float *)((char *)this->clover[0] + clover.Bytes() / 2);
         }
@@ -1002,7 +1034,7 @@ namespace quda {
 #pragma unroll
             for (int i = 0; i < M; i++)
               v[chirality * M + i] = static_cast<RegType>(sign[i])
-                * static_cast<RegType>(clover[parity][x * length + chirality * M + bq[i]]);
+                * static_cast<RegType>(clover[parity][static_cast<index_t>(x) * length + chirality * M + bq[i]]);
         }
 
         // FIXME implement the save routine for BQCD ordered fields
@@ -1042,6 +1074,7 @@ namespace quda {
           if (clover.Order() != QUDA_OPENQCD_CLOVER_ORDER) {
             errorQuda("Invalid clover order %d for this accessor", clover.Order());
           }
+          check_clover_index(clover, static_cast<size_t>(L[0]) * L[1] * L[2] * L[3] * length);
           this->clover = clover_ ? clover_ : clover.data<Float *>(inverse);
           if (clover.Coeff() == 0.0 || clover.Csw() == 0.0) { errorQuda("Neither coeff nor csw may be zero!"); }
         }
@@ -1059,12 +1092,12 @@ namespace quda {
          *
          * @return     The offset.
          */
-        __device__ __host__ inline int getCloverOffset(int x_cb, int parity) const
+        __device__ __host__ inline index_t getCloverOffset(int x_cb, int parity) const
         {
           int x_quda[4], x[4];
           getCoords(x_quda, x_cb, dim, parity); // x_quda contains xyzt local Carthesian corrdinates
           openqcd::rotate_coords(x_quda, x);    // xyzt -> txyz, x = openQCD local Carthesian lattice coordinate
-          return openqcd::ipt(x, L) * length;
+          return static_cast<index_t>(openqcd::ipt(x, L)) * length;
         }
 
         /**
@@ -1085,7 +1118,7 @@ namespace quda {
           int map[36] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 18, 19, 24, 25, 16, 17,
                          12, 13, 20, 21, 26, 27, 14, 15, 22, 23, 28, 29, 30, 31, 32, 33, 34, 35};
           const int M = length / 2;
-          int offset = getCloverOffset(x_cb, parity);
+          const index_t offset = getCloverOffset(x_cb, parity);
           auto Ap = &clover[offset];     // A_+
           auto Am = &clover[offset + M]; // A_-
 
