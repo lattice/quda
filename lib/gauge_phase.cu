@@ -80,7 +80,6 @@ namespace quda {
     void preTune() { u.backup(); }
     void postTune() { u.restore(); }
 
-    long long flops() const { return 0; }
     long long bytes() const { return boundary_bytes; }
   };
 
