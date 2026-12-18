@@ -1153,8 +1153,6 @@ namespace quda {
        @tparam shifted Whether this is a shifted field
        @tparam is_ghost Whether this is a
        @param[in] idx extended field linear index
-       @param[in] X the gauge field dimensions
-       @param[in] R the radii dimenions of the extended region
        @param[in] tBoundary the boundary condition
        @param[in] scale scaling factor to apply
        @param[in] isFirstTimeSliceBound checkerboard index that is the end of the first time slice
@@ -1165,10 +1163,9 @@ namespace quda {
        @param[in] ghostExchange if the field is extended or not (determines indexing type)
        @return The scaling factor to be applied
     */
-    template <QudaGhostExchange ghostExchange_, bool shifted, bool is_ghost, typename T, typename I>
-    __device__ __host__ inline T timeBoundary(int idx, const I X[QUDA_MAX_DIM], const int R[QUDA_MAX_DIM], T tBoundary,
-                                              T scale, int firstTimeSliceBound, int lastTimeSliceBound,
-                                              bool isFirstTimeSlice, bool isLastTimeSlice,
+    template <QudaGhostExchange ghostExchange_, bool shifted, bool is_ghost, typename T>
+    __device__ __host__ inline T timeBoundary(int idx, T tBoundary, T scale, int firstTimeSliceBound,
+                                              int lastTimeSliceBound, bool isFirstTimeSlice, bool isLastTimeSlice,
                                               const ExtendedTBoundary &extended,
                                               QudaGhostExchange ghostExchange = QUDA_GHOST_EXCHANGE_NO)
     {
@@ -1248,15 +1245,15 @@ namespace quda {
         }
 
         template <bool is_ghost = false, typename I>
-        __device__ __host__ inline void Unpack(complex out[9], const real in[12], int idx, int dir, real, const I *X,
-                                               const int *R) const
+        __device__ __host__ inline void Unpack(complex out[9], const real in[12], int idx, int dir, real, const I *,
+                                               const int *) const
         {
 #pragma unroll
           for (int i = 0; i < 6; i++) out[i] = complex(in[2 * i + 0], in[2 * i + 1]);
 
           const real u0 = dir < 3 ?
             anisotropy :
-            timeBoundary<ghostExchange_, shifted, is_ghost>(idx, X, R, tBoundary, static_cast<real>(1.0),
+            timeBoundary<ghostExchange_, shifted, is_ghost>(idx, tBoundary, static_cast<real>(1.0),
                                                             firstTimeSliceBound, lastTimeSliceBound, isFirstTimeSlice,
                                                             isLastTimeSlice, extendedTBoundary, ghostExchange);
 
@@ -1548,7 +1545,7 @@ namespace quda {
           complex u = dir < 3 ?
             anisotropy :
             timeBoundary<ghostExchange_, shifted, is_ghost>(
-              idx, X, R, tBoundary, {static_cast<real>(1.0), static_cast<real>(1.0)}, firstTimeSliceBound,
+              idx, tBoundary, {static_cast<real>(1.0), static_cast<real>(1.0)}, firstTimeSliceBound,
               lastTimeSliceBound, isFirstTimeSlice, isLastTimeSlice, extendedTBoundary, ghostExchange);
 
           Unpack(out, in, idx, dir, phase, X, R, u);
