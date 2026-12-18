@@ -255,6 +255,10 @@ namespace quda {
      */
     inline static array<void *, 2> ghost_recv_buffer_d = {};
 
+    /** Device buffers for non-P2P links when GDR is enabled with Fabric communication. */
+    inline static array<void *, 2> ghost_gdr_send_buffer_d = {};
+    inline static array<void *, 2> ghost_gdr_recv_buffer_d = {};
+
     /**
        Double buffered static pinned send buffers
     */
@@ -752,9 +756,12 @@ namespace quda {
        direction and dimension
        @param[in] dir Direction we are requesting
        @param[in] dim Dimension we are requesting
-       @return Pointer to pinned memory buffer
+       @return Pointer to device send buffer for the current transport
     */
     void *myFace_d(int dir, int dim) const;
+
+    /** Return the device receive face for the current transport. */
+    void *recvFace_d(int dir, int dim) const;
 
     /**
        @brief Return base pointer to a remote device buffer for direct

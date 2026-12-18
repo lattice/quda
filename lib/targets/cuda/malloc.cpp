@@ -297,7 +297,8 @@ namespace quda
 
 #ifdef MNNVL_COMMS
   /** @brief Allocate VMM memory for MNNVL communication buffers. */
-  void *device_vmm_malloc_(const char *func, const char *file, int line, size_t size)
+  static void *device_vmm_malloc_(const char *func, const char *file, int line, size_t size,
+                                  QudaBufferLocalization localization)
   {
     MemAlloc a(func, file, line);
     CUdevice device;
@@ -313,19 +314,21 @@ namespace quda
       if (err != CUDA_SUCCESS) report_cu_error("cuDeviceGetAttribute(VMM)", err);
       errorQuda("MNNVL communication buffers require CUDA VMM support");
     }
-    int gdr_vmm_supported = 0;
-    err = cuDeviceGetAttribute(&gdr_vmm_supported, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED, device);
-    if (err != CUDA_SUCCESS || !gdr_vmm_supported) {
-      if (err != CUDA_SUCCESS) report_cu_error("cuDeviceGetAttribute(GDR VMM)", err);
-      errorQuda("MNNVL communication buffers require GPUDirect RDMA support for CUDA VMM allocations");
-    }
-
     CUmemAllocationProp prop {};
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
-    prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_FABRIC;
+    prop.requestedHandleTypes
+      = comm_fabric_handles_enabled() ? CU_MEM_HANDLE_TYPE_FABRIC : CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
     prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id = device;
-    prop.allocFlags.gpuDirectRDMACapable = 1;
+    if (comm_buffer_requires_rdma_capability(localization)) {
+      int gdr_vmm_supported = 0;
+      err = cuDeviceGetAttribute(&gdr_vmm_supported, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED, device);
+      if (err != CUDA_SUCCESS || !gdr_vmm_supported) {
+        if (err != CUDA_SUCCESS) report_cu_error("cuDeviceGetAttribute(GDR VMM)", err);
+        errorQuda("MNNVL communication buffers require GPUDirect RDMA support for CUDA VMM allocations");
+      }
+      prop.allocFlags.gpuDirectRDMACapable = 1;
+    }
 
     size_t granularity = 0;
     err = cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM);
@@ -364,6 +367,11 @@ namespace quda
     void *mapped_ptr = reinterpret_cast<void *>(ptr);
     track_malloc(VMM_DEVICE_PINNED, a, mapped_ptr);
     return mapped_ptr;
+  }
+
+  void *device_gdr_malloc_(const char *func, const char *file, int line, size_t size)
+  {
+    return device_vmm_malloc_(func, file, line, size, comm_localize_gdr_buffers());
   }
 #endif
 
@@ -471,7 +479,7 @@ namespace quda
     if (comm_nvshmem_enabled()) return shmem_malloc_(func, file, line, size);
 #endif
 #ifdef MNNVL_COMMS
-    return device_vmm_malloc_(func, file, line, size);
+    return device_vmm_malloc_(func, file, line, size, comm_localize_p2p_buffers());
 #else
     return device_pinned_malloc_(func, file, line, size);
 #endif
@@ -788,6 +796,9 @@ namespace quda
         nvshmem_initialized = true;
         comm_peer2peer_validate_nvshmem();
       }
+#endif
+#ifdef MNNVL_COMMS
+      if (!comm_nvshmem_enabled()) comm_init_buffer_localization();
 #endif
     }
 
