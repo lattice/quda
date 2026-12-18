@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <vector>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include <invert_quda.h>
 #include <index_helper.cuh>
 #include <multigrid.h>
+#include <clover_field.h>
 #include <mpi.h>
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -80,6 +82,14 @@ typedef struct openQCD_QudaSolver_s {
   double mg_u1csw;              /** U(1) csw coefficient corresponding to the current mg-instance in QUDA */
   int mg_qhat;                  /** qhat corresponding to the current mg-instance in QUDA */
 } openQCD_QudaSolver;
+
+/**
+ * Whether the gauge field resident in QUDA is the copy with the time-like
+ * links at x0=0 and x0=N0-2 set to zero (open boundary conditions, see
+ * openQCD_qudaGaugeCut()). Gauge observables computed by QUDA then differ
+ * from the ones of openQCD.
+ */
+static bool gauge_is_cut = false;
 
 static openQCD_QudaState_t qudaState = {false, -1, -1, -1, -1, 0.0, 0.0, 0.0, 0, {}, {}, { false, false, 1, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, MPI_COMM_NULL, MPI_COMM_NULL }, {}, {}, nullptr, {}, {}, ""};
 
@@ -630,6 +640,12 @@ double openQCD_qudaPlaquette(void)
 {
   double plaq[3];
 
+  if (gauge_is_cut) {
+    WITH_COMM(warningQuda("openQCD_qudaPlaquette(): the gauge field in QUDA has the time-like links at x0=0 and "
+                          "x0=N0-2 set to zero (open boundary conditions), the plaquette differs from the one of "
+                          "openQCD"));
+  }
+
   WITH_COMM(plaqQuda(plaq));
 
   if (!qudaState.init.two_grids_equal)
@@ -646,6 +662,7 @@ void openQCD_qudaGaugeLoad(void *gauge, QudaPrecision prec, QudaReconstructType 
     QudaGaugeParam param = newOpenQCDGaugeParam(prec, rec, t_boundary);
     loadGaugeQuda(buf, &param);
   }
+  gauge_is_cut = false;
 }
 
 void openQCD_qudaGaugeSave(void *gauge, QudaPrecision prec, QudaReconstructType rec, QudaTboundary t_boundary)
@@ -661,6 +678,7 @@ void openQCD_qudaGaugeSave(void *gauge, QudaPrecision prec, QudaReconstructType 
 void openQCD_qudaGaugeFree(void)
 {
   WITH_COMM(freeGaugeQuda());
+  gauge_is_cut = false;
   qudaState.ud_rev = -1;
   qudaState.ad_rev = -1;
   qudaState.swd_ud_rev = -1;
@@ -698,7 +716,7 @@ void openQCD_qudaCloverFree(void)
 }
 
 /**
- * @brief      Set the su3csw corfficient and all related properties.
+ * @brief      Set the su3csw coefficient and all related properties.
  *
  * @param      param   The parameter struct
  * @param[in]  su3csw  The su3csw coefficient
@@ -1007,7 +1025,7 @@ inline void mg_set_revision(QudaInvertParam *param)
 }
 
 /**
- * @brief      Set the global revisions numners for the SW field.
+ * @brief      Set the global revisions numbers for the SW field.
  */
 inline void clover_field_set_revision(void)
 {
@@ -1111,6 +1129,137 @@ void inline check_eigensolver_id(int id)
 
 
 /**
+ * @brief      Open boundary conditions: copy of the openQCD gauge field in
+ *             which the time-like links U(x,0) at x0=0 and x0=N0-2 are set to
+ *             zero.
+ *
+ * @details    In openQCD the quark fields live on the time slices
+ *             0<x0<N0-1, while QUDA applies the hopping term on all time
+ *             slices. With these links set to zero (U(x,0) at x0=N0-1
+ *             vanishes already) the time slices x0=0 and x0=N0-1 decouple
+ *             from the interior.
+ *
+ * @param[in]  h_gauge  The openQCD gauge field (host, openQCD layout)
+ * @param[out] cut      Buffer for the copy, owned by the caller (it is needed
+ *                      only until the field has been loaded into QUDA)
+ *
+ * @return     Pointer to the modified copy (cut.data())
+ */
+static void *openQCD_qudaGaugeCut(void *h_gauge, std::vector<double> &cut)
+{
+  const size_t V = qudaState.init.volume;
+  const size_t B = qudaState.init.bndry;
+  const size_t n = 18 * (4 * V + 7 * (B / 4)); /* su3_dble = 18 doubles */
+  int L[4], x[4];
+
+  openqcd::rotate_coords(qudaState.layout.L, L); /* txyz */
+  const int N0 = qudaState.layout.N[3];
+  const int t0 = comm_coord(3) * L[0];
+
+  if (L[0] < 2) { errorQuda("Open boundary conditions require L0 > 1"); }
+
+  cut.assign(static_cast<double *>(h_gauge), static_cast<double *>(h_gauge) + n);
+
+  for (x[0] = 0; x[0] < L[0]; x[0]++) {
+    const int t = t0 + x[0];
+    const bool zero_fwd = (t == 0 || t == N0 - 2); /* slot 0: U(x,0)   */
+    const bool zero_bwd = (t == 1 || t == N0 - 1); /* slot 1: U(x-0,0) */
+    if (!zero_fwd && !zero_bwd) continue;
+
+    for (x[1] = 0; x[1] < L[1]; x[1]++) {
+      for (x[2] = 0; x[2] < L[2]; x[2]++) {
+        for (x[3] = 0; x[3] < L[3]; x[3]++) {
+          const size_t ix = openqcd::ipt(x, L);
+          if (ix < V / 2) continue; /* even point */
+          double *u = cut.data() + 18 * 8 * (ix - V / 2);
+          if (zero_fwd) memset(u, 0, 18 * sizeof(double));
+          if (zero_bwd) memset(u + 18, 0, 18 * sizeof(double));
+        }
+      }
+    }
+  }
+
+  return cut.data();
+}
+
+
+/**
+ * @brief      Open boundary conditions: copy of the openQCD SW term,
+ *             corrected for QUDA.
+ *
+ * @details    QUDA reads the constant on the diagonal correctly only if it
+ *             is 4+m0. The copy is changed on four time slices:
+ *               - x0=0, N0-1:  unity -> (4+m0)*1 (slices decoupled, any value
+ *                              works, but the compressed clover of QUDA
+ *                              needs the same constant on all sites);
+ *               - x0=1, N0-2:  2*(cF-1) subtracted from the diagonal, so that
+ *                              QUDA gets 4+m0+cF-1.
+ *             The other slices are copied unchanged. The SW term of openQCD
+ *             is not modified.
+ */
+static void *openQCD_qudaCloverBc(void *h_sw, double kappa, const double cF[2], std::vector<double> &buf)
+{
+  const size_t V = qudaState.init.volume;
+  const double c = 1.0 / (2.0 * kappa);
+  int L[4], x[4];
+
+  openqcd::rotate_coords(qudaState.layout.L, L); /* txyz */
+  const int N0 = qudaState.layout.N[3];
+  const int t0 = comm_coord(3) * L[0];
+
+  buf.assign(static_cast<double *>(h_sw), static_cast<double *>(h_sw) + 72 * V); /* 2 pauli_dble per site */
+
+  for (x[0] = 0; x[0] < L[0]; x[0]++) {
+    const int t = t0 + x[0];
+    const bool bnd = (t == 0 || t == N0 - 1);
+    const double dc = (t == 1) ? cF[0] - 1.0 : ((t == N0 - 2) ? cF[1] - 1.0 : 0.0);
+    if (!bnd && dc == 0.0) continue;
+
+    for (x[1] = 0; x[1] < L[1]; x[1]++) {
+      for (x[2] = 0; x[2] < L[2]; x[2]++) {
+        for (x[3] = 0; x[3] < L[3]; x[3]++) {
+          double *u = buf.data() + 72 * openqcd::ipt(x, L);
+          if (bnd) memset(u, 0, 72 * sizeof(double));
+          for (int i = 0; i < 6; i++) {
+            u[i] = bnd ? c : u[i] - 2.0 * dc;           /* A+ */
+            u[36 + i] = bnd ? c : u[36 + i] - 2.0 * dc; /* A- */
+          }
+        }
+      }
+    }
+  }
+
+  return buf.data();
+}
+
+
+/**
+ * @brief      Load a gauge field in openQCD layout into QUDA. With open
+ *             boundary conditions the links are stored without
+ *             reconstruction and the sloppy (precondition, eigensolver)
+ *             fields with reconstruct-12 (13), which keeps zero
+ *             links zero, while reconstruct-8 (9) does not.
+ */
+static void openQCD_qudaGaugeLoadBc(void *gauge, QudaReconstructType rec, bool open_bc)
+{
+  void *buf = qudaState.init.buffer_field(qudaState.layout.world_comm, 0, gauge);
+  if (qudaState.layout.openqcd2quda(OPENQCD_FIELD_GAUGE, gauge, buf)) {
+    QudaGaugeParam gparam = newOpenQCDGaugeParam(QUDA_DOUBLE_PRECISION, rec, QUDA_ANTI_PERIODIC_T);
+    if (open_bc) {
+      gparam.reconstruct = QUDA_RECONSTRUCT_NO;
+#ifdef BUILD_QCD_PLUS_QED
+      gparam.reconstruct_sloppy = QUDA_RECONSTRUCT_13;
+#else
+      gparam.reconstruct_sloppy = QUDA_RECONSTRUCT_12;
+#endif
+    }
+    loadGaugeQuda(buf, &gparam);
+  }
+  gauge_is_cut = open_bc;
+}
+
+
+/**
  * @brief      Transfer the gauge field if the gauge field was updated in
  *             openQxD. (Re-)calculate or transfer the clover field if
  *             parameters have changed or gauge field was updated. Update the
@@ -1139,6 +1288,22 @@ static void openQCD_qudaSolverUpdate(void *param_)
   bool do_multigrid_fat_update = do_multigrid_update
     && (do_gauge_transfer || additional_prop->mg_ud_rev != qudaState.ud_rev
         || additional_prop->mg_ad_rev != qudaState.ad_rev);
+
+  /**
+   * Open boundary conditions: QUDA gets the gauge field with the links U(x,0)
+   * at x0=0 and x0=N0-2 set to zero, so that the time slices x0=0 and
+   * x0=N0-1 decouple, and the SW term computed by openQCD (sw_term()), which
+   * contains the boundary improvement term (cF-1) at x0=1 and x0=N0-2, with
+   * the value 4+m0 on the decoupled slices x0=0 and x0=N0-1 (see
+   * openQCD_qudaCloverBc()). The gauge field is loaded once per revision.
+   * cF != 1 requires QUDA_CLOVER_RECONSTRUCT=OFF (the compressed clover
+   * field has a constant diagonal).
+   */
+  const bool open_bc = qudaState.layout.bc_parms().type == 0;
+
+  if (open_bc && qudaState.layout.flds_parms().gauge != OPENQCD_GAUGE_SU3) {
+    WITH_COMM(errorQuda("Open boundary conditions are supported only for the SU(3) gauge group"));
+  }
 
   if (do_gauge_transfer) {
     if (qudaState.layout.h_gauge == nullptr) { WITH_COMM(errorQuda("qudaState.layout.h_gauge is not set.")); }
@@ -1170,12 +1335,13 @@ static void openQCD_qudaSolverUpdate(void *param_)
      * QUDA_RECONSTRUCT_8/12, but not from QUDA_RECONSTRUCT_NO. In case of
      * QUDA_RECONSTRUCT_NO the value if t_boundary has no effect.
      *
-     * @see        https://github.com/lattice/quda/issues/1315
-     * @see        Reconstruct#Unpack() in gauge_field_order.h
-     * @see        Reconstruct<8,...>#Unpack() in gauge_field_order.h
-     * @see        Reconstruct<12,...>#Unpack() in gauge_field_order.h
      */
-    openQCD_qudaGaugeLoad(h_gauge, QUDA_DOUBLE_PRECISION, rec, QUDA_ANTI_PERIODIC_T);
+    if (open_bc) {
+      std::vector<double> cut; /* freed at the end of the block */
+      openQCD_qudaGaugeLoadBc(openQCD_qudaGaugeCut(h_gauge, cut), rec, true);
+    } else {
+      openQCD_qudaGaugeLoad(h_gauge, QUDA_DOUBLE_PRECISION, rec, QUDA_ANTI_PERIODIC_T);
+    }
     gauge_field_set_revision();
     POP_RANGE;
   }
@@ -1218,7 +1384,7 @@ static void openQCD_qudaSolverUpdate(void *param_)
          would be considered out of date before every solve */
       clover_field_set_revision();
     } else {
-      if (qudaState.layout.flds_parms().gauge == OPENQCD_GAUGE_SU3) {
+      if (qudaState.layout.flds_parms().gauge == OPENQCD_GAUGE_SU3 && !open_bc) {
         /**
          * SU3 case:
          * Leaving both h_clover = h_clovinv = NULL allocates the clover field on
@@ -1229,6 +1395,36 @@ static void openQCD_qudaSolverUpdate(void *param_)
         PUSH_RANGE("loadCloverQuda", 3);
         logQuda(QUDA_DEBUG_VERBOSE, "Before loadCloverQuda: param->mu=%f, param->dslash_type=%d\n", param->mu, param->dslash_type); 
         WITH_COMM(loadCloverQuda(NULL, NULL, param));
+        POP_RANGE;
+        clover_field_set_revision();
+      } else if (open_bc) {
+        /**
+         * SU3 case with open boundary conditions: the clover term cannot be
+         * computed by QUDA from the cut links (the leaves on x0=1 and x0=N0-2
+         * contain U(x,0) at x0=0 and x0=N0-2), so the SW term of openQCD is
+         * transferred. A copy of the solver parameters is used, so that the
+         * clover field has the twist and mu of the solver. compute_clover must
+         * be false, else QUDA ignores the host field and computes the clover
+         * term from the links. clover_location is the one of the host field.
+         */
+        if (qudaState.layout.h_sw == nullptr) { WITH_COMM(errorQuda("qudaState.layout.h_sw is not set.")); }
+
+        WITH_COMM(logQuda(QUDA_VERBOSE, "Loading Clover field from openQCD (open boundary conditions) ...\n"));
+        void *h_sw = qudaState.layout.h_sw();
+        PUSH_RANGE("loadCloverQuda", 3);
+        QudaInvertParam p = *param;
+        p.clover_order = QUDA_OPENQCD_CLOVER_ORDER;
+        p.clover_location = QUDA_CPU_FIELD_LOCATION;
+        p.clover_cpu_prec = QUDA_DOUBLE_PRECISION;
+        p.compute_clover = false;
+        if (clover::reconstruct() && (dp.cF[0] != 1.0 || dp.cF[1] != 1.0)) {
+          WITH_COMM(errorQuda("Open boundary conditions with cF != 1 require QUDA built with QUDA_CLOVER_RECONSTRUCT=OFF"));
+        }
+        void *buf = qudaState.init.buffer_field(qudaState.layout.world_comm, 0, h_sw);
+        if (qudaState.layout.openqcd2quda(OPENQCD_FIELD_CLOVER, h_sw, buf)) {
+          std::vector<double> sw;
+          loadCloverQuda(openQCD_qudaCloverBc(buf, param->kappa, dp.cF, sw), NULL, &p);
+        }
         POP_RANGE;
         clover_field_set_revision();
       } else {

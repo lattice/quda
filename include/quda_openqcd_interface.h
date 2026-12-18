@@ -467,6 +467,13 @@ bool openQCD_qudaQCDPlusQEDEnabled(void);
  *             openQCD, but we have to make sure manually that the gauge field
  *             is loaded
  *
+ *             With open boundary conditions the solvers load a copy of the
+ *             gauge field in which the time-like links at x0=0 and x0=N0-2
+ *             are set to zero. After a solve the plaquette (and every other
+ *             gauge observable computed by QUDA) therefore differs from the
+ *             one of openQCD, and a warning is printed. Load the gauge field
+ *             with openQCD_qudaGaugeLoad() before measuring it.
+ *
  * @return     Plaquette value
  * @see        https://github.com/lattice/quda/wiki/Gauge-Measurements#wilson-plaquette-action
  */
