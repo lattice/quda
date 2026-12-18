@@ -1422,6 +1422,38 @@ extern "C" {
   void momResidentQuda(void *mom, QudaGaugeParam *param);
 
   /**
+   * Move the resident momentum field aside, keeping it on the device,
+   * and make a fresh resident momentum field current.  Used by
+   * force-gradient integrators, which need the force alone in an
+   * otherwise empty momentum field.  The two fields are swapped, not
+   * copied, and the scratch field is reused across calls.
+   *
+   * @param[in] zero If non-zero, the new resident momentum is zeroed
+   */
+  void saveResidentMomQuda(int zero);
+
+  /**
+   * Make the momentum field saved by saveResidentMomQuda resident
+   * again.  The momentum that was resident in the meantime is
+   * discarded.
+   */
+  void restoreResidentMomQuda(void);
+
+  /**
+   * Save a device copy of the resident gauge field (gaugePrecise), so
+   * it can be reinstated after a temporary update, as in the
+   * displaced-field step of a force-gradient integrator.
+   */
+  void saveResidentGaugeQuda(void);
+
+  /**
+   * Make the gauge field saved by saveResidentGaugeQuda resident
+   * again, replacing the current resident gauge field, and refresh the
+   * resident extended gauge field if one exists.
+   */
+  void restoreResidentGaugeQuda(void);
+
+  /**
    * Compute the gauge force and update the momentum field
    *
    * @param[in,out] mom The momentum field to be updated
