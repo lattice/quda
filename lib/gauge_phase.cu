@@ -15,7 +15,7 @@ namespace quda {
       TunableKernel2D(u, 2),
       u(u)
     {
-      strcat(aux, "phase=");
+      strcat(aux, ",phase=");
       apply(device::get_default_stream());
     }
 
@@ -67,7 +67,7 @@ namespace quda {
       u(u),
       boundary_bytes(2 * (u.Bytes() / 4) * GaugePhaseGeometry(u).boundaryTimeSlices() / u.X()[3])
     {
-      strcat(aux, "t_boundary");
+      strcat(aux, ",t_boundary");
       apply(device::get_default_stream());
     }
 
