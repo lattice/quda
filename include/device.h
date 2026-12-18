@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <utility>
+#include <vector>
 #include <quda_api.h>
 
 namespace quda
@@ -123,6 +125,29 @@ namespace quda
        @return The maximum dynamic shared memory to each block of threads
      */
     size_t max_dynamic_shared_memory();
+
+    /**
+       @brief Shared memory the driver reserves for each resident thread block; it counts against the shared memory
+       capacity of the SM (1 KiB on sm_80 and later)
+       @return The reserved shared bytes per block
+     */
+    size_t reserved_shared_memory_per_block();
+
+    /**
+       @brief Granularity of the per-block shared memory allocation: each resident block occupies its dynamic, static
+       and reserved shared memory rounded up to a multiple of this (128 bytes on sm_100, measured)
+       @return The allocation granularity in bytes
+     */
+    size_t shared_memory_allocation_granularity();
+
+    /**
+       @brief The shared memory capacities per SM that the preferred shared-memory carve-out can select, in increasing
+       order, each with a carve-out percentage that selects it.  A single capacity where the carve-out is not
+       configurable or not known, and the largest capacity alone (no L1 maximisation) on GPUs with an L2 below 16 MB
+       (see Tunable::advanceSharedBytes).
+       @return Pairs of (capacity in bytes, carve-out percentage)
+     */
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs();
 
     /**
        @brief Return the maximum number of threads per block

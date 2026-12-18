@@ -181,6 +181,18 @@ namespace quda
     size_t max_dynamic_shared_memory() { return 32000; }
 #endif
 
+    size_t reserved_shared_memory_per_block() { return 0; }
+
+    size_t shared_memory_allocation_granularity() { return 1; }
+
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs()
+    {
+      // the carve-out does not apply: a single capacity, the shared memory per compute unit
+      static const std::vector<std::pair<int, int>> single
+        = {{static_cast<int>(deviceProp.maxSharedMemoryPerMultiProcessor), 0}};
+      return single;
+    }
+
     unsigned int max_threads_per_block() { return deviceProp.maxThreadsPerBlock; }
 
     unsigned int max_threads_per_processor() { return deviceProp.maxThreadsPerMultiProcessor; }

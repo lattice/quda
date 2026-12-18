@@ -69,11 +69,13 @@ namespace quda
       if (arg.xpay) strcat(aux_base, ",xpay");
       if (arg.dagger) strcat(aux_base, ",dagger");
       setRHSstring(aux_base, in.size());
-      strcat(aux_base, ",n_rhs_tile=");
+      // with tile tuning the tile itself is tuned (TuneParam::aux.z) up to this maximum, else the tile is fixed
+      strcat(aux_base, tileTuningEnabled() ? ",n_rhs_tile_max=" : ",n_rhs_tile=");
       char tile_str[16];
       i32toa(tile_str, Arg::n_src_tile);
       strcat(aux_base, tile_str);
       if constexpr (dslash_double_store()) strcat(aux_base, ",double_store");
+      if (slabTuningEnabled()) strcat(aux_base, ",slab");
       if constexpr (Arg::prefetch_distance > 0) {
         strcat(aux_base, ",prefetch=");
         i32toa(tile_str, Arg::prefetch_distance);
@@ -99,20 +101,39 @@ namespace quda
       if (kernel_type == INTERIOR_KERNEL) strcat(aux[kernel_type], comm_dim_partitioned_string());
     }
 
-    bool tuneSharedCarveOut() const override
+    /**
+       @brief Whether tuning of the multi-RHS tile (see tuneTile) is enabled: off by default, enabled by setting the
+       environment variable QUDA_ENABLE_TUNING_TILE_DSLASH=1.  When disabled, every launch uses the largest compiled
+       tile (Arg::n_src_tile), as before the tile was tunable.
+       @return Whether tile tuning is enabled
+    */
+    static bool tileTuningEnabled()
     {
-      // default is to do carve out tuning if the architecture supports it
-      static bool tune_shared = device::shared_carve_out_supported();
+      static bool enabled = false;
       static bool init = false;
-
       if (!init) {
-        char *enable_shared_env = getenv("QUDA_ENABLE_TUNING_SHARED_CARVE_OUT_DSLASH");
-        if (enable_shared_env) {
-          if (strcmp(enable_shared_env, "0") == 0) { tune_shared = false; }
-        }
+        char *enable_tile_env = getenv("QUDA_ENABLE_TUNING_TILE_DSLASH");
+        if (enable_tile_env && strcmp(enable_tile_env, "1") == 0) enabled = true;
         init = true;
       }
-      return tune_shared;
+      return enabled;
+    }
+
+    /**
+       @brief Whether tuning of the interior site order (slabs, see slabOrder) is enabled: off by default, enabled by
+       setting the environment variable QUDA_ENABLE_TUNING_SLAB_DSLASH=1
+       @return Whether slab tuning is enabled
+    */
+    static bool slabTuningEnabled()
+    {
+      static bool enabled = false;
+      static bool init = false;
+      if (!init) {
+        char *enable_slab_env = getenv("QUDA_ENABLE_TUNING_SLAB_DSLASH");
+        if (enable_slab_env && strcmp(enable_slab_env, "1") == 0) enabled = true;
+        init = true;
+      }
+      return enabled;
     }
 
     virtual bool tuneGridDim() const override { return arg.kernel_type == EXTERIOR_KERNEL_ALL && arg.shmem > 0; }
@@ -244,23 +265,168 @@ namespace quda
       }
     }
 
+    /**
+       @brief Advance the block size, skipping sizes that do not divide the current slab (see slabValid).  When the
+       sweep wraps around it is moved on to the first valid size, and false is returned so the next tuning dimension
+       advances.
+       @param[in,out] param The tuning parameters, whose block size is advanced
+       @return Whether the block size advanced without wrapping around
+    */
     virtual bool advanceBlockDim(TuneParam &param) const override
     {
-      // if TMA is enabled we must keep parity separate in the block (2-d tuning)
-      if constexpr (dslash_prefetch_tma())
-        return TunableKernel2D_base<false>::advanceBlockDim(param);
-      else
-        return TunableKernel3D::advanceBlockDim(param);
+      auto step = [this](TuneParam &p) {
+        // if TMA is enabled we must keep parity separate in the block (2-d tuning)
+        if constexpr (dslash_prefetch_tma())
+          return TunableKernel2D_base<false>::advanceBlockDim(p);
+        else
+          return TunableKernel3D::advanceBlockDim(p);
+      };
+      bool ret = step(param);
+      while (ret && !slabValid(param, param.aux.w)) ret = step(param);
+      if (!ret)
+        while (!slabValid(param, param.aux.w)) step(param);
+      return ret;
+    }
+
+    /**
+       @brief Number of checkerboard sites in one z-layer of the local lattice
+       @return The number of checkerboard sites per z-layer
+    */
+    int layerSites() const { return arg.dc.volume_4d_cb / (arg.dc.X[3] * arg.dc.X[2]); }
+
+    /**
+       @brief Whether a slab of nz z-layers can be used with the block size of param: every block must map to a
+       contiguous range of sites, which TMA prefetch relies on, so the slab must be a multiple of the block size.  This
+       also prunes the tuning space.
+       @param[in] param The tuning parameters (block size)
+       @param[in] nz Number of z-layers per slab (0 = lexicographic order)
+       @return Whether the combination is valid
+    */
+    bool slabValid(const TuneParam &param, int nz) const { return nz == 0 || (nz * layerSites()) % param.block.x == 0; }
+
+    /**
+       @brief Whether the interior site order is tuned: only if enabled (see slabTuningEnabled), for the interior (and
+       the interior part of the uber) kernel, and if the local Lz has a proper divisor whose slab is a multiple of the
+       minimum block size
+       @return Whether the slab is tuned
+    */
+    bool tuneSlab() const
+    {
+      if (!slabTuningEnabled()) return false;
+      if (arg.kernel_type != INTERIOR_KERNEL && arg.kernel_type != UBER_KERNEL) return false;
+      return nextSlab(0) > 0;
+    }
+
+    /**
+       @brief The next candidate slab after nz: a proper divisor of the local Lz whose slab is a multiple of the
+       minimum block size
+       @param[in] nz Current number of z-layers per slab (0 to get the first candidate)
+       @return The next number of z-layers per slab, or 0 if there is none
+    */
+    int nextSlab(int nz) const
+    {
+      const int Lz = arg.dc.X[2];
+      for (int k = nz + 1; k < Lz; k++)
+        if (Lz % k == 0 && (k * layerSites()) % blockMin() == 0) return k;
+      return 0;
+    }
+
+    /**
+       @brief Advance the interior site order: the outermost tuning dimension.  Starts from lexicographic order
+       (aux.w = 0) and steps through the candidate slabs, moving the block size on to one that divides the slab (one
+       exists since nextSlab only returns slabs that are a multiple of the minimum block size).
+       @param[in,out] param The tuning parameters, whose slab (aux.w) and if needed block size are advanced
+       @return Whether the slab advanced without wrapping around to lexicographic order
+    */
+    bool advanceSlab(TuneParam &param) const
+    {
+      if (!tuneSlab()) return false;
+      param.aux.w = nextSlab(param.aux.w);
+      if (!slabValid(param, param.aux.w)) advanceBlockDim(param);
+      return param.aux.w != 0;
+    }
+
+    /**
+       @brief The interior site order selected by a set of tuning parameters
+       @param[in] param The tuning parameters
+       @return The number of z-layers per slab (0 = lexicographic order)
+    */
+    int getSlab(const TuneParam &param) const
+    {
+      if (!tuneSlab()) return 0;
+      const int nz = param.aux.w;
+      if (nz < 0 || (nz > 0 && (nz >= arg.dc.X[2] || arg.dc.X[2] % nz != 0 || !slabValid(param, nz))))
+        errorQuda("Invalid slab %d for Lz = %d and block size %d", nz, (int)arg.dc.X[2], param.block.x);
+      return nz;
+    }
+
+    /** largest multi-RHS tile compiled; the tuned tile (param.aux.z, set in arg.src_tile) is any value from 1 to
+        this, all run by the same kernel */
+    static constexpr int max_tile = Arg::n_src_tile;
+
+    /**
+       @brief The multi-RHS tile selected by a set of tuning parameters
+       @param[in] param The tuning parameters
+       @return The number of sources per thread
+    */
+    int getTile(const TuneParam &param) const
+    {
+      if constexpr (max_tile == 1) {
+        return 1;
+      } else {
+        const int tile = param.aux.z;
+        if (tile < 1 || tile > max_tile) errorQuda("Invalid multi-RHS tile %d (max %d)", tile, max_tile);
+        return tile;
+      }
+    }
+
+    /**
+       @brief Resize the y-dimension of the launch (source blocks) for the given tile
+       @param[in] tile Number of sources per thread
+    */
+    void setTile(int tile) const { resizeVector((halo.X(4) + tile - 1) / tile, arg.nParity); }
+
+    /**
+       @brief Whether the tile is tuned: only if enabled (see tileTuningEnabled) and more than one tile is compiled.
+       Not for the nvshmem uber kernel, whose y-dimension block step is tied to the vector length (see
+       initTuneParam): it keeps the largest tile.
+       @return Whether the tile is tuned
+    */
+    bool tuneTile() const { return tileTuningEnabled() && max_tile > 1 && !(arg.shmem & 64); }
+
+    /**
+       @brief Advance the multi-RHS tile, stepped once the launch dimensions for the current tile are exhausted.
+       Tiles larger than the number of sources are skipped.
+       @param[in,out] param The tuning parameters, whose tile (aux.z) and y-dimension grid are advanced
+       @return Whether the tile advanced without wrapping around to one source per thread
+    */
+    bool advanceTile(TuneParam &param) const
+    {
+      if (!tuneTile()) {
+        return false;
+      } else {
+        const int next = param.aux.z + 1;
+        const bool ret = next <= max_tile && next <= halo.X(4);
+        param.aux.z = ret ? next : 1;
+        setTile(param.aux.z);
+        param.grid.y = (vector_length_y + param.block.y - 1) / param.block.y;
+        return ret;
+      }
     }
 
     virtual bool advanceTuneParam(TuneParam &param) const override
     {
-      return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param);
+      return advanceAux(param) || advanceSharedBytes(param) || advanceBlockDim(param) || advanceGridDim(param)
+        || advanceTile(param) || advanceSlab(param);
     }
 
     virtual void initTuneParam(TuneParam &param) const override
     {
+      // tuning starts from one source per thread and lexicographic site order
+      param.aux.z = tuneTile() ? 1 : max_tile;
+      setTile(param.aux.z);
+      param.aux.w = 0;
+
       /* for nvshmem uber kernels the current synchronization requires us to keep the y and z dimension local to the
        * block. This can be removed when we introduce a finer grained synchronization which takes into account the y and
        * z components explicitly */
@@ -272,8 +438,9 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      // if not autotuning the carve out, set to the historical optimal value (prefer shared memory)
-      param.shared_carve_out = tuneSharedCarveOut() ? 0 : 100;
+      // the first candidate of the occupancy sweep: the smallest shared memory capacity (see Tunable::advanceSharedBytes)
+      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.resident_blocks = 0;
     }
 
     virtual void defaultTuneParam(TuneParam &param) const override
@@ -289,7 +456,15 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      param.shared_carve_out = 100; // historical optimal value
+      // the smallest shared memory capacity: the full L1 for a kernel that uses no shared memory
+      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+
+      // without tuning use the largest tile (the behaviour before the tile was tunable); set after the base call,
+      // which goes through initTuneParam
+      param.aux.z = max_tile;
+      setTile(max_tile);
+      param.grid.y = (vector_length_y + param.block.y - 1) / param.block.y;
+      param.aux.w = 0; // lexicographic site order
     }
 
     /**
@@ -303,6 +478,9 @@ namespace quda
     {
       tp.set_max_shared_bytes = true;
       if (dslash_prefetch_tma() && tp.block.z > 1) errorQuda("Z-dimension block size must be 1 when using TMA");
+      arg.src_tile = getTile(tp);
+      setTile(arg.src_tile);
+      arg.setSlab(getSlab(tp));
       launch_device<dslash_functor>(
         tp, stream, dslash_functor_arg<D, P, dagger, xpay, kernel_type, Arg>(arg, tp.block.x * tp.grid.x));
     }
@@ -386,8 +564,6 @@ namespace quda
 
       // this sets the communications pattern for the packing kernel
       setPackComms(arg.commDim);
-      if (!TunableKernel3D::tuneSharedCarveOut() && tuneSharedCarveOut())
-        strcat(TunableKernel3D::aux, getSharedCarveOutStr().c_str());
       fillAuxBase(app_base);
 #ifdef MULTI_GPU
       fillAux(INTERIOR_KERNEL, "policy_kernel=interior,");

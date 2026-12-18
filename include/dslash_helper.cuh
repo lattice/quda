@@ -122,6 +122,31 @@ namespace quda
   }
 
   /**
+     @brief Interior thread index -> checkerboard site index.  With arg.slab = 0 this is the identity (lexicographic
+     order, t slowest).  Otherwise each time slice is cut into slabs of arg.slab checkerboard sites (whole z-layers, so
+     a slab is a contiguous index range) and each slab is swept through all t before the next one.  This shortens the
+     reuse distance of the t-neighbour spinor reads so that they hit in L2 when many sources or a long fifth dimension
+     are in flight.  For 5-d fields the remap acts on the 4-d part of the index.  Every block maps to a contiguous range
+     provided arg.slab is a multiple of the block size, which the tuner enforces (required by TMA prefetch).
+     @param[in] idx Interior thread index (< arg.threads)
+     @param[in] arg Dslash argument struct
+     @return The checkerboard site index to work on
+  */
+  template <typename Arg> __host__ __device__ __forceinline__ int slabOrder(int idx, const Arg &arg)
+  {
+    if (arg.slab == 0) return idx;
+    int s = 0, x = idx;
+    if constexpr (Arg::nDim == 5) { // the remap acts on the 4-d part of the index
+      s = idx / arg.dc.volume_4d_cb;
+      x = idx - s * arg.dc.volume_4d_cb;
+    }
+    const int p = x / arg.slab_sweep; // slab number
+    const int rem = x - p * arg.slab_sweep;
+    const int t = rem / arg.slab; // time slice within the sweep of this slab
+    return s * arg.dc.volume_4d_cb + t * arg.slab_stride + p * arg.slab + (rem - t * arg.slab);
+  }
+
+  /**
      @brief Compute the space-time coordinates we are at.
      @param[out] coord The computed space-time coordinates
      @param[in] arg DslashArg struct
@@ -144,8 +169,11 @@ namespace quda
     const int Ls = (nDim == 5 && pc_type == QUDA_5D_PC ? (int)arg.dc.X[4] : 1);
 
     if (kernel_type == INTERIOR_KERNEL) {
+      idx = slabOrder(idx, arg);
       coord.x_cb = idx;
+      // first site of the block (used by TMA prefetch): with the slab order a block maps to a contiguous range
       coord.x_cb_0 = (target::block_idx().x - arg.pack_blocks) * target::block_dim().x;
+      if constexpr (dslash_prefetch_tma()) coord.x_cb_0 = slabOrder(coord.x_cb_0, arg);
       if (nDim == 5)
         coord.X = getCoords5CB(coord, idx, arg.dc.X, arg.X0h, parity, pc_type);
       else
@@ -333,16 +361,57 @@ namespace quda
    */
   template <typename real> constexpr int wilson_dslash_hop_unroll = is_floatfloat_v<real> ? 1 : 4;
 
+  /**
+     @brief Maximum multi-RHS register tile (RHS per thread) compiled for a given storage precision, set by
+     QUDA_MAX_MULTI_RHS_TILE or its per-precision overrides.  The tile used is autotuned up to this value.
+     @tparam Float Storage type (double and the multi-word double emulations count as double)
+  */
+  template <typename Float> constexpr int max_multi_rhs_tile()
+  {
+    if constexpr (std::is_same_v<Float, int8_t>)
+      return MAX_MULTI_RHS_TILE_QUARTER;
+    else if constexpr (std::is_same_v<Float, short>)
+      return MAX_MULTI_RHS_TILE_HALF;
+    else if constexpr (std::is_same_v<Float, float>)
+      return MAX_MULTI_RHS_TILE_SINGLE;
+    else
+      return MAX_MULTI_RHS_TILE_DOUBLE;
+  }
+
   template <typename Float_, int nDim_, typename DDArg, int nFace_ = 1, int n_src_tile_ = 1> struct DslashArg {
 
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nDim = nDim_;
     static constexpr int nFace = nFace_;
-    static constexpr int n_src_tile = n_src_tile_; // how many RHS per thread
-    static constexpr int max_regs = 0;             // by default we don't limit register count
-    static constexpr bool spill_shared = false;    // whether a given kernel should use shared memory spilling
-    static constexpr int prefetch_distance = 0;    // whether we are using prefetching in the dslash
+    static constexpr int n_src_tile = n_src_tile_; // largest number of RHS per thread compiled
+    int src_tile = n_src_tile_;                    // RHS per thread used at run time (tuned), <= n_src_tile
+    // interior site order (see slabOrder): checkerboard sites per slab (0 = lexicographic), sites per sweep of a slab
+    // through all time slices, and sites per time slice; set at launch from the tuned slab size
+    int_fastdiv slab = 0;
+    int_fastdiv slab_sweep = 1;
+    int slab_stride = 0;
+
+    /**
+       @brief Set the interior site order
+       @param[in] nz Number of z-layers per slab, 0 or the local Lz for lexicographic order
+    */
+    void setSlab(int nz)
+    {
+      const int Lz = dc.X[2], Lt = dc.X[3];
+      const int Vs = dc.volume_4d_cb / Lt;
+      if (nz <= 0 || nz >= Lz || Lz % nz != 0) {
+        slab = 0;
+        slab_sweep = 1;
+      } else {
+        slab = nz * (Vs / Lz);
+        slab_sweep = slab * Lt;
+      }
+      slab_stride = Vs;
+    }
+    static constexpr int max_regs = 0;          // by default we don't limit register count
+    static constexpr bool spill_shared = false; // whether a given kernel should use shared memory spilling
+    static constexpr int prefetch_distance = 0; // whether we are using prefetching in the dslash
     static constexpr PrefetchType prefetch_type = dslash_prefetch_type();
     const int parity;  // only use this for single parity fields
     const int nParity; // number of parities we're working on

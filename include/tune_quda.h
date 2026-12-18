@@ -24,6 +24,8 @@ namespace quda {
     unsigned int shared_bytes = 0;
     bool set_max_shared_bytes = false; // whether to opt in to max shared bytes per thread block
     int shared_carve_out = 0;          // what to set the shared carve out
+    int resident_blocks = 0; // occupancy sweep state: target resident blocks per SM (0: first candidate of a block
+                             // size); see Tunable::advanceSharedBytes.  Not stored in the tune cache.
     int4 aux = {1, 1, 1, 1};           // free parameter used as an arbitrary autotuning dimension
 
     std::string comment;
@@ -97,10 +99,6 @@ namespace quda {
     virtual bool tuneAuxDim() const { return false; }
 
     virtual bool tuneSharedBytes() const;
-    virtual bool tuneSharedCarveOut() const;
-
-    virtual int sharedCarveOutStep() const;
-    virtual std::string getSharedCarveOutStr() const;
 
     virtual bool advanceGridDim(TuneParam &param) const
     {
@@ -219,6 +217,9 @@ namespace quda {
 
     mutable int max_active_blocks = 0;
 
+    /** static shared memory of the kernel last launched while tuning (recorded with max_active_blocks) */
+    mutable int static_shared_bytes = 0;
+
     /**
        @brief Return the maximum number of blocks resident per SM
        @param[in] param TuneParam containing the launch parameters
@@ -226,35 +227,34 @@ namespace quda {
     virtual int maxBlocksPerMultiprocessor(const TuneParam &) const { return max_active_blocks; }
 
     /**
-     * The goal here is to throttle the number of thread blocks per SM
-     * by over-allocating shared memory (in order to improve L2
-     * utilization, etc.).  We thus request the smallest amount of
-     * dynamic shared memory that guarantees throttling to a given
-     * number of blocks, in order to allow some extra leeway.
-     */
-    virtual bool advanceSharedBytes(TuneParam &param) const
-    {
-      if (tuneSharedBytes()) {
-        const auto max_shared = maxSharedBytesPerBlock();
-        int max_blocks_per_sm = maxBlocksPerMultiprocessor(param);
-        int blocks_per_sm = max_shared / (param.shared_bytes ? param.shared_bytes : 1);
-	if (blocks_per_sm > max_blocks_per_sm) blocks_per_sm = max_blocks_per_sm;
-	param.shared_bytes = (blocks_per_sm > 0 ? max_shared / blocks_per_sm + 1 : max_shared + 1);
+       @brief Largest ratio between successive numbers of resident blocks per SM tried when throttling the occupancy
+       (see advanceSharedBytes): each level allows at most this fraction of the blocks of the previous one
+    */
+    static constexpr double occupancy_step = 0.75;
 
-	if (param.shared_bytes > max_shared) {
-	  TuneParam next(param);
-	  advanceBlockDim(next); // to get next blockDim
-          param.shared_bytes = setSharedBytes(next);
-          return false;
-	} else {
-	  return true;
-	}
-      } else {
-	return false;
-      }
-    }
+    /**
+       @brief Smallest number of resident threads per SM (4 warps of 32 threads) tried when throttling the occupancy
+       (see advanceSharedBytes)
+    */
+    static constexpr int min_resident_threads = 128;
 
-    virtual bool advanceSharedCarveOut(TuneParam &param) const;
+    /**
+       @brief Advance the occupancy.  Each block size is first run with only the shared memory the kernel needs and
+       the smallest shared memory capacity; its warm-up launch gives the number of blocks the registers and threads
+       allow (max_active_blocks) and the static shared memory.  A kernel that uses no shared memory has no reserved
+       shared memory either, so this launch is already unthrottled with the full L1.  A kernel that does use shared
+       memory, and whose shared memory is tuned (tuneSharedBytes), next runs with the smallest capacity that holds
+       max_active_blocks blocks; then the number of resident blocks n steps down geometrically (by occupancy_step, down
+       to min_resident_threads); for each n the carve-out selects the smallest capacity that holds exactly n blocks, and
+       the dynamic shared memory is the largest that allows n.  Each block occupies its dynamic, static and reserved
+       shared memory rounded up to the allocation granularity; an n that no capacity holds exactly is skipped.  Every
+       candidate thus keeps the largest L1 its occupancy allows, so the carve-out is not a separate tuning dimension.
+       The capacities come from device::shared_capacity_carve_outs (a single one where the carve-out is not
+       configurable or not known); the sweep state is TuneParam::resident_blocks.
+       @param[in,out] param The tuning parameters, whose shared memory, carve-out and sweep state are advanced
+       @return Whether the occupancy advanced without wrapping around
+    */
+    virtual bool advanceSharedBytes(TuneParam &param) const;
 
     virtual bool advanceAux(TuneParam &) const { return false; }
 
@@ -331,7 +331,9 @@ namespace quda {
 
 	param.grid = dim3((minThreads()+param.block.x-1)/param.block.x, 1, 1);
       }
-      param.shared_carve_out = 0; // set default carve out to prefer L1 cache
+      // the first candidate of the occupancy sweep: the smallest shared memory capacity (see advanceSharedBytes)
+      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.resident_blocks = 0;
       setSharedBytes(param);
     }
 
@@ -344,8 +346,7 @@ namespace quda {
 
     virtual bool advanceTuneParam(TuneParam &param) const
     {
-      return advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param) || advanceAux(param);
+      return advanceSharedBytes(param) || advanceBlockDim(param) || advanceGridDim(param) || advanceAux(param);
     }
 
     /**
