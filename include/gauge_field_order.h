@@ -1109,6 +1109,45 @@ namespace quda {
     };
 
     /**
+       @brief Where the t links that carry the t boundary condition are in an extended field.  Those links are on every
+       extended time slice whose coordinate, wrapped around the global lattice, is the last global time slice: one
+       slice, or several when the halo is wider than half the global lattice (e.g., local T=2 with R[3]=2 has copies
+       on slices 1, 3 and 5).  This must agree with GaugePhaseGeometry::crossesTBoundary, which applies the sign to
+       those links.  Everything is computed on the host from the field's geometry, so finding out whether a site
+       is on one of these slices takes comparisons and additions only.
+    */
+    struct ExtendedTBoundary {
+      int first;  /** checkerboard index of the first site of the first slice holding the last global time slice */
+      int stride; /** checkerboard index distance between successive copies of that slice, one global T of slices */
+      int slice;  /** number of sites of one parity on a time slice */
+      int end;    /** number of sites of one parity in the extended field */
+
+      ExtendedTBoundary(const GaugeField &u) :
+        slice(u.X()[0] * u.X()[1] * u.X()[2] / 2), end(u.X()[3] * (u.X()[0] * u.X()[1] * u.X()[2] / 2))
+      {
+        const int local_t = u.X()[3] - 2 * u.R()[3];
+        const int global_t = comm_dim(3) * local_t;
+        // the first extended time slice whose wrapped global coordinate is global_t - 1
+        const int t0 = (global_t - 1 - comm_coord(3) * local_t + u.R()[3]) % global_t;
+        first = t0 * slice;
+        stride = global_t * slice;
+      }
+
+      /**
+         @param[in] idx Checkerboard index of the site
+         @return Whether the site is on a time slice that carries the t boundary condition
+      */
+      __device__ __host__ inline bool contains(int idx) const
+      {
+        for (int lo = first; lo < end; lo += stride) {
+          if (idx < lo) return false;
+          if (idx < lo + slice) return true;
+        }
+        return false;
+      }
+    };
+
+    /**
        @brief timeBoundary Compute boundary condition correction
        @tparam ghostExchange_ Optional template the ghostExchange type to avoid the run-time overhead
        @tparam shifted Whether this is a shifted field
@@ -1122,6 +1161,7 @@ namespace quda {
        @param[in] isLastTimeSlideBound checkerboad index that is the start of the last time slice
        @param[in] isFirstTimeSlice if we're on the first time slice of nodes
        @param[in] isLastTimeSlide if we're on the last time slice of nodes
+       @param[in] extended where the extended field's boundary time slices are (used when the field is extended)
        @param[in] ghostExchange if the field is extended or not (determines indexing type)
        @return The scaling factor to be applied
     */
@@ -1129,6 +1169,7 @@ namespace quda {
     __device__ __host__ inline T timeBoundary(int idx, const I X[QUDA_MAX_DIM], const int R[QUDA_MAX_DIM], T tBoundary,
                                               T scale, int firstTimeSliceBound, int lastTimeSliceBound,
                                               bool isFirstTimeSlice, bool isLastTimeSlice,
+                                              const ExtendedTBoundary &extended,
                                               QudaGhostExchange ghostExchange = QUDA_GHOST_EXCHANGE_NO)
     {
       if (ghostExchange_ == QUDA_GHOST_EXCHANGE_PAD
@@ -1147,15 +1188,7 @@ namespace quda {
         }
       } else if (ghostExchange_ == QUDA_GHOST_EXCHANGE_EXTENDED
                  || (ghostExchange_ == QUDA_GHOST_EXCHANGE_INVALID && ghostExchange == QUDA_GHOST_EXCHANGE_EXTENDED)) {
-        if (idx >= (R[3] - 1) * X[0] * X[1] * X[2] / 2 && idx < R[3] * X[0] * X[1] * X[2] / 2) {
-          // the boundary condition is on the R[3]-1 time slice
-          return isFirstTimeSlice ? tBoundary : scale;
-        } else if (idx >= (X[3] - R[3] - 1) * X[0] * X[1] * X[2] / 2 && idx < (X[3] - R[3]) * X[0] * X[1] * X[2] / 2) {
-          // the boundary condition lies on the X[3]-R[3]-1 time slice
-          return isLastTimeSlice ? tBoundary : scale;
-        } else {
-          return scale;
-        }
+        return extended.contains(idx) ? tBoundary : scale;
       }
       return scale;
       }
@@ -1190,6 +1223,7 @@ namespace quda {
         const int lastTimeSliceBound;
         const bool isFirstTimeSlice;
         const bool isLastTimeSlice;
+        const ExtendedTBoundary extendedTBoundary;
         QudaGhostExchange ghostExchange;
 
         Reconstruct(const GaugeField &u) :
@@ -1199,6 +1233,7 @@ namespace quda {
           lastTimeSliceBound((u.X()[3] - 1) * u.X()[0] * u.X()[1] * u.X()[2] / 2),
           isFirstTimeSlice(comm_coord(3) == 0 ? true : false),
           isLastTimeSlice(comm_coord(3) == comm_dim(3) - 1 ? true : false),
+          extendedTBoundary(u),
           ghostExchange(u.GhostExchange())
         {
         }
@@ -1223,7 +1258,7 @@ namespace quda {
             anisotropy :
             timeBoundary<ghostExchange_, shifted, is_ghost>(idx, X, R, tBoundary, static_cast<real>(1.0),
                                                             firstTimeSliceBound, lastTimeSliceBound, isFirstTimeSlice,
-                                                            isLastTimeSlice, ghostExchange);
+                                                            isLastTimeSlice, extendedTBoundary, ghostExchange);
 
           // out[6] = u0*conj(out[1]*out[5] - out[2]*out[4]);
           out[6] = cmul(out[2], out[4]);
@@ -1388,6 +1423,7 @@ namespace quda {
         const int lastTimeSliceBound;
         const bool isFirstTimeSlice;
         const bool isLastTimeSlice;
+        const ExtendedTBoundary extendedTBoundary;
         QudaGhostExchange ghostExchange;
 
         // scale factor is set when using recon-9
@@ -1399,6 +1435,7 @@ namespace quda {
           lastTimeSliceBound((u.X()[3] - 1) * u.X()[0] * u.X()[1] * u.X()[2] / 2),
           isFirstTimeSlice(comm_coord(3) == 0 ? true : false),
           isLastTimeSlice(comm_coord(3) == comm_dim(3) - 1 ? true : false),
+          extendedTBoundary(u),
           ghostExchange(u.GhostExchange())
         {
         }
@@ -1512,7 +1549,7 @@ namespace quda {
             anisotropy :
             timeBoundary<ghostExchange_, shifted, is_ghost>(
               idx, X, R, tBoundary, {static_cast<real>(1.0), static_cast<real>(1.0)}, firstTimeSliceBound,
-              lastTimeSliceBound, isFirstTimeSlice, isLastTimeSlice, ghostExchange);
+              lastTimeSliceBound, isFirstTimeSlice, isLastTimeSlice, extendedTBoundary, ghostExchange);
 
           Unpack(out, in, idx, dir, phase, X, R, u);
         }
