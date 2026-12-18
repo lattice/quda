@@ -1,6 +1,7 @@
 #include <cstring>
 
 #include <multigrid.h>
+#include <multigrid.hpp>
 #include <tune_quda.h>
 #include <random_quda.h>
 #include <vector_io.h>
@@ -107,7 +108,6 @@ namespace quda
         transfer = new Transfer(param.B, param.Nvec, param.NblockOrtho, param.blockOrthoTwoPass, param.geoBlockSize,
                                 param.spinBlockSize, param.mg_global.precision_null[param.level],
                                 param.mg_global.transfer_type[param.level]);
-        transfer->set_use_mma(param.transfer_use_mma);
         for (int i = 0; i < QUDA_MAX_MG_LEVEL; i++)
           param.mg_global.geo_block_size[param.level][i] = param.geoBlockSize[i];
 
@@ -151,7 +151,12 @@ namespace quda
       // (only if using managed memory and prefetching is enabled, otherwise no-op)
       for (int i = 0; i < param.Nvec; i++) { param.B[i].prefetch(QUDA_CPU_FIELD_LOCATION); }
 
+      // the coarse operator construction requires the native-ordered vectors
+      transfer->set_use_mma(false);
       createCoarseDirac();
+
+      // once coarse operators has been constructed, enable MMA for the transfer operators
+      transfer->set_use_mma(param.transfer_use_mma);
     }
 
     // delay allocating smoother until after coarse-links have been created
@@ -247,25 +252,17 @@ namespace quda
   {
     pushLevel(param.level);
 
-    if (presmoother) {
-      delete presmoother;
-      presmoother = nullptr;
-    }
+    if (postsmoother && postsmoother != presmoother) delete postsmoother;
+    postsmoother = nullptr;
 
-    if (param_presmooth) {
-      delete param_presmooth;
-      param_presmooth = nullptr;
-    }
+    if (presmoother) delete presmoother;
+    presmoother = nullptr;
 
-    if (postsmoother) {
-      delete postsmoother;
-      postsmoother = nullptr;
-    }
+    if (param_postsmooth) delete param_postsmooth;
+    param_postsmooth = nullptr;
 
-    if (param_postsmooth) {
-      delete param_postsmooth;
-      param_postsmooth = nullptr;
-    }
+    if (param_presmooth) delete param_presmooth;
+    param_presmooth = nullptr;
 
     popLevel();
   }
@@ -329,10 +326,14 @@ namespace quda
       // we never need to compute the true residual for a post smoother
       param_postsmooth->compute_true_res = false;
 
-      postsmoother = (param_postsmooth->inv_type != QUDA_INVALID_INVERTER && param_postsmooth->maxiter > 0) ?
-        Solver::create(*param_postsmooth, *param.matSmooth, *param.matSmoothSloppy, *param.matSmoothSloppy,
-                       *param.matSmoothSloppy) :
-        nullptr;
+      if (presmoother && param_postsmooth->inv_type == param_presmooth->inv_type && param.nu_post == param.nu_pre) {
+        postsmoother = presmoother;
+      } else {
+        postsmoother = (param_postsmooth->inv_type != QUDA_INVALID_INVERTER && param_postsmooth->maxiter > 0) ?
+          Solver::create(*param_postsmooth, *param.matSmooth, *param.matSmoothSloppy, *param.matSmoothSloppy,
+                         *param.matSmoothSloppy) :
+          nullptr;
+      }
     }
     logQuda(QUDA_VERBOSE, "Smoother done\n");
 
@@ -602,9 +603,7 @@ namespace quda
             param.mg_global.vec_load[param.level + 1] == QUDA_BOOLEAN_TRUE
             && (strcmp(param.mg_global.vec_infile[param.level + 1], "") != 0)) {
           std::string vec_infile(param.mg_global.vec_infile[param.level + 1]);
-          vec_infile += "_level_";
-          vec_infile += std::to_string(param.level + 1);
-          vec_infile += "_defl_";
+          vec_infile += "_level_" + std::to_string(param.level + 1) + "_defl_";
           vec_infile += std::to_string(param.mg_global.n_vec[param.level + 1]);
           strcpy(param_coarse_solver->eig_param.vec_infile, vec_infile.c_str());
         }
@@ -613,9 +612,7 @@ namespace quda
             param.mg_global.vec_store[param.level + 1] == QUDA_BOOLEAN_TRUE
             && (strcmp(param.mg_global.vec_outfile[param.level + 1], "") != 0)) {
           std::string vec_outfile(param.mg_global.vec_outfile[param.level + 1]);
-          vec_outfile += "_level_";
-          vec_outfile += std::to_string(param.level + 1);
-          vec_outfile += "_defl_";
+          vec_outfile += "_level_" + std::to_string(param.level + 1) + "_defl_";
           vec_outfile += std::to_string(param.mg_global.n_vec[param.level + 1]);
           strcpy(param_coarse_solver->eig_param.vec_outfile, vec_outfile.c_str());
           param_coarse_solver->eig_param.partfile = param.mg_global.mg_vec_partfile[param.level + 1];
@@ -719,16 +716,11 @@ namespace quda
       if (diracCoarseSmoother) delete diracCoarseSmoother;
       if (matCoarseResidual) delete matCoarseResidual;
       if (diracCoarseResidual) delete diracCoarseResidual;
-      if (postsmoother) delete postsmoother;
-      if (param_postsmooth) delete param_postsmooth;
     }
 
-    if (rng) {
-      delete rng;
-    }
+    if (rng) delete rng;
 
-    if (presmoother) delete presmoother;
-    if (param_presmooth) delete param_presmooth;
+    destroySmoother();
     if (param_coarse) delete param_coarse;
 
     popLevel();
@@ -793,7 +785,7 @@ namespace quda
       auto max_deviation = blas::max_deviation(param.B, fine_tmp);
       auto deviation = xmyNorm(param.B, fine_tmp);
       auto coarse_norm = norm2(coarse_tmp);
-      auto fine_norm = norm2(coarse_tmp);
+      auto fine_norm = norm2(fine_tmp);
       for (auto i = 0; i < param.Nvec; i++) {
         auto l2_deviation = sqrt(deviation[i]) / B_norm[i];
         logQuda(
@@ -1159,8 +1151,68 @@ namespace quda
 
     ColorSpinorParam csParam(b[0]);
     auto r = getFieldTmp<ColorSpinorField>(presmoother ? b.size() : 0, csParam);
-    resize(r_coarse, b.size(), QUDA_NULL_FIELD_CREATE);
-    resize(x_coarse, b.size(), QUDA_NULL_FIELD_CREATE);
+    if (presmoother && b[0].Nvec() > 1) {
+      // b is a set of packed (super) vectors, which can each have a different number of lanes
+      cvector_ref<ColorSpinorField> rv {r};
+      for (auto k = 0u; k < b.size(); k++) {
+        rv[k].Nvec_actual(b[k].Nvec_actual());
+        if (rv[k].SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+          rv[k].Even().Nvec_actual(b[k].Nvec_actual());
+          rv[k].Odd().Nvec_actual(b[k].Nvec_actual());
+        }
+      }
+    }
+
+    // the coarsest level has no coarse-grid correction, and so no coarse fields: it only runs as a smoother (e.g.,
+    // as the Schwarz preconditioner of the coarsest solve)
+    const bool coarsest = param.level == param.Nlevel - 1;
+
+    // are we collapsing the MRHS system to super systems?
+    auto collapse = !coarsest && param.mg_global.collapse_mrhs[param.level + 1] && b.size_actual() > 1;
+
+    // The number of lanes in each packed (super) vector.  A packed vector holds at most the largest instantiated
+    // MRHS size, so a larger batch is split into the fewest, evenly sized packed vectors that fit.  If the source is
+    // already a set of packed vectors, we follow its structure.
+    std::vector<int> chunks;
+    if (collapse) {
+      if (b[0].Nvec() > 1) {
+        for (auto k = 0u; k < b.size(); k++) chunks.push_back(b[k].Nvec_actual());
+      } else {
+        const size_t max_size = instantiated_nVec_to_use(b.size());
+        const size_t n_chunk = (b.size() + max_size - 1) / max_size;
+        for (size_t k = 0; k < n_chunk; k++) chunks.push_back(b.size() / n_chunk + (k < b.size() % n_chunk ? 1 : 0));
+      }
+    }
+
+    auto csParam_mma = ColorSpinorParam(coarsest ? b[0] : r_coarse[0]);
+    csParam_mma.nVec = collapse ? instantiated_nVec_to_use(*std::max_element(chunks.begin(), chunks.end())) : 1;
+    csParam_mma.nColor *= csParam_mma.nVec;
+    csParam_mma.nVec_actual = collapse ? chunks[0] : b.size_actual();
+    csParam_mma.fieldOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
+
+    auto r_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? chunks.size() : 0, csParam_mma);
+    auto x_coarse_mma = getFieldTmp<ColorSpinorField>(collapse ? chunks.size() : 0, csParam_mma);
+    if (collapse) {
+      // the packed vectors can have different numbers of lanes
+      cvector_ref<ColorSpinorField> rv {r_coarse_mma}, xv {x_coarse_mma};
+      for (auto k = 0u; k < chunks.size(); k++) {
+        for (ColorSpinorField *f : {&rv[k], &xv[k]}) {
+          f->Nvec_actual(chunks[k]);
+          if (f->SiteSubset() == QUDA_FULL_SITE_SUBSET) {
+            f->Even().Nvec_actual(chunks[k]);
+            f->Odd().Nvec_actual(chunks[k]);
+          }
+        }
+      }
+    }
+
+    if (!collapse && !coarsest) {
+      resize(r_coarse, b.size_actual(), QUDA_NULL_FIELD_CREATE);
+      resize(x_coarse, b.size_actual(), QUDA_NULL_FIELD_CREATE);
+    }
+
+    auto &r_c = collapse ? cvector_ref<ColorSpinorField> {r_coarse_mma} : r_coarse;
+    auto &x_c = collapse ? cvector_ref<ColorSpinorField> {x_coarse_mma} : x_coarse;
 
     if (outer_solution_type == QUDA_MATPC_SOLUTION && inner_solution_type == QUDA_MAT_SOLUTION)
       errorQuda("Unsupported solution type combination");
@@ -1172,7 +1224,10 @@ namespace quda
       std::vector<ColorSpinorField> out(b.size()), in(b.size());
       diracSmoother->prepare(out, in, x, b, outer_solution_type);
 
-      if (presmoother) (*presmoother)(out, in);
+      if (presmoother) {
+        presmoother->update_param(*param_presmooth);
+        (*presmoother)(out, in);
+      }
 
       if (!smoother_solver_uniform) diracSmoother->reconstruct(x, b, inner_solution_type);
 
@@ -1190,25 +1245,28 @@ namespace quda
                                                      r;
 
         // restrict to the coarse grid
-        transfer->R(r_coarse, residual);
+        transfer->R(r_c, residual);
 
         // recurse to the next lower level
-        (*coarse_solver)(x_coarse, r_coarse);
+        (*coarse_solver)(x_c, r_c);
 
         // prolongate back to this grid
         if (!presmoother) {
-          transfer->P(inner_solution_type == outer_solution_type ? x : x(parity), x_coarse);
+          transfer->P(inner_solution_type == outer_solution_type ? x : x(parity), x_c);
         } else { // we must sum to the presmoother solution
           auto res = inner_solution_type == outer_solution_type ? cvector_ref<ColorSpinorField>(r) :
                                                                   cvector_ref<ColorSpinorField>(r)(parity);
-          transfer->P(res, x_coarse);
+          transfer->P(res, x_c);
           xpy(res, inner_solution_type == outer_solution_type ? x : x(parity));
         }
       }
 
       if (!smoother_solver_uniform) diracSmoother->prepare(out, in, x, b, inner_solution_type);
 
-      if (postsmoother) (*postsmoother)(out, in);
+      if (postsmoother) {
+        postsmoother->update_param(*param_postsmooth);
+        (*postsmoother)(out, in);
+      }
 
       diracSmoother->reconstruct(x, b, outer_solution_type);
 
@@ -1270,6 +1328,51 @@ namespace quda
       saveVectors(param.B);
     }
     if (param.level < param.Nlevel - 2) coarse->dumpNullVectors();
+  }
+
+  void MG::rebuildFromNullSpace(bool refresh)
+  {
+    pushLevel(param.level);
+
+    // rebuild this level's transfer operator, and with it the coarse operator, from the updated vectors
+    resetTransfer = true;
+    reset();
+
+    if (param.level < param.Nlevel - 2) {
+      // The new transfer operator has a new coarse basis, so the coarse-level vectors from before
+      // no longer mean anything.  As in the DDalphaAMG bootstrap setup, start the coarse level
+      // from the updated vectors restricted through the new transfer operator, refine them on the
+      // coarse level if we are generating on all levels, and rebuild the coarse level from them.
+      logQuda(QUDA_VERBOSE, "Restricting null space vectors\n");
+      for (auto i = 0; i < param.Nvec; i++) {
+        zero(B_coarse[i]);
+        transfer->R(B_coarse[i], param.B[i]);
+      }
+
+      const auto &mg = param.mg_global;
+      const int l = param.level + 1;
+      const bool load = mg.vec_load[l] == QUDA_BOOLEAN_TRUE && strcmp(mg.vec_infile[l], "") != 0;
+      const bool regenerate = mg.generate_all_levels == QUDA_BOOLEAN_TRUE
+        && mg.compute_null_vector == QUDA_COMPUTE_NULL_VECTOR_YES && mg.num_setup_iter[l] > 0 && !load;
+
+      if (regenerate) {
+        // the coarse level may have more vectors than this level, start those from random
+        for (auto i = param.Nvec; i < static_cast<int>(B_coarse.size()); i++)
+          spinorNoise(B_coarse[i], *coarse->rng, QUDA_NOISE_UNIFORM);
+
+        if (mg.use_eig_solver[l])
+          coarse->generateEigenVectors();
+        else
+          coarse->generateNullVectors(B_coarse, refresh);
+
+        // an MG setup solver on the coarse level has already rebuilt the levels below it
+        if (mg.use_eig_solver[l] || mg.setup_inv_type[l] != QUDA_MG_INVERTER) coarse->rebuildFromNullSpace(refresh);
+      } else {
+        coarse->rebuildFromNullSpace(refresh);
+      }
+    }
+
+    popLevel();
   }
 
   void MG::generateNullVectors(std::vector<ColorSpinorField> &B, bool refresh)
@@ -1426,28 +1529,12 @@ namespace quda
         }
       }
 
+      // with an MG setup solver, rebuild the hierarchy from the updated vectors so the next iteration uses it
       if (solverParam.inv_type == QUDA_MG_INVERTER) {
-
-        if (transfer) {
-          resetTransfer = true;
-          reset();
-          if ( param.level < param.Nlevel-2 ) {
-            if ( param.mg_global.generate_all_levels == QUDA_BOOLEAN_TRUE ) {
-              coarse->generateNullVectors(B_coarse, refresh);
-            } else {
-              logQuda(QUDA_VERBOSE, "Restricting null space vectors\n");
-              for (auto i = 0; i < param.Nvec; i++) {
-                zero(B_coarse[i]);
-                transfer->R(B_coarse[i], param.B[i]);
-              }
-              // rebuild the transfer operator in the coarse level
-              coarse->resetTransfer = true;
-              coarse->reset();
-            }
-          }
-        } else {
-          reset();
-        }
+        if (transfer)
+          rebuildFromNullSpace(refresh);
+        else
+          reset(); // first iteration: build the hierarchy below this level for the first time
       }
     }
 
@@ -1654,7 +1741,8 @@ namespace quda
 
     // Dummy array to keep the eigensolver happy.
     ColorSpinorParam csParam(param.B[0]);
-    csParam.gammaBasis = QUDA_UKQCD_GAMMA_BASIS;
+    // match the basis of the null-space vectors the eigenvectors are copied into (degrand-rossi for staggered)
+    csParam.gammaBasis = param.B[0].Nspin() == 1 ? QUDA_DEGRAND_ROSSI_GAMMA_BASIS : QUDA_UKQCD_GAMMA_BASIS;
     csParam.create = QUDA_ZERO_FIELD_CREATE;
     // This is the vector precision used by matResidual
     csParam.setPrecision(param.mg_global.invert_param->cuda_prec_sloppy, QUDA_INVALID_PRECISION, true);

@@ -23,7 +23,7 @@ namespace quda {
   {
     Solver::create(x, b);
 
-    if (!init || r.size() != b.size()) {
+    if (!init || r.size() != b.size() || !ColorSpinorField::are_compatible(r[0], b[0])) {
       getProfile().TPSTART(QUDA_PROFILE_INIT);
 
       ColorSpinorParam csParam(x[0]);
@@ -55,6 +55,8 @@ namespace quda {
       init = true;
       getProfile().TPSTOP(QUDA_PROFILE_INIT);
     } // init
+
+    update_nvec_actual(b, y, r, p, v, t, r_sloppy, r0, x_sloppy);
   }
 
   cvector_ref<const ColorSpinorField> BiCGstab::get_residual()
@@ -120,7 +122,7 @@ namespace quda {
     }
 
     // Compute initial residual depending on whether we have an initial guess or not.
-    if (param.use_init_guess == QUDA_USE_INIT_GUESS_YES) {
+    if (use_init_guess) {
       mat(r, x);
       r2 = blas::xmyNorm(b, r);
       for (auto i = 0u; i < b.size(); i++)

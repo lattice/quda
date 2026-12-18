@@ -230,6 +230,8 @@ namespace quda
     vector_ref() = default;
     vector_ref(const vector_ref &) = default;
     vector_ref(vector_ref &&) = default;
+    vector_ref &operator=(const vector_ref &) = default;
+    vector_ref &operator=(vector_ref &) = default;
 
     /**
        Unary constructor
@@ -441,8 +443,10 @@ namespace quda
     template <class U = T>
     std::enable_if_t<std::is_same_v<std::remove_const_t<U>, ColorSpinorField>, bool> isNative() const
     {
-      for (auto i = 0u; i < vector::size(); i++)
-        if (!operator[](i).isNative()) errorQuda("Non-native field detected %u", i);
+      // all fields must agree; a uniformly non-native batch is valid and simply returns false
+      for (auto i = 1u; i < vector::size(); i++)
+        if (operator[](i - 1).isNative() != operator[](i).isNative())
+          errorQuda("Mixed native / non-native fields detected %u", i);
       return operator[](0).isNative();
     }
 
@@ -468,6 +472,16 @@ namespace quda
     std::enable_if_t<std::is_same_v<std::remove_const_t<U>, ColorSpinorField>, std::string> AuxString() const
     {
       return operator[](0).AuxString();
+    }
+
+    template <class U = T>
+    std::enable_if_t<std::is_same_v<std::remove_const_t<U>, ColorSpinorField>, size_t> size_actual() const
+    {
+      if (operator[](0).Nvec() == 1) return vector::size();
+      // a set of packed (super) vectors, the total is the sum over the set
+      size_t n = 0;
+      for (auto i = 0u; i < vector::size(); i++) n += operator[](i).Nvec_actual();
+      return n;
     }
 
     template <class U = T>
