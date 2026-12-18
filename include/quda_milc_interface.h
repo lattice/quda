@@ -1126,6 +1126,44 @@ extern "C" {
   double qudaMomAction(int precision, QudaMILCSiteArg_t *arg);
 
   /**
+   * Force-gradient integrator support.  These let the host keep the
+   * momentum and gauge field resident on the device across the
+   * displaced-field step  U' = exp(c F(U)) U,  P += eps F(U'),  U <- U
+   * of a force-gradient integrator.  QUDA_MILC_HAVE_FG_RESIDENT is
+   * defined when they are available.
+   */
+#define QUDA_MILC_HAVE_FG_RESIDENT 1
+
+  /**
+   * Move the resident momentum aside, on the device, and make a fresh
+   * resident momentum field current.  Requires a resident momentum
+   * (qudaMomLoad).
+   * @param[in] zero If non-zero, zero the new resident momentum
+   */
+  void qudaMomResidentSave(int zero);
+
+  /**
+   * Reinstate the momentum saved by qudaMomResidentSave.  The momentum
+   * resident in the meantime is discarded.
+   */
+  void qudaMomResidentRestore(void);
+
+  /**
+   * Save the resident gauge field, if there is one (gauge pipeline),
+   * on the device.  The host copy is not touched; the caller keeps the
+   * host gauge field consistent itself.
+   */
+  void qudaGaugeResidentSave(void);
+
+  /**
+   * Undo every change to the resident gauge field since
+   * qudaGaugeResidentSave.  If a field was saved it is made resident
+   * again; otherwise any field that became resident in the meantime is
+   * dropped, so the next call loads the (restored) host field.
+   */
+  void qudaGaugeResidentRestore(void);
+
+  /**
    * Apply the staggered phase factors to the gauge field.  If the
    * imaginary chemical potential is non-zero then the phase factor
    * exp(imu/T) will be applied to the links in the temporal
