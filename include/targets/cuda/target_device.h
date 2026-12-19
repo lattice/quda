@@ -366,4 +366,3 @@ namespace quda
 
 } // namespace quda
 
-#undef QUDA_CUDA_CC

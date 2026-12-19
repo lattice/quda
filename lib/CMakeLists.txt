@@ -35,7 +35,7 @@ set (QUDA_OBJS
   inv_cg3_quda.cpp inv_ca_gcr.cpp inv_ca_cg.cpp
   inv_gcr_quda.cpp inv_mr_quda.cpp inv_sd_quda.cpp
   inv_pcg_quda.cpp inv_mre.cpp interface_quda.cpp util_quda.cpp
-  color_spinor_field.cpp color_spinor_util.cu color_spinor_project_domain_decomp.cu
+  color_spinor_field.cpp color_spinor_util.cpp color_spinor_project_domain_decomp.cu
   field_cache.cpp
   gauge_covdev.cpp dirac.cpp
   clover_field.cpp lattice_field.cpp gauge_field.cpp
@@ -498,7 +498,7 @@ configure_file(spinor_dilute.in.cu spinor_dilute.cu @ONLY)
 configure_file(spin_duplicate.in.cu spin_duplicate.cu @ONLY)
 configure_file(copy_color_spinor_mg.in.hpp copy_color_spinor_mg.hpp @ONLY)
 configure_file(color_spinor_pack.in.cu color_spinor_pack.cu @ONLY)
-configure_file(color_spinor_util.in.cu color_spinor_util.cu @ONLY)
+configure_file(color_spinor_util.in.cpp color_spinor_util.cpp @ONLY)
 configure_file(dslash_coarse_mma.in.hpp dslash_coarse_mma.hpp @ONLY)
 configure_file(block_transpose.in.cu block_transpose.cu @ONLY)
 configure_file(multigrid.in.hpp multigrid.hpp @ONLY)
