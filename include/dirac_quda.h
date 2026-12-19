@@ -319,6 +319,17 @@ namespace quda {
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const = 0;
 
     /**
+       @brief Apply M with a separate shift for each right-hand side, out[i] = (M + shift[i]) in[i].  This is
+       only supported by the staggered operators, where the shift is fused into the mass term of the dslash if
+       QUDA_DSLASH_STAGGERED_RHS_SHIFT is enabled, and applied with a batched axpy otherwise.
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] shift The shift for each right-hand side
+    */
+    virtual void MShift(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
+    { errorQuda("Per-RHS shifts are not supported by %s", typeid(*this).name()); }
+
+    /**
        @brief Apply MdagM operator which may be optimized
     */
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const = 0;
@@ -1437,6 +1448,14 @@ public:
     virtual void DslashXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                             QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t k) const override;
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
+    /**
+       @brief Apply M with a separate shift for each right-hand side, out[i] = (M + shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] shift The shift for each right-hand side
+    */
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1506,6 +1525,14 @@ public:
     DiracStaggeredPC& operator=(const DiracStaggeredPC &dirac);
 
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
+    /**
+       @brief Apply M with a separate shift for each right-hand side, out[i] = (M + shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] shift The shift for each right-hand side
+    */
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1650,6 +1677,14 @@ public:
     virtual void DslashXpay(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
                             QudaParity parity, cvector_ref<const ColorSpinorField> &x, real_t k) const override;
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
+    /**
+       @brief Apply M with a separate shift for each right-hand side, out[i] = (M + shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] shift The shift for each right-hand side
+    */
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -1751,6 +1786,14 @@ public:
     DiracImprovedStaggeredPC& operator=(const DiracImprovedStaggeredPC &dirac);
 
     virtual void M(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
+    /**
+       @brief Apply M with a separate shift for each right-hand side, out[i] = (M + shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] shift The shift for each right-hand side
+    */
+    virtual void MShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                        cvector<real_t> &shift) const override;
     virtual void MdagM(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const override;
 
     virtual void prepare(cvector_ref<ColorSpinorField> &out, cvector_ref<ColorSpinorField> &in,
@@ -2315,6 +2358,16 @@ public:
      */
     virtual void operator()(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in) const = 0;
 
+    /**
+       @brief Multi-RHS operator application with an additional shift for each right-hand side, which is added
+       to the shift member: out[i] = (op + shift + rhs_shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] rhs_shift The additional shift for each right-hand side
+     */
+    virtual void applyShift(cvector_ref<ColorSpinorField> &, cvector_ref<const ColorSpinorField> &, cvector<real_t> &) const
+    { errorQuda("Per-RHS shifts are not supported by %s", typeid(*this).name()); }
+
     QudaMatPCType getMatPCType() const { return dirac->getMatPCType(); }
 
     virtual int getStencilSteps() const = 0;
@@ -2365,6 +2418,21 @@ public:
     {
       dirac->M(out, in);
       if (shift != 0.0) blas::axpy(shift, in, out);
+    }
+
+    /**
+       @brief Multi-RHS operator application with an additional shift for each right-hand side, which is added
+       to the shift member: out[i] = (M + shift + rhs_shift[i]) in[i]
+       @param[out] out The vector of output fields
+       @param[in] in The vector of input fields
+       @param[in] rhs_shift The additional shift for each right-hand side
+     */
+    void applyShift(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                    cvector<real_t> &rhs_shift) const override
+    {
+      vector<real_t> s(rhs_shift);
+      for (auto &si : s) si += shift;
+      dirac->MShift(out, in, s);
     }
 
     int getStencilSteps() const override { return dirac->getStencilSteps(); }

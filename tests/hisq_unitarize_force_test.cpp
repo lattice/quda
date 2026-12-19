@@ -62,13 +62,21 @@ static void hisq_force_init()
   gParam.setPrecision(gaugeParam.cuda_prec, true);
 
   cudaFatLink = new quda::GaugeField(gParam);
+  gParam.per_link_scale = true; // the forces carry per-link scales (bit-packed fp32)
   cudaOprod = new quda::GaugeField(gParam);
   cudaResult = new quda::GaugeField(gParam);
+  gParam.per_link_scale = false;
 
   gParam.order = QUDA_QDP_GAUGE_ORDER;
 
   cudaFatLink->copy(*cpuFatLink);
   cudaOprod->copy(*cpuOprod);
+
+  // The device copies round to the storage format (e.g., bit-packed fp32 fixed point). Hand the reference exactly
+  // the inputs the device holds, so the comparison measures the kernel alone rather than that rounding amplified
+  // by the unitarization.
+  cpuFatLink->copy(*cudaFatLink);
+  cpuOprod->copy(*cudaOprod);
 }
 
 static void hisq_force_end()
@@ -124,6 +132,15 @@ TEST(hisq_force_unitarize, verify)
       quda::comm_allreduce_int(res[dir]);
       res[dir] /= quda::comm_size();
     }
+
+    // report the actual largest deviation, not just pass/fail against accuracy
+    double max_dev = 0.0;
+    for (int dir = 0; dir < 4; ++dir)
+      max_dev = std::max(max_dev,
+                         compare_floats_v2(cpuReference->data<void *>(dir), cpuResult->data<void *>(dir),
+                                           cpuReference->Volume() * gauge_site_size, INFINITY, gaugeParam.cpu_prec));
+    quda::comm_allreduce_max(max_dev);
+    printfQuda("Max deviation: %.6e (tolerance %g)\n", max_dev, accuracy);
   }
 
   hisq_force_end();

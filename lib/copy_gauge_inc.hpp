@@ -13,6 +13,14 @@ namespace quda
   {
     if (out.isNative()) {
       if (out.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+        if constexpr (std::is_same_v<FloatOut, float> && length == 18) {
+          if (out.PerLinkScale()) {
+            using G = per_link_gauge_t<FloatOut>;
+            copyGauge<FloatOut, FloatIn, length, fine_grain()>(G(out, Out, outGhost), inOrder, out, in, location, scale,
+                                                               type);
+            return;
+          }
+        }
         typedef typename gauge_mapper<FloatOut, QUDA_RECONSTRUCT_NO>::type G;
         copyGauge<FloatOut, FloatIn, length, fine_grain()>(G(out, Out, outGhost), inOrder, out, in, location, scale,
                                                            type);
@@ -161,6 +169,13 @@ namespace quda
     // reconstruction only supported on FloatN fields currently
     if (in.isNative()) {
       if (in.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+        if constexpr (std::is_same_v<FloatIn, float> && length == 18) {
+          if (in.PerLinkScale()) {
+            using G = per_link_gauge_t<FloatIn>;
+            copyGauge<FloatOut, FloatIn, length>(G(in, In, inGhost), out, in, location, scale, Out, outGhost, type);
+            return;
+          }
+        }
         typedef typename gauge_mapper<FloatIn, QUDA_RECONSTRUCT_NO>::type G;
         copyGauge<FloatOut, FloatIn, length>(G(in, In, inGhost), out, in, location, scale, Out, outGhost, type);
       } else if (in.Reconstruct() == QUDA_RECONSTRUCT_12) {
@@ -291,6 +306,7 @@ namespace quda
 
   template <typename Arg> void copyMom(Arg &arg, GaugeField &out, const GaugeField &in, QudaFieldLocation location)
   {
+    arg.max = out.CopyMeasure();
     CopyGauge<Arg> momCopier(arg, out, in, location);
     momCopier.apply(device::get_default_stream());
   }

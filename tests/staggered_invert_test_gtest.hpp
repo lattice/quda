@@ -72,13 +72,16 @@ bool skip_test(test_t param)
 
 std::vector<std::array<quda::real_t, 2>> solve(test_t param);
 
-TEST_P(StaggeredInvertTest, verify)
+/**
+   @brief Run a solve with the given test parameters and check the residuals of each solution against the
+   requested tolerances
+   @param[in] param The test parameters
+*/
+void verify_solve(test_t param)
 {
-  if (skip_test(GetParam())) GTEST_SKIP();
-
   inv_param.tol = 0.0;
   inv_param.tol_hq = 0.0;
-  auto res_t = ::testing::get<7>(GetParam());
+  auto res_t = ::testing::get<7>(param);
   if (res_t & QUDA_L2_RELATIVE_RESIDUAL) inv_param.tol = tol;
   if (res_t & QUDA_HEAVY_QUARK_RESIDUAL) inv_param.tol_hq = tol_hq;
 
@@ -112,7 +115,7 @@ TEST_P(StaggeredInvertTest, verify)
   verify_tol *= (1 + std::log(quda::comm_size()) / std::log(dof));
   tol_hq *= (1 + std::log(quda::comm_size()) / std::log(dof));
 
-  for (auto rsd : solve(GetParam())) {
+  for (auto rsd : solve(param)) {
     if (res_t & QUDA_L2_RELATIVE_RESIDUAL) {
       EXPECT_FALSE(std::isnan(rsd[0])) << "Nan has propagated into the result";
       verify_tol = checkReasonableHostDeviation(static_cast<double>(rsd[0]), verify_tol, prec, gauge_param.reconstruct);
@@ -126,6 +129,29 @@ TEST_P(StaggeredInvertTest, verify)
   }
 
   inv_param.ca_basis = ca_basis_tmp;
+}
+
+TEST_P(StaggeredInvertTest, verify)
+{
+  if (skip_test(GetParam())) GTEST_SKIP();
+  verify_solve(GetParam());
+}
+
+// multi-shift tests: the test parameters, and whether the shifts are refined together as one multi-RHS solve
+using multishift_test_t = ::testing::tuple<test_t, bool>;
+
+class StaggeredInvertMultiShiftTest : public ::testing::TestWithParam<multishift_test_t>
+{
+};
+
+TEST_P(StaggeredInvertMultiShiftTest, verify)
+{
+  auto param = ::testing::get<0>(GetParam());
+  if (skip_test(param)) GTEST_SKIP();
+  auto refine_batched = multishift_refine_batched;
+  multishift_refine_batched = ::testing::get<1>(GetParam());
+  verify_solve(param);
+  multishift_refine_batched = refine_batched;
 }
 
 std::string gettestname(::testing::TestParamInfo<test_t> param)
@@ -148,6 +174,19 @@ std::string gettestname(::testing::TestParamInfo<test_t> param)
   auto res_t = ::testing::get<7>(param.param);
   if (res_t & QUDA_L2_RELATIVE_RESIDUAL) name += std::string("_l2");
   if (res_t & QUDA_HEAVY_QUARK_RESIDUAL) name += std::string("_heavy_quark");
+  return name;
+}
+
+/**
+   @brief Return the name of a multi-shift test: the name of the underlying test, with "_batched_refine" appended
+   if the shifts are refined together
+   @param[in] param The test parameters and index
+   @return The test name
+*/
+std::string getmultishifttestname(::testing::TestParamInfo<multishift_test_t> param)
+{
+  auto name = gettestname(::testing::TestParamInfo<test_t>(::testing::get<0>(param.param), param.index));
+  if (::testing::get<1>(param.param)) name += std::string("_batched_refine");
   return name;
 }
 
@@ -196,12 +235,13 @@ INSTANTIATE_TEST_SUITE_P(Full, StaggeredInvertTest,
                                  Values(1), solution_accumulator_pipelines, no_schwarz, no_heavy_quark),
                          gettestname);
 
-// preconditioned multi-shift solves
-INSTANTIATE_TEST_SUITE_P(MultiShiftEvenOdd, StaggeredInvertTest,
-                         Combine(Values(QUDA_CG_INVERTER), Values(QUDA_MATPC_SOLUTION), Values(QUDA_DIRECT_PC_SOLVE),
-                                 sloppy_precisions, Values(10), solution_accumulator_pipelines, no_schwarz,
-                                 no_heavy_quark),
-                         gettestname);
+// preconditioned multi-shift solves, refining the shifts one after another and together
+INSTANTIATE_TEST_SUITE_P(MultiShiftEvenOdd, StaggeredInvertMultiShiftTest,
+                         Combine(Combine(Values(QUDA_CG_INVERTER), Values(QUDA_MATPC_SOLUTION),
+                                         Values(QUDA_DIRECT_PC_SOLVE), sloppy_precisions, Values(10),
+                                         solution_accumulator_pipelines, no_schwarz, no_heavy_quark),
+                                 Values(false, true)),
+                         getmultishifttestname);
 
 // Heavy-Quark preconditioned solves
 INSTANTIATE_TEST_SUITE_P(HeavyQuarkEvenOdd, StaggeredInvertTest,

@@ -133,7 +133,8 @@ namespace quda
         staticCheck<NXZ, store_t, y_store_t, decltype(r)>(r, x, y);
 
         auto &x0 = x[0];
-        constexpr bool site_unroll_check = !std::is_same<store_t, y_store_t>::value || isFixed<store_t>::value;
+        constexpr bool site_unroll_check = !std::is_same<store_t, y_store_t>::value || isFixed<store_t>::value
+          || (spinor_bitpack() && nSpin == 1 && std::is_same_v<store_t, float>);
         if (site_unroll_check && (x0.Ncolor() != 3 || x0.Nspin() == 2))
           errorQuda("site unroll not supported for nSpin = %d nColor = %d", x0.Nspin(), x0.Ncolor());
 
@@ -315,6 +316,28 @@ namespace quda
       }
     }
 
+    /**
+       @brief The maximum NYW for a reducer instantiated as MultiReduce
+       does, i.e., with the compute type mapper<y_store_t>::type.  This
+       is double for single-precision y with BITPACK_SPINOR, which
+       doubles the size of the coefficients over a float reducer.
+       @param[in] NXZ The number of X (and Z) vectors
+       @param[in] x_prec The precision of the X (and Z) vectors
+       @param[in] y_prec The precision of the Y (and W) vectors
+    */
+    template <template <typename...> class Reducer>
+    size_t max_YW_size_reduce(int NXZ, QudaPrecision x_prec, QudaPrecision y_prec)
+    {
+      switch (y_prec) {
+      case QUDA_DOUBLE_PRECISION:
+        return max_YW_size<Reducer<device_reduce_t, mapper<double>::type>>(NXZ, x_prec, y_prec);
+      case QUDA_SINGLE_PRECISION:
+        return max_YW_size<Reducer<device_reduce_t, mapper<float>::type>>(NXZ, x_prec, y_prec);
+      case QUDA_HALF_PRECISION: return max_YW_size<Reducer<device_reduce_t, mapper<short>::type>>(NXZ, x_prec, y_prec);
+      default: return max_YW_size<Reducer<device_reduce_t, mapper<int8_t>::type>>(NXZ, x_prec, y_prec);
+      }
+    }
+
     template <typename store_t, template <typename...> class ReducerDiagonal, template <typename...> class ReducerOffDiagonal,
               typename T, typename Vx, typename Vy, typename Vz = Vx, typename Vw = Vx>
     class TileSizeTune : public Tunable
@@ -338,13 +361,8 @@ namespace quda
         auto &x0 = x[0];
         auto &y0 = y[0];
 
-        NYW_max = std::min(
-          (y0.Precision() == QUDA_DOUBLE_PRECISION ?
-             max_YW_size<ReducerDiagonal<device_reduce_t, double>>(x.size(), x0.Precision(), y0.Precision()) :
-             max_YW_size<ReducerDiagonal<device_reduce_t, float>>(x.size(), x0.Precision(), y0.Precision())),
-          (y0.Precision() == QUDA_DOUBLE_PRECISION ?
-             max_YW_size<ReducerOffDiagonal<device_reduce_t, double>>(x.size(), x0.Precision(), y0.Precision()) :
-             max_YW_size<ReducerOffDiagonal<device_reduce_t, float>>(x.size(), x0.Precision(), y0.Precision())));
+        NYW_max = std::min(max_YW_size_reduce<ReducerDiagonal>(x.size(), x0.Precision(), y0.Precision()),
+                           max_YW_size_reduce<ReducerOffDiagonal>(x.size(), x0.Precision(), y0.Precision()));
 
         max_tile_size = make_uint2(1, 1);
 

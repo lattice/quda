@@ -38,6 +38,10 @@ int ODD_BIT = 1;
 
 QudaPrecision force_prec = QUDA_DOUBLE_PRECISION;
 
+// The host reference always runs in double, so the comparison measures the device error rather than the rounding
+// of a reference computed at the device precision.
+constexpr QudaPrecision host_prec = QUDA_DOUBLE_PRECISION;
+
 GaugeField *cudaGauge_ex = NULL;
 GaugeField *cpuGauge_ex = NULL;
 GaugeField *cudaForce_ex = NULL;
@@ -156,6 +160,28 @@ static lat_dim_t R = {2, 2, 2, 2};
 static lat_dim_t R = {0, 0, 0, 0};
 #endif
 
+/**
+   @brief Overwrite a double-precision host field with the values held by a device field, then refresh the
+   host's extended copy and its ghost zones.  The device field is read through a double-precision device
+   staging field, so the values are decoded exactly from the device storage.
+   @param[out] host Host field, not extended
+   @param[out] host_ex Extended host field filled from host
+   @param[in] dev_ex Extended device field to read
+*/
+static void matchHostToDevice(GaugeField &host, GaugeField &host_ex, const GaugeField &dev_ex)
+{
+  GaugeFieldParam param(host);
+  param.location = QUDA_CUDA_FIELD_LOCATION;
+  param.create = QUDA_NULL_FIELD_CREATE;
+  param.reconstruct = QUDA_RECONSTRUCT_NO;
+  param.setPrecision(QUDA_DOUBLE_PRECISION, true);
+  GaugeField staging(param);
+  copyExtendedGauge(staging, dev_ex, QUDA_CUDA_FIELD_LOCATION);
+  host.copy(staging);
+  copyExtendedGauge(host_ex, host, QUDA_CPU_FIELD_LOCATION);
+  host_ex.exchangeExtendedGhost(R, true);
+}
+
 // one-time initializations at start of tests
 static void hisq_force_startup()
 {
@@ -170,7 +196,7 @@ static void hisq_force_startup()
   for (int d = 0; d < 4; d++) qudaGaugeParam.X[d] = X[d];
 
   // need to do some thinking for recon
-  qudaGaugeParam.cpu_prec = force_prec;
+  qudaGaugeParam.cpu_prec = host_prec;
   qudaGaugeParam.cuda_prec = force_prec;
   qudaGaugeParam.reconstruct = (link_recon == QUDA_RECONSTRUCT_12 ? QUDA_RECONSTRUCT_13 : link_recon);
   qudaGaugeParam.type = QUDA_GENERAL_LINKS;
@@ -247,7 +273,7 @@ static void hisq_force_startup()
    **************************/
   gParam.location = QUDA_CPU_FIELD_LOCATION;
   gParam.reconstruct = QUDA_RECONSTRUCT_NO;
-  gParam.setPrecision(prec);
+  gParam.setPrecision(host_prec);
   gParam.create = QUDA_NULL_FIELD_CREATE;
   gParam.link_type = QUDA_GENERAL_LINKS;
   gParam.order = gauge_order;
@@ -256,7 +282,7 @@ static void hisq_force_startup()
 
   gParam_ex.location = QUDA_CPU_FIELD_LOCATION;
   gParam_ex.reconstruct = QUDA_RECONSTRUCT_NO;
-  gParam_ex.setPrecision(prec);
+  gParam_ex.setPrecision(host_prec);
   gParam_ex.create = QUDA_NULL_FIELD_CREATE;
   gParam_ex.link_type = QUDA_GENERAL_LINKS;
   gParam_ex.order = gauge_order;
@@ -270,7 +296,7 @@ static void hisq_force_startup()
   gParam.location = QUDA_CPU_FIELD_LOCATION;
   gParam.reconstruct = QUDA_RECONSTRUCT_10;
   gParam.link_type = QUDA_ASQTAD_MOM_LINKS;
-  gParam.setPrecision(prec);
+  gParam.setPrecision(host_prec);
   gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
   gParam.order = QUDA_MILC_GAUGE_ORDER;
   gParam.create = QUDA_NULL_FIELD_CREATE;
@@ -285,7 +311,7 @@ static void hisq_force_startup()
   quda::ColorSpinorParam qParam;
   qParam.nColor = 3;
   qParam.nSpin = 1;
-  qParam.setPrecision(force_prec);
+  qParam.setPrecision(host_prec);
   qParam.create = QUDA_NULL_FIELD_CREATE;
   qParam.fieldOrder = QUDA_SPACE_SPIN_COLOR_FIELD_ORDER;
   qParam.nDim = 4;
@@ -339,6 +365,7 @@ static void hisq_force_startup()
     gParam_ex.r[d] = (comm_dim_partitioned(d)) ? 2 : 0;
     gParam_ex.x[d] = gParam.x[d] + 2 * gParam_ex.r[d];
   } // set halo region
+  gParam_ex.per_link_scale = true; // the force and outer products carry per-link scales (bit-packed fp32)
   cudaForce_ex = new GaugeField(gParam_ex);
   cudaOprod_ex = new GaugeField(gParam_ex);
   cudaLongLinkOprod_ex = new GaugeField(gParam_ex);
@@ -362,17 +389,19 @@ static void hisq_force_startup()
   /********************************************************************
    * Copy to and exchange gauge and outer product fields on the device *
    ********************************************************************/
-  cpuGauge_ex->exchangeExtendedGhost(R, true);
   cudaGauge_ex->copy(*cpuGauge);
   cudaGauge_ex->exchangeExtendedGhost(cudaGauge_ex->R());
 
-  cpuOprod_ex->exchangeExtendedGhost(R, true);
   cudaOprod_ex->copy(*cpuOprod);
   cudaOprod_ex->exchangeExtendedGhost(cudaOprod_ex->R());
 
-  cpuLongLinkOprod_ex->exchangeExtendedGhost(R, true);
   cudaLongLinkOprod_ex->copy(*cpuLongLinkOprod);
   cudaLongLinkOprod_ex->exchangeExtendedGhost(cudaLongLinkOprod_ex->R());
+
+  // Give the double-precision reference exactly the inputs the device holds, so it sees the same rounded data
+  matchHostToDevice(*cpuGauge, *cpuGauge_ex, *cudaGauge_ex);
+  matchHostToDevice(*cpuOprod, *cpuOprod_ex, *cudaOprod_ex);
+  matchHostToDevice(*cpuLongLinkOprod, *cpuLongLinkOprod_ex, *cudaLongLinkOprod_ex);
 }
 
 // one-time teardown at end of tests
@@ -457,7 +486,7 @@ static int hisq_force_test(bool lepage)
     int res = 1;
     for (int dir = 0; dir < 4; dir++) {
       res &= compare_floats(cpuForce->data<void *>(dir), hostVerifyForce->data<void *>(dir), V * gauge_site_size,
-                            getTolerance(force_prec), force_prec);
+                            getTolerance(force_prec), host_prec);
     }
 
     strong_check_link(*hostVerifyForce, "GPU result:", *cpuForce, "CPU reference results:");
@@ -491,7 +520,7 @@ static int hisq_force_test(bool lepage)
       int res = 1;
       for (int dir = 0; dir < 4; dir++) {
         res &= compare_floats(cpuForce->data(dir), hostVerifyForce->data(dir), V * gauge_site_size,
-                              getTolerance(force_prec), force_prec);
+                              getTolerance(force_prec), host_prec);
       }
 
       strong_check_link(*hostVerifyForce, "GPU results: ", *cpuForce, "CPU reference results:");
@@ -518,8 +547,8 @@ static int hisq_force_test(bool lepage)
   int accuracy_level = 3;
   if (verify_results) {
     int res = compare_floats(cpuMom->data(), refMom->data(), 4 * cpuMom->Volume() * mom_site_size,
-                             getTolerance(force_prec), force_prec);
-    accuracy_level = strong_check_mom(cpuMom->data(), refMom->data(), 4 * cpuMom->Volume(), force_prec);
+                             getTolerance(force_prec), host_prec);
+    accuracy_level = strong_check_mom(cpuMom->data(), refMom->data(), 4 * cpuMom->Volume(), host_prec);
     logQuda(QUDA_SUMMARIZE, "Test (lepage coeff %e) %s\n", d_act_path_coeff[5], (1 == res) ? "PASSED" : "FAILED");
   }
   long long staple_io, staple_flops, long_io, long_flops, complete_io, complete_flops;

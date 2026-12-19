@@ -78,7 +78,12 @@ namespace quda {
     // Determine whether or not we're doing a heavy quark residual
     const bool use_heavy_quark_res = (param.residual_type & QUDA_HEAVY_QUARK_RESIDUAL) ? true : false;
 
+    if (!param.rhs_shift.empty() && param.rhs_shift.size() != b.size())
+      errorQuda("Number of RHS shifts %lu != number of RHS %lu", param.rhs_shift.size(), b.size());
+
     if (use_heavy_quark_res) {
+      if (!param.rhs_shift.empty() || param.rhs_dropout)
+        errorQuda("RHS shifts and dropout are not supported with the heavy quark residual");
       hqsolve(x, b);
       if (param.is_preconditioner) commGlobalReductionPop();
       return;
@@ -96,6 +101,48 @@ namespace quda {
       - Heavy quark residual
     */
     bool advanced_feature = !(param.precondition_no_advanced_feature && param.is_preconditioner);
+
+    // whether right-hand sides retire from the batch as they converge
+    const bool dropout = param.rhs_dropout && b.size() > 1;
+    if (dropout && (!advanced_feature || param.pipeline || Np != 1 || param.use_alternative_reliable || param.deflate))
+      errorQuda("RHS dropout is not supported with pipelining, solution accumulator pipelining, alternative reliable "
+                "updates, deflation, or as a preconditioner without advanced features");
+    if (!param.rhs_shift.empty() && param.deflate) errorQuda("RHS shifts are not supported with deflation");
+
+    /**
+       @brief Return the subset of a set of fields (or values) given by a list of right-hand side indices
+       @param[in] v The set of fields
+       @param[in] idx The right-hand side indices to select
+       @return The selected fields, in the order of idx
+    */
+    auto subset = [](auto &v, const std::vector<int> &idx) {
+      vector_ref<std::remove_reference_t<decltype(v[0])>> s;
+      s.reserve(idx.size());
+      for (auto i : idx) s.push_back(v[i]);
+      return s;
+    };
+    std::vector<int> all(b.size());
+    for (auto i = 0u; i < b.size(); i++) all[i] = i;
+
+    /**
+       @brief Apply an operator to a subset of the right-hand sides, including any per-RHS shift
+       (param.rhs_shift) of those right-hand sides
+       @param[in] m The operator to apply
+       @param[out] out The output fields, one per right-hand side in idx
+       @param[in] in The input fields, one per right-hand side in idx
+       @param[in] idx The right-hand side indices the fields correspond to
+    */
+    auto apply = [&](const DiracMatrix &m, cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
+                     const std::vector<int> &idx) {
+      if (param.rhs_shift.empty()) {
+        m(out, in);
+      } else {
+        vector<real_t> shift;
+        shift.reserve(idx.size());
+        for (auto i : idx) shift.push_back(param.rhs_shift[i]);
+        m.applyShift(out, in, shift);
+      }
+    };
 
     if (!param.is_preconditioner) getProfile().TPSTART(QUDA_PROFILE_INIT);
 
@@ -145,7 +192,7 @@ namespace quda {
     vector<real_t> r2(b2.size(), 0.0);
     if (advanced_feature && use_init_guess) {
       // Compute r = b - A * x
-      mat(r, x);
+      apply(mat, r, x, all);
       r2 = blas::xmyNorm(b, r);
       for (auto i = 0u; i < b.size(); i++)
         if (b2[i] == 0) b2[i] = r2[i];
@@ -233,10 +280,140 @@ namespace quda {
       return alpha;
     };
 
-    while ( !converged && k < param.maxiter ) {
+    if (dropout) {
+      // Each right-hand side has its own reliable-update state and convergence test, and retires from the batch
+      // once converged; the operator and BLAS calls are batched over the remaining (active) right-hand sides.  The
+      // last active right-hand side decides when to do a reliable update, which is then done for all, together with
+      // any that have converged.
+      std::vector<int> active = all;
+      std::vector<bool> broken(b.size(), false);
+      std::vector<ReliableUpdates> rus;
+      rus.reserve(b.size());
+      for (auto i = 0u; i < b.size(); i++) rus.emplace_back(ru_params, r2[i]);
+
+      auto get_p_subset = [&x_update_batch](const std::vector<int> &idx, bool next = false) {
+        vector_ref<ColorSpinorField> p;
+        p.reserve(idx.size());
+        for (auto i : idx)
+          p.push_back(next ? x_update_batch[i].get_next_field() : x_update_batch[i].get_current_field());
+        return p;
+      };
+      auto get = [](const vector<real_t> &v, const std::vector<int> &idx) {
+        vector<real_t> s;
+        s.reserve(idx.size());
+        for (auto i : idx) s.push_back(v[i]);
+        return s;
+      };
+
+      while (!active.empty() && k < param.maxiter) {
+        auto p = get_p_subset(active);
+        auto Ap_a = subset(Ap, active);
+        auto r_a = subset(r_sloppy, active);
+        apply(matSloppy, Ap_a, p, active);
+
+        for (auto i : active) r2_old[i] = r2[i];
+        auto pAp_a = blas::reDotProduct(p, Ap_a);
+        vector<real_t> alpha(active.size());
+        for (auto j = 0u; j < active.size(); j++) {
+          alpha[j] = r2[active[j]] / pAp_a[j];
+          x_update_batch[active[j]].get_current_alpha() = alpha[j];
+        }
+
+        // here we are deploying the alternative beta computation
+        auto cg_norm = blas::axpyCGNorm(-alpha, Ap_a, r_a);
+        for (auto j = 0u; j < active.size(); j++) {
+          auto i = active[j];
+          r2[i] = cg_norm[j][0];                                                // (r_new, r_new)
+          beta[i] = (cg_norm[j][1] >= 0.0 ? cg_norm[j][1] : r2[i]) / r2_old[i]; // use r2 if (r_k+1, r_k+1-r_k) breaks
+        }
+
+        // reliable update conditions
+        bool any_converged = false;
+        for (auto i : active) {
+          rus[i].update_rNorm(sqrt(r2[i]));
+          rus[i].evaluate(r2_old[i]);
+          // force a reliable update if we are within target tolerance (only if doing reliable updates)
+          if (r2[i] < stop[i] && param.delta >= param.tol) {
+            rus[i].set_updateX();
+            any_converged = true;
+          }
+        }
+
+        if (!rus[active.back()].trigger() && !any_converged) {
+          blas::axpyZpbx(alpha, p, subset(x_sloppy, active), r_a, get(beta, active));
+          for (auto i : active) rus[i].accumulate_norm(x_update_batch[i].get_current_alpha());
+        } else {
+          for (auto i : active) {
+            x_update_batch[i].accumulate_x(x_sloppy[i]);
+            x_update_batch[i].reset_next();
+          }
+          auto x_a = subset(x_sloppy, active);
+          auto y_a = subset(y, active);
+          auto rr_a = subset(r, active);
+          blas::xpy(x_a, y_a);
+          apply(mat, rr_a, y_a, active);
+          auto r2_a = blas::xmyNorm(subset(b, active), rr_a);
+          for (auto j = 0u; j < active.size(); j++) r2[active[j]] = r2_a[j];
+          blas::copy(r_a, rr_a); // nop when these pointers alias
+          blas::zero(x_a);
+
+          std::vector<int> cont;
+          for (auto i : active) {
+            rus[i].update_norm(r2[i], y[i]);
+            bool L2breakdown = false;
+            if (rus[i].reliable_break(r2[i], stop[i], L2breakdown, 0)) {
+              warningQuda("CG: RHS %d stopped by reliable-update breakdown at %d iterations", i, k + 1);
+              broken[i] = true;
+            } else {
+              cont.push_back(i);
+            }
+          }
+
+          if (!cont.empty()) {
+            // explicitly restore the orthogonality of the gradient vector
+            auto p_c = get_p_subset(cont);
+            auto rs_c = subset(r_sloppy, cont);
+            auto rp = blas::cDotProduct(rs_c, p_c);
+            for (auto j = 0u; j < cont.size(); j++) rp[j] /= r2[cont[j]];
+            blas::caxpy(-rp, rs_c, p_c);
+
+            vector<real_t> beta_c(cont.size());
+            for (auto j = 0u; j < cont.size(); j++) beta_c[j] = r2[cont[j]] / r2_old[cont[j]];
+            blas::xpayz(rs_c, beta_c, p_c, get_p_subset(cont, true));
+            for (auto i : cont) rus[i].reset(r2[i]);
+          }
+        }
+
+        k++;
+        PrintStats("CG", k, get(r2, active), get(b2, active));
+
+        std::vector<int> next;
+        for (auto i : active) {
+          if (broken[i]) continue;
+          const bool converged_i = r2[i] < stop[i];
+          // update any trailing solution of a converged system
+          if (converged_i && rus[i].steps_since_reliable > 0 && !x_update_batch[i].is_container_full())
+            x_update_batch[i].accumulate_x(x_sloppy[i]);
+          if (rus[i].steps_since_reliable == 0)
+            x_update_batch[i].reset();
+          else
+            ++x_update_batch[i];
+          if (converged_i) {
+            logQuda(QUDA_VERBOSE, "CG: RHS %d converged at %d iterations\n", i, k);
+          } else {
+            next.push_back(i);
+          }
+        }
+        active = std::move(next);
+      }
+
+      for (auto &ru_i : rus) ru.rUpdate += ru_i.rUpdate;
+    }
+
+    while (!dropout && !converged && k < param.maxiter) {
       auto p = get_p(x_update_batch);
       auto p_next = get_p(x_update_batch, true);
-      matSloppy(Ap, p);
+      apply(matSloppy, Ap, p, all);
 
       vector<real_t> sigma(b.size());
 
@@ -338,7 +515,7 @@ namespace quda {
         }
         blas::xpy(x_sloppy, y); // swap these around?
 
-        mat(r, y);       //  here we can use x as tmp
+        apply(mat, r, y, all); //  here we can use x as tmp
         r2 = blas::xmyNorm(b, r);
 
         if (param.deflate && sqrt(r2[0]) < ru.maxr_deflate * param.tol_restart) {
@@ -414,7 +591,7 @@ namespace quda {
 
     if (advanced_feature && compute_true_res) {
       // compute the true residuals
-      mat(r, x);
+      apply(mat, r, x, all);
       auto true_r2 = blas::xmyNorm(b, r);
       auto hq = blas::HeavyQuarkResidualNorm(x, r);
       for (auto i = 0u; i < b.size(); i++) {

@@ -817,18 +817,57 @@ namespace quda
                    const CloverField &clover, bool inverse, int parity);
 
   /**
+     @brief Whether per-RHS shifts are fused into the staggered dslash kernels (QUDA_DSLASH_STAGGERED_RHS_SHIFT=ON);
+     otherwise the staggered operators apply them with a batched axpy after the unshifted operator
+     @return true if the per-RHS shifts are fused into the dslash kernels
+  */
+  constexpr bool staggered_rhs_shift_fused()
+  {
+#ifdef QUDA_DSLASH_STAGGERED_RHS_SHIFT
+    return true;
+#else
+    return false;
+#endif
+  }
+
+  /**
+     @brief Return the per-RHS xpay coefficients a0 + shift[i] for a staggered operator with a per-RHS shift of its
+     mass term a0, and the dagger to apply it with.  The staggered dslash only takes its xpay form (a x - D in) when
+     some coefficient is nonzero; if all vanish, the same result is obtained by flipping the dagger (D^dag = -D).
+     @param[in] a0 The mass term of the operator
+     @param[in] shift The shift for each right-hand side
+     @param[in] dagger The dagger of the operator
+     @param[in] n_rhs The number of right-hand sides
+     @return The pair of the xpay coefficient for each right-hand side and the dagger to apply the dslash with
+  */
+  inline std::pair<vector<real_t>, QudaDagType> staggeredShiftedXpay(real_t a0, cvector<real_t> &shift,
+                                                                     QudaDagType dagger, size_t n_rhs)
+  {
+    if (shift.size() != n_rhs) errorQuda("Number of shifts %lu != number of RHS %lu", shift.size(), n_rhs);
+    vector<real_t> a(shift.size());
+    bool zero = true;
+    for (auto i = 0u; i < a.size(); i++) {
+      a[i] = a0 + shift[i];
+      if (a[i] != 0.0) zero = false;
+    }
+    if (zero) dagger = (dagger == QUDA_DAG_YES ? QUDA_DAG_NO : QUDA_DAG_YES);
+    return {a, dagger};
+  }
+
+  /**
      @brief Apply the staggered dslash operator to a color-spinor field.
      @param[out] out Result color-spinor field
      @param[in] in Input color-spinor field
      @param[in] U Gauge-Link (1-link or fat-link)
-     @param[in] a xpay parameter (set to 0.0 for non-xpay version)
+     @param[in] a xpay parameter, either one per right-hand side or a single value applied to all
+     (set to 0.0 for non-xpay version)
      @param[in] x Vector field we accumulate onto to
      @param[in] parity parity parameter
      @param[in] dagger Whether we are applying the dagger or not
      @param[in] improved whether to apply the standard-staggered (false) or asqtad (true) operator
   */
   void ApplyStaggered(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in, const GaugeField &U,
-                      real_t a, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
+                      cvector<real_t> &a, cvector_ref<const ColorSpinorField> &x, int parity, bool dagger,
                       const int *comm_override, TimeProfile &profile);
 
   /**
@@ -837,15 +876,17 @@ namespace quda
      @param[in] in Input color-spinor field
      @param[in] U Gauge-Link (1-link or fat-link)
      @param[in] L Long-Links for asqtad
-     @param[in] a xpay parameter (set to 0.0 for non-xpay version)
+     @param[in] a xpay parameter, either one per right-hand side or a single value applied to all
+     (set to 0.0 for non-xpay version)
      @param[in] x Vector field we accumulate onto to
      @param[in] parity parity parameter
      @param[in] dagger Whether we are applying the dagger or not
      @param[in] improved whether to apply the standard-staggered (false) or asqtad (true) operator
   */
   void ApplyImprovedStaggered(cvector_ref<ColorSpinorField> &out, cvector_ref<const ColorSpinorField> &in,
-                              const GaugeField &U, const GaugeField &L, real_t a, cvector_ref<const ColorSpinorField> &x,
-                              int parity, bool dagger, const int *comm_override, TimeProfile &profile);
+                              const GaugeField &U, const GaugeField &L, cvector<real_t> &a,
+                              cvector_ref<const ColorSpinorField> &x, int parity, bool dagger, const int *comm_override,
+                              TimeProfile &profile);
 
   /**
      @brief Apply the 2-link staggered operator to a color-spinor field.

@@ -18,7 +18,9 @@ namespace quda
     using Link = Matrix<complex<real>, nColor>;
     static_assert(nColor == 3, "Only nColor=3 enabled at this time");
     using Gauge = typename gauge_mapper<store_t, recon_u>::type;
-    using Mom = typename gauge_mapper<store_t, recon_m>::type;
+    // the gauge path output carries per-link scales (bit-packed fp32), as does momentum (recon 10)
+    using Mom
+      = std::conditional_t<compute_force, typename gauge_mapper<store_t, recon_m>::type, per_link_gauge_t<store_t>>;
 
     Mom mom;
     const Gauge u;

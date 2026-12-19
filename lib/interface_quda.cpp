@@ -349,6 +349,15 @@ namespace quda {
 
   void solve(const std::vector<void *> &hp_x, const std::vector<void *> &hp_b, QudaInvertParam &param,
              const GaugeField &u);
+
+  /**
+     @brief Multi-shift solver driver: solves for all the shifts in param, then refines the shifts that need it
+     (see lib/multishift_solve.cpp)
+     @param[out] x The solution for each shift
+     @param[in,out] b The source, which is rescaled in place
+     @param[in,out] param The solver parameters, updated with the iteration count, residuals and action
+  */
+  void solveMultiShift(std::vector<ColorSpinorField> &x, ColorSpinorField &b, QudaInvertParam &param);
 }
 
 void setVerbosityQuda(QudaVerbosity verbosity, const char prefix[], FILE *outfile)
@@ -3740,32 +3749,6 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     errorQuda("Multi-shift solver does not support distance preconditioning");
   }
 
-  // Create the matrix.
-  // The way this works is that createDirac will create 'd' and 'dSloppy'
-  // which are global. We then grab these with references...
-  //
-  // Balint: Isn't there a nice construction pattern we could use here? This is
-  // expedient but yucky.
-  //  DiracParam diracParam;
-  if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-      param->dslash_type == QUDA_STAGGERED_DSLASH){
-    param->mass = sqrt(param->offset[0]/4);
-  }
-
-  Dirac *d = nullptr;
-  Dirac *dSloppy = nullptr;
-  Dirac *dPre = nullptr;
-  Dirac *dRefine = nullptr;
-
-  // Create the dirac operator and a sloppy, precon, and refine.
-  createDiracWithRefine(d, dSloppy, dPre, dRefine, *param, pc_solve);
-  Dirac &dirac = *d;
-  Dirac &diracSloppy = *dSloppy;
-  dirac.prefetch(QUDA_CUDA_FIELD_LOCATION);
-  diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
-
-  std::vector<real_t> r2_old(param->num_offset);
-
   // Grab the dimension array of the input gauge field.
   const auto X = (param->dslash_type == QUDA_ASQTAD_DSLASH) ? gaugeFatPrecise->X() : gaugePrecise->X();
 
@@ -3810,193 +3793,17 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   for (auto i = old_size; i < solutionResident.size(); i++) solutionResident[i] = ColorSpinorField(cudaParam);
 
   std::vector<ColorSpinorField> &x = solutionResident;
-  std::vector<ColorSpinorField> p;
 
-  profileMulti.TPSTART(QUDA_PROFILE_PREAMBLE);
+  solveMultiShift(x, b, *param);
 
-  // Check source norms
-  real_t nb = blas::norm2(b);
-  if (nb == 0.0) errorQuda("Source has zero norm");
-  logQuda(QUDA_VERBOSE, "Source: %g\n", nb);
-
-  // rescale the source vector to help prevent the onset of underflow
-  if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { blas::ax(1.0 / quda::sqrt(nb), b); }
-
-  // backup shifts
-  double unscaled_shifts[QUDA_MAX_MULTI_SHIFT];
-  for (int i = 0; i < param->num_offset; i++) { unscaled_shifts[i] = param->offset[i]; }
-
-  // rescale
-  massRescale(b, *param, true);
-  profileMulti.TPSTOP(QUDA_PROFILE_PREAMBLE);
-
-  DiracMatrix *m, *mSloppy;
-
-  if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-      param->dslash_type == QUDA_STAGGERED_DSLASH) {
-    m = new DiracM(dirac);
-    mSloppy = new DiracM(diracSloppy);
-  } else {
-    m = new DiracMdagM(dirac);
-    mSloppy = new DiracMdagM(diracSloppy);
-  }
-
-  SolverParam solverParam(*param);
-  {
-    MultiShiftCG cg_m(*m, *mSloppy, solverParam);
-    cg_m(x, b, p, r2_old);
-  }
-  solverParam.updateInvertParam(*param);
-
-  delete m;
-  delete mSloppy;
-
-  if (param->compute_true_res) {
-    // check each shift has the desired tolerance and use sequential CG to refine
-    cudaParam.create = QUDA_ZERO_FIELD_CREATE;
-    ColorSpinorField r(cudaParam);
-    QudaInvertParam refineparam = *param;
-    refineparam.cuda_prec_sloppy = param->cuda_prec_refinement_sloppy;
-    Dirac &dirac = *d;
-    Dirac &diracSloppy = *dRefine;
-    diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
-
-#define REFINE_INCREASING_MASS
-#ifdef REFINE_INCREASING_MASS
-    for(int i=0; i < param->num_offset; i++) {
-#else
-    for(int i=param->num_offset-1; i >= 0; i--) {
-#endif
-      double rsd_hq = param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL ?
-	param->true_res_hq_offset[i] : 0;
-      double tol_hq = param->residual_type & QUDA_HEAVY_QUARK_RESIDUAL ?
-	param->tol_hq_offset[i] : 0;
-
-      /*
-	In the case where the shifted systems have zero tolerance
-	specified, we refine these systems until either the limit of
-	precision is reached (prec_tol) or until the tolerance reaches
-	the iterated residual tolerance of the previous multi-shift
-	solver (iter_res_offset[i]), which ever is greater.
-      */
-      const double prec_tol = std::pow(10.,(-2*(int)param->cuda_prec+4)); // implicit refinment limit of 1e-12
-      const double iter_tol = (param->iter_res_offset[i] < prec_tol ? prec_tol : (param->iter_res_offset[i] *1.1));
-      const double refine_tol = (param->tol_offset[i] == 0.0 ? iter_tol : param->tol_offset[i]);
-      // refine if either L2 or heavy quark residual tolerances have not been met, only if desired residual is > 0
-      if (param->true_res_offset[i] > refine_tol || rsd_hq > tol_hq) {
-        logQuda(QUDA_SUMMARIZE, "Refining shift %d: L2 residual %e / %e, heavy quark %e / %e (actual / requested)\n", i,
-                param->true_res_offset[i], param->tol_offset[i], rsd_hq, tol_hq);
-
-        // for staggered the shift is just a change in mass term (FIXME: for twisted mass also)
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          dirac.setMass(sqrt(param->offset[i]/4));
-          diracSloppy.setMass(sqrt(param->offset[i]/4));
-        }
-
-        DiracMatrix *m, *mSloppy;
-
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          m = new DiracM(dirac);
-          mSloppy = new DiracM(diracSloppy);
-        } else {
-          m = new DiracMdagM(dirac);
-          mSloppy = new DiracMdagM(diracSloppy);
-        }
-
-        // need to curry in the shift if we are not doing staggered
-        if (param->dslash_type != QUDA_ASQTAD_DSLASH && param->dslash_type != QUDA_STAGGERED_DSLASH) {
-          m->shift = param->offset[i];
-          mSloppy->shift = param->offset[i];
-        }
-
-        if (false) { // experimenting with Minimum residual extrapolation
-                     // only perform MRE using current and previously refined solutions
-#ifdef REFINE_INCREASING_MASS
-	  const int nRefine = i+1;
-#else
-	  const int nRefine = param->num_offset - i + 1;
-#endif
-
-          cudaParam.create = QUDA_NULL_FIELD_CREATE;
-          std::vector<ColorSpinorField> q(nRefine, cudaParam);
-          std::vector<ColorSpinorField> z(nRefine, cudaParam);
-
-          z[0] = x[0]; // zero solution already solved
-#ifdef REFINE_INCREASING_MASS
-          for (int j = 1; j < nRefine; j++) z[j] = x[j];
-#else
-          for (int j = 1; j < nRefine; j++) z[j] = x[param->num_offset - j];
-#endif
-
-          bool orthogonal = false;
-          bool apply_mat = true;
-          bool hermitian = true;
-          MinResExt mre(*m, orthogonal, apply_mat, hermitian);
-          mre(x[i], b, z, q);
-        }
-
-        SolverParam solverParam(refineparam);
-        solverParam.iter = 0;
-        solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
-        solverParam.tol = (param->tol_offset[i] > 0.0 ? param->tol_offset[i] : iter_tol); // set L2 tolerance
-        solverParam.tol_hq = param->tol_hq_offset[i];                                     // set heavy quark tolerance
-        solverParam.delta = param->reliable_delta_refinement;
-
-        {
-          CG cg(*m, *mSloppy, *mSloppy, *mSloppy, solverParam);
-          if (i == 0)
-            cg(x[i], b, p[i], r2_old[i]);
-          else
-            cg(x[i], b);
-        }
-
-        solverParam.true_res_offset[i] = solverParam.true_res[i];
-        solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[i];
-        solverParam.updateInvertParam(*param,i);
-
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          dirac.setMass(sqrt(param->offset[0]/4)); // restore just in case
-          diracSloppy.setMass(sqrt(param->offset[0]/4)); // restore just in case
-        }
-
-        delete m;
-        delete mSloppy;
-      }
-    }
-  }
-
-  // restore shifts
-  for (int i = 0; i < param->num_offset; i++) param->offset[i] = unscaled_shifts[i];
-
-  if (param->compute_action) {
-    complex_t action(0);
-    for (int i = 0; i < param->num_offset; i++) action += real_t(param->residue[i]) * blas::cDotProduct(b, x[i]);
-    param->action[0] = static_cast<double>(action.real());
-    param->action[1] = static_cast<double>(action.imag());
-  }
-
-  for(int i=0; i < param->num_offset; i++) {
-    if (param->solver_normalization == QUDA_SOURCE_NORMALIZATION) { // rescale the solution
-      blas::ax(quda::sqrt(nb), x[i]);
-    }
-
-    logQuda(QUDA_VERBOSE, "Solution %d = %g\n", i, blas::norm2(x[i]));
-    if (!param->make_resident_solution) h_x[i] = x[i];
-  }
+  if (!param->make_resident_solution)
+    for (int i = 0; i < param->num_offset; i++) h_x[i] = x[i];
 
   profileMulti.TPSTART(QUDA_PROFILE_EPILOGUE);
 
   if (!param->make_resident_solution) solutionResident.clear();
 
   profileMulti.TPSTOP(QUDA_PROFILE_EPILOGUE);
-
-  delete d;
-  delete dSloppy;
-  delete dPre;
-  delete dRefine;
 
   profilerStop(__func__);
   popVerbosity();
@@ -4239,6 +4046,7 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
   gParamOut.field = &cpuOut;
   gParamOut.reconstruct = QUDA_RECONSTRUCT_NO;
   gParamOut.setPrecision(qudaGaugeParam->cuda_prec, true);
+  gParamOut.per_link_scale = true; // the accumulated paths have no useful a priori bound
   GaugeField cudaOut(gParamOut);
 
   GaugeField *cudaGauge = createExtendedGauge(cudaSiteLink, R, profileGaugePath);
@@ -4460,6 +4268,7 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   gParam.reconstruct = QUDA_RECONSTRUCT_NO;
   gParam.link_type = QUDA_GENERAL_LINKS;
   gParam.create = QUDA_ZERO_FIELD_CREATE;
+  gParam.per_link_scale = true; // the outer product has no useful a priori bound
   GaugeField cudaForce(gParam);
   GaugeField *cudaForce_[2] = {&cudaForce};
 
@@ -4613,8 +4422,11 @@ void computeHISQForceQuda(void* const milc_momentum,
   oParam.create = QUDA_ZERO_FIELD_CREATE;
   oParam.link_type = QUDA_GENERAL_LINKS;
   oParam.reconstruct = QUDA_RECONSTRUCT_NO;
-  oParam.setPrecision(gParam->cpu_prec, true);
+  oParam.setPrecision(gParam->cuda_prec, true);
   oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  // the outer products, and the forces computed from them, have no useful a priori bound, so in fixed point
+  // they carry per-link scales
+  oParam.per_link_scale = true;
 
   GaugeField stapleOprod(oParam);
   GaugeField oneLinkOprod(oParam);
@@ -4644,6 +4456,7 @@ void computeHISQForceQuda(void* const milc_momentum,
     // create the host quark field
     qParam.location = QUDA_CPU_FIELD_LOCATION;
     qParam.create = QUDA_REFERENCE_FIELD_CREATE;
+    qParam.setPrecision(gParam->cpu_prec); // the host quark fields are in the host precision
     qParam.fieldOrder = QUDA_SPACE_COLOR_SPIN_FIELD_ORDER;
     qParam.v = fermion[0];
 
@@ -4710,7 +4523,7 @@ void computeHISQForceQuda(void* const milc_momentum,
 
   param.location = QUDA_CUDA_FIELD_LOCATION;
   param.create = QUDA_ZERO_FIELD_CREATE;
-  param.setPrecision(param.Precision(), true);
+  param.setPrecision(gParam->cuda_prec, true);
   GaugeFieldParam momParam(param);
 
   // Create CPU W, V, and U fields
@@ -4746,7 +4559,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   wParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   wParam.reconstruct = cuda_link_recon;
   wParam.create = QUDA_NULL_FIELD_CREATE;
-  wParam.setPrecision(gParam->cpu_prec, true);
+  wParam.setPrecision(gParam->cuda_prec, true);
 
   GaugeField cudaWLink(wParam);
 
@@ -4782,7 +4595,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   vParam.link_type = QUDA_GENERAL_LINKS;
   vParam.reconstruct = QUDA_RECONSTRUCT_NO;
   vParam.create = QUDA_NULL_FIELD_CREATE;
-  vParam.setPrecision(gParam->cpu_prec, true);
+  vParam.setPrecision(gParam->cuda_prec, true);
   vParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   GaugeField cudaVLink(vParam);
 
@@ -4806,7 +4619,7 @@ void computeHISQForceQuda(void* const milc_momentum,
   uParam.link_type = QUDA_GENERAL_LINKS;
   uParam.reconstruct = cuda_link_recon;
   uParam.create = QUDA_NULL_FIELD_CREATE;
-  uParam.setPrecision(gParam->cpu_prec, true);
+  uParam.setPrecision(gParam->cuda_prec, true);
   uParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   GaugeField cudaULink(uParam);
 

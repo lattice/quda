@@ -1333,6 +1333,10 @@ static void *openQCD_qudaSolverReadIn(int id)
     param->reliable_delta = kv.get<double>(section, "reliable_delta", param->reliable_delta);
     param->reliable_delta_refinement
       = kv.get<double>(section, "reliable_delta_refinement", param->reliable_delta_refinement);
+    param->multishift_switch_decades
+      = kv.get<double>(section, "multishift_switch_decades", param->multishift_switch_decades);
+    param->multishift_refine_batched
+      = kv.get<bool>(section, "multishift_refine_batched", param->multishift_refine_batched);
     param->use_alternative_reliable = kv.get<int>(section, "use_alternative_reliable", param->use_alternative_reliable);
     param->use_sloppy_partial_accumulator
       = kv.get<int>(section, "use_sloppy_partial_accumulator", param->use_sloppy_partial_accumulator);

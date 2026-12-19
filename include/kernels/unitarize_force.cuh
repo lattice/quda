@@ -23,7 +23,8 @@ namespace quda {
       using Float = Float_;
       static constexpr int nColor = nColor_;
       static constexpr QudaReconstructType recon = recon_;
-      typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type F;
+      // the forces have no useful a priori bound, so they carry per-link scales (bit-packed fp32)
+      using F = per_link_gauge_t<Float, 2 * nColor * nColor>;
       typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 2 * nColor * nColor>::type G;
       F force;
       const F force_old;
@@ -38,8 +39,8 @@ namespace quda {
       const double svd_abs_error;
 
       UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails,
-			double unitarize_eps, double force_filter, double max_det_error, int allow_svd,
-			int svd_only, double svd_rel_error, double svd_abs_error) :
+                        double unitarize_eps, double force_filter, double max_det_error, int allow_svd, int svd_only,
+                        double svd_rel_error, double svd_abs_error) :
         kernel_param(dim3(u.VolumeCB(), 2, 1)),
         force(force),
         force_old(force_old),
@@ -51,7 +52,9 @@ namespace quda {
         allow_svd(allow_svd),
         svd_only(svd_only),
         svd_rel_error(svd_rel_error),
-        svd_abs_error(svd_abs_error) { }
+        svd_abs_error(svd_abs_error)
+      {
+      }
     };
 
     template <class Real> class DerivativeCoefficients {

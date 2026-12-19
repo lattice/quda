@@ -89,11 +89,13 @@ namespace quda {
 
     unsigned int sharedBytesPerBlock(const TuneParam &param) const
     {
+      // the kernel caches register-type (not storage-type) values in shared memory
+      using real = typename mapper<Float>::type;
       switch (param.aux.x) {
-      case 0: return 8 * param.block.x * 4 * sizeof(Float);
-      case 1: return 8 * param.block.x * 4 * sizeof(Float) / 8;
-      case 2: return 4 * param.block.x * 4 * sizeof(Float);
-      case 3: return 4 * param.block.x * sizeof(Float);
+      case 0: return 8 * param.block.x * 4 * sizeof(real);
+      case 1: return 8 * param.block.x * 4 * sizeof(real) / 8;
+      case 2: return 4 * param.block.x * 4 * sizeof(real);
+      case 3: return 4 * param.block.x * sizeof(real);
       default: return 0;
       }
     }

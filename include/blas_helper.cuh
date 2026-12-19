@@ -14,6 +14,7 @@
 #include <float_vector.h>
 #include <array.h>
 #include <math_helper.h>
+#include <spinor_bitpack.h>
 #include "instantiate.h"
 
 //#define QUAD_SUM
@@ -287,7 +288,33 @@ namespace quda
       {
         constexpr int len = 2 * n; // real-valued length
 
-        if constexpr (!(n == 3 && isHalf<store_t>::value)) {
+        if constexpr (spinor_bitpack() && n == 3 && std::is_same_v<store_t, float>) {
+          // bit-packed 30-bit staggered fp32 spinor (requires site unrolling)
+          constexpr int M = len / N;
+          constexpr int Nrem = len - M * N;
+          array<store_t, len> raw;
+#pragma unroll
+          for (int i = 0; i < M; i++) {
+            auto vecTmp = vector_load<store_t, N>(data.spinor + parity * data.cb_offset, data.stride * i + x);
+#pragma unroll
+            for (int j = 0; j < N; j++) raw[i * N + j] = vecTmp[j];
+          }
+          if constexpr (Nrem > 0) {
+            auto vecTmp = vector_load<store_t, Nrem>(data.spinor + parity * data.cb_offset + data.stride * M * N, x);
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) raw[M * N + j] = vecTmp[j];
+          }
+          spinor_30 packed;
+          memcpy(static_cast<void *>(&packed), &raw, sizeof(spinor_30));
+          packed.unpack(v);
+        } else if constexpr (spinor_bitpack() && n == 3 && isHalf<store_t>::value) {
+          // bit-packed 20-bit staggered half-precision spinor
+          auto cb_offset = data.cb_norm_offset / 4;
+          auto vecTmp = vector_load<store_t, 8>(data.spinor, parity * cb_offset + x);
+          spinor_20 packed;
+          memcpy(static_cast<void *>(&packed), &vecTmp, sizeof(spinor_20));
+          packed.unpack(v);
+        } else if constexpr (!(n == 3 && isHalf<store_t>::value)) {
           norm_t nrm = load_norm<isFixed<store_t>::value>(x, parity);
           array<real, len> v_;
 
@@ -415,7 +442,34 @@ namespace quda
           v_[2 * i + 1] = store_cast<real>(v[i].imag());
         }
 
-        if constexpr (!(n == 3 && isHalf<store_t>::value)) {
+        if constexpr (spinor_bitpack() && n == 3 && std::is_same_v<store_t, float>) {
+          // bit-packed 30-bit staggered fp32 spinor (requires site unrolling)
+          constexpr int M = len / N;
+          constexpr int Nrem = len - M * N;
+          spinor_30 packed(v);
+          array<store_t, len> raw;
+          memcpy(&raw, static_cast<const void *>(&packed), sizeof(spinor_30));
+#pragma unroll
+          for (int i = 0; i < M; i++) {
+            array<store_t, N> vecTmp;
+#pragma unroll
+            for (int j = 0; j < N; j++) vecTmp[j] = raw[i * N + j];
+            vector_store(data.spinor + parity * data.cb_offset, data.stride * i + x, vecTmp);
+          }
+          if constexpr (Nrem > 0) {
+            array<store_t, Nrem> vecTmp;
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) vecTmp[j] = raw[M * N + j];
+            vector_store(data.spinor + parity * data.cb_offset + data.stride * M * N, x, vecTmp);
+          }
+        } else if constexpr (spinor_bitpack() && n == 3 && isHalf<store_t>::value) {
+          // bit-packed 20-bit staggered half-precision spinor
+          auto cb_offset = data.cb_norm_offset / 4;
+          spinor_20 packed(v);
+          array<store_t, 8> vecTmp;
+          memcpy(&vecTmp, static_cast<const void *>(&packed), sizeof(spinor_20));
+          vector_store(data.spinor, parity * cb_offset + x, vecTmp);
+        } else if constexpr (!(n == 3 && isHalf<store_t>::value)) {
           real scale_inv {};
           if constexpr (isFixed<store_t>::value)
             scale_inv = store_norm<isFixed<store_t>::value, real, n>(v, data.norm[x + parity * data.cb_norm_offset]);

@@ -108,7 +108,7 @@ namespace quda
 
     // Convergence and locking criteria
     std::vector<real_t> mat_norm_3D(ortho_dim_size, 0.0);
-    real_t epsilon = setEpsilon(kSpace[0].Precision());
+    real_t epsilon = setEpsilon(kSpace[0]);
 
     // Print Eigensolver params
     printEigensolverSetup();

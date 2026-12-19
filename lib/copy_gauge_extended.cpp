@@ -28,10 +28,16 @@ namespace quda
 #undef COPY_GAUGE_EX_DECL
 
   void copyExtendedGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale, void *Out,
-                         void *In)
+                         void *In, bool set_bound)
   {
     for (int d = 0; d < in.Ndim(); d++) {
       if ((out.X()[d] - in.X()[d]) % 2 != 0) errorQuda("Cannot copy into an asymmetrically extended gauge field");
+    }
+
+    // set the link bound of the destination (see GaugeField::copyWithLinkBound)
+    if (set_bound && in.Ncolor() == 3) {
+      out.copyWithLinkBound(in, scale, location, [&]() { copyExtendedGauge(out, in, location, scale, Out, In, false); });
+      return;
     }
 
     if (in.Precision() == QUDA_DOUBLE_PRECISION) {

@@ -1069,12 +1069,19 @@ template <typename Float> int compareLink(Float **linkA, Float **linkB, int len)
   int iter[18];
   for (int i = 0; i < 18; i++) iter[i] = 0;
 
+  double max_diff = 0.0; // largest absolute difference
+  double max_ref = 0.0;  // largest reference (linkB) magnitude
+  bool any_nan = false;
+
   for (int dir = 0; dir < 4; dir++) {
-#pragma omp parallel for
+#pragma omp parallel for reduction(max : max_diff, max_ref) reduction(|| : any_nan)
     for (int i = 0; i < len; i++) {
       for (int j = 0; j < 18; j++) {
         int is = i * 18 + j;
         double diff = fabs(linkA[dir][is] - linkB[dir][is]);
+        if (std::isnan(diff)) any_nan = true;
+        else max_diff = std::max(max_diff, diff);
+        max_ref = std::max(max_ref, static_cast<double>(fabs(linkB[dir][is])));
         for (int f = 0; f < fail_check; f++)
           if (diff > pow(10.0, -(f + 1)) || std::isnan(diff)) {
 #pragma omp atomic
@@ -1100,6 +1107,12 @@ template <typename Float> int compareLink(Float **linkA, Float **linkB, int len)
     printfQuda("%e Failures: %d / %d  = %e\n", pow(10.0, -(f + 1)), fail[f], 4 * len * 18,
                fail[f] / (double)(4 * len * 18));
   }
+
+  if (any_nan) max_diff = std::numeric_limits<double>::infinity();
+  quda::comm_allreduce_max(max_diff);
+  quda::comm_allreduce_max(max_ref);
+  printfQuda("Max deviation: abs %.6e, rel to max |ref| (%.6e) %.6e\n", max_diff, max_ref,
+             max_ref > 0.0 ? max_diff / max_ref : max_diff);
 
   return accuracy_level;
 }

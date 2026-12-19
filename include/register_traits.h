@@ -202,7 +202,12 @@ namespace quda {
 #else
   template<> struct mapper<double> { typedef double type; };
 #endif
+#if defined(BITPACK_SPINOR) || defined(BITPACK_GAUGE)
+  // bit-packed storage formats use fp32 containers but require fp64 compute for the unpacked values
+  template<> struct mapper<float> { typedef double type; };
+#else
   template<> struct mapper<float> { typedef float type; };
+#endif
   template<> struct mapper<short> { typedef float type; };
   template <> struct mapper<int8_t> {
     typedef float type;
@@ -277,6 +282,17 @@ namespace quda {
 
   template <typename Float, int number> struct VectorType;
 
+  // int precision
+  template <> struct VectorType<int, 1> {
+    typedef int type;
+  };
+  template <> struct VectorType<int, 2> {
+    typedef int2 type;
+  };
+  template <> struct VectorType<int, 4> {
+    typedef int4 type;
+  };
+
   // double precision
   template <> struct VectorType<double, 1>{typedef double type; };
   template <> struct VectorType<double, 2>{typedef double2 type; };
@@ -324,17 +340,6 @@ namespace quda {
   template <> struct VectorType<float, 4>{typedef float4 type; };
   template <> struct VectorType<float, 8> {
     typedef float8 type;
-  };
-
-  // single precision
-  template <> struct VectorType<int, 1> {
-    typedef int type;
-  };
-  template <> struct VectorType<int, 2> {
-    typedef int2 type;
-  };
-  template <> struct VectorType<int, 4> {
-    typedef int4 type;
   };
 
   // half precision

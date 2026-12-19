@@ -15,8 +15,9 @@ namespace quda {
     static constexpr int nSpin = 1;
     static constexpr int dim = dim_;
     using F = typename colorspinor_mapper<Float, nSpin, nColor>::type;
-    using GU = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 18>::type;
-    using GL = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO, 18>::type;
+    // the outer products have no useful a priori bound, so they carry per-link scales (bit-packed fp32)
+    using GU = per_link_gauge_t<Float, 18>;
+    using GL = per_link_gauge_t<Float, 18>;
 
     GU U;        /** output one-hop field */
     GL L;        /** output three-hop field */
@@ -40,7 +41,7 @@ namespace quda {
       parity(parity),
       displacement(displacement),
       nFace(nFace),
-      coeff{coeff[0], coeff[1]}
+      coeff {coeff[0], coeff[1]}
     {
       for (int i = 0; i < 4; ++i) this->X[i] = U.X()[i];
       for (int i = 0; i < 4; ++i) this->partitioned[i] = commDimPartitioned(i) ? true : false;

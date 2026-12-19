@@ -53,14 +53,62 @@ namespace quda {
     }
   };
 
-  template <typename Float_, int nColor_, QudaReconstructType recon_>
+  /**
+     Argument for the largest magnitude of the real and imaginary parts
+     of a momentum field, read through any gauge order accessor that
+     loads a link as a matrix
+  */
+  template <typename Order_> struct MomAbsMaxArg : ReduceArg<double> {
+    using Order = Order_;
+    using real = typename Order::real;
+    static constexpr int nColor = 3;
+    const Order mom;
+    const int d_begin; // first direction reduced over
+    const int d_end;   // one past the last direction reduced over
+
+    MomAbsMaxArg(const GaugeField &u, const Order &mom, int d) :
+      ReduceArg<reduce_t>(dim3(u.VolumeCB(), 2, 1)), mom(mom), d_begin(d < 0 ? 0 : d), d_end(d < 0 ? u.Geometry() : d + 1)
+    {
+    }
+  };
+
+  template <typename Arg> struct MomAbsMax : maximum<typename Arg::reduce_t> {
+    using reduce_t = typename Arg::reduce_t;
+    using maximum<reduce_t>::operator();
+    static constexpr int reduce_block_dim = 2; // x_cb in x, parity in y
+    const Arg &arg;
+    constexpr MomAbsMax(const Arg &arg) : arg(arg) { }
+    static constexpr const char *filename() { return KERNEL_FILE; }
+
+    /**
+       Orders that store momentum as 10 reals (e.g., MILC, QDP) load
+       the stored values into the first 5 complex elements of the
+       matrix without reconstructing it, while a reconstructing order
+       (length 18) loads the full anti-hermitian matrix.  Either way
+       the largest stored value is the largest element, since the
+       stored values are the diagonal and upper-triangular elements.
+    */
+    __device__ __host__ inline reduce_t operator()(reduce_t &value, int x_cb, int parity)
+    {
+      using matrix = Matrix<complex<typename Arg::real>, Arg::nColor>;
+      for (int d = arg.d_begin; d < arg.d_end; d++) {
+        const matrix m = arg.mom(d, x_cb, parity);
+        for (int i = 0; i < Arg::Order::length / 2; i++)
+          value = operator()(value, static_cast<reduce_t>(fmax(fabs(m(i).real()), fabs(m(i).imag()))));
+      }
+      return value;
+    }
+  };
+
+  template <typename Float_, int nColor_, QudaReconstructType recon_, bool per_link = false>
   struct UpdateMomArg : ReduceArg<array<reduction_t, 2>> {
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static constexpr QudaReconstructType recon = recon_;
     typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type mom;
-    typename gauge_mapper<Float, recon>::type force;
+    typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_NO, QUDA_GHOST_EXCHANGE_INVALID, false,
+                          QUDA_NATIVE_GAUGE_ORDER, false, QUDA_INVALID_GEOMETRY, per_link>::type force;
     real coeff;
     int X[4]; // grid dimensions on mom
     int E[4]; // grid dimensions on force (possibly extended)
@@ -125,7 +173,7 @@ namespace quda {
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
-    typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type force;
+    per_link_gauge_t<Float> force; // the outer product carries per-link scales (bit-packed fp32)
     const typename gauge_mapper<Float, recon>::type U;
     int X[4]; // grid dimensions
     ApplyUArg(GaugeField &force, const GaugeField &U) :

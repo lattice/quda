@@ -449,7 +449,7 @@ namespace quda
     mat(r[0], kSpace[0]);
 
     // Convergence criteria
-    real_t epsilon = setEpsilon(kSpace[0].Precision());
+    real_t epsilon = setEpsilon(kSpace[0]);
     real_t epsilon23 = std::pow(epsilon, real_t(2) / real_t(3));
     real_t beta = 0.0;
     real_t mat_norm = 0.0;

@@ -42,6 +42,8 @@ namespace quda
   template <typename T> inline T fmod(const T a, const T b) { return ::fmod(a, b); }
   inline float fdivide(float a, float b) { return a / b; }
   inline double fdivide(double a, double b) { return a / b; }
+  inline float frcp(float a) { return 1.0f / a; }
+  inline double frcp(double a) { return 1.0 / a; }
 
   /**
      @brief IEEE double precision multiplication (host)

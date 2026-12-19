@@ -120,6 +120,12 @@ namespace quda {
   {
   }
 
+  MultiShiftCG::MultiShiftCG(const DiracMatrix &mat, const DiracMatrix &matSloppy, const DiracMatrix &matRefine,
+                             SolverParam &param) :
+    MultiShiftSolver(mat, matSloppy, param), init(false), matRefine(&matRefine)
+  {
+  }
+
   void MultiShiftCG::create(std::vector<ColorSpinorField> &x, const ColorSpinorField &b, std::vector<ColorSpinorField> &p)
   {
     if (!init) {
@@ -272,6 +278,13 @@ namespace quda {
     bool aux_update = false;
     ShiftUpdate shift_update(r_sloppy, p, x_sloppy, alpha, beta, zeta, zeta_old, j_low, num_offset_now);
 
+    // Switch to the refinement precision once shift 1 is within multishift_switch_decades of retiring: the shifts
+    // still active then are close to the residual the refinement precision can reach, and they are refined anyway
+    const bool can_switch = matRefine && mixed && !group_update && num_offset > 1
+      && param.multishift_switch_decades > 0.0 && param.precision_refinement_sloppy < param.precision_sloppy;
+    const real_t switch_tol = can_switch ? std::pow(10.0, param.multishift_switch_decades) * prec_tol[1] : 0.0;
+    bool switched = false;
+
     getProfile().TPSTOP(QUDA_PROFILE_PREAMBLE);
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
 
@@ -279,8 +292,37 @@ namespace quda {
 
     while ( !convergence(r2, stop, num_offset_now) &&  !exit_early && k < param.maxiter) {
 
+      if (can_switch && !switched && num_offset_now > 1 && sqrt(r2[1] / b2) < switch_tol) {
+        if (aux_update) { // apply the pending shifted updates before their inputs change precision
+          shift_update.updateNupdate(1);
+          shift_update.apply();
+          shift_update.updateNupdate(r.Nspin() == 4 ? 4 : 2);
+          aux_update = false;
+        }
+        ColorSpinorParam csParam(r_sloppy);
+        csParam.create = QUDA_NULL_FIELD_CREATE;
+        csParam.setPrecision(param.precision_refinement_sloppy);
+        /**
+           @brief Convert a field in place to the refinement precision
+           @param[in,out] f The field to convert
+        */
+        auto convert = [&](ColorSpinorField &f) {
+          ColorSpinorField tmp(csParam);
+          blas::copy(tmp, f);
+          f = ColorSpinorField(); // a move may not change a field's precision
+          f = std::move(tmp);
+        };
+        convert(r_sloppy);
+        for (int j = 0; j < num_offset_now; j++) convert(p[j]);
+        Ap = ColorSpinorField();
+        Ap = ColorSpinorField(csParam);
+        switched = true;
+        logQuda(QUDA_SUMMARIZE, "switched to precision %d at iteration %d with %d shifts active\n",
+                param.precision_refinement_sloppy, k, num_offset_now);
+      }
+
       if (aux_update) dslash::aux_worker = &shift_update;
-      matSloppy(Ap, p[0]);
+      (switched ? *matRefine : matSloppy)(Ap, p[0]);
       dslash::aux_worker = nullptr;
       aux_update = false;
 

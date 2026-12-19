@@ -317,6 +317,8 @@ std::vector<std::array<quda::real_t, 2>> solve(test_t param)
       errorQuda("Multishift currently doesn't support split grid.\n");
 
     inv_param.num_offset = multishift;
+    inv_param.multishift_switch_decades = multishift_switch_decades;
+    inv_param.multishift_refine_batched = multishift_refine_batched;
 
     // Consistency check for masses, tols, tols_hq size if we're setting custom values
     if (multishift_shifts.size() != 0)
@@ -536,7 +538,13 @@ int main(int argc, char **argv)
 
     auto getStaggeredInvertTolerance = [](QudaPrecision prec) {
       switch (prec) {
+#if defined(BITPACK_SPINOR) && defined(BITPACK_GAUGE)
+      // bit-packed fp32 storage lets a pure single-precision solve reach about 3e-8, but the true residual can
+      // finish up to about 2e-8 above the iterated one: 1.5e-7 fails and 2e-7 passes, so allow about 2x on that
+      case QUDA_SINGLE_PRECISION: return 3e-7;
+#else
       case QUDA_SINGLE_PRECISION: return 1e-5;
+#endif
       case QUDA_DOUBLE_PRECISION: return 1e-6;
       default: return 0.0;
       }

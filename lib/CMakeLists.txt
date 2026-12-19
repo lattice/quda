@@ -17,7 +17,7 @@ endif()
 
 set (QUDA_OBJS
   # cmake-format: sortable
-  solve.cpp monitor.cpp dirac_coarse.cpp dslash_coarse.cpp
+  solve.cpp multishift_solve.cpp monitor.cpp dirac_coarse.cpp dslash_coarse.cpp
   coarse_op.cpp coarsecoarse_op.cpp
   coarse_op_preconditioned.cpp staggered_coarse_op.cpp
   eig_iram.cpp eig_trlm.cpp eig_block_trlm.cpp
@@ -785,6 +785,13 @@ if(QUDA_FPMP_FLOATFLOAT AND QUDA_SCALAR_TYPE STREQUAL "float128")
           "CCCL deletes conversions between binary128 and fp32mp2, so coefficient "
           "casts and reduction_to_real() do not compile. Leave float-float off, "
           "or use QUDA_SCALAR_TYPE=double.")
+endif()
+
+if(QUDA_FPMP_FLOATFLOAT AND (QUDA_BITPACK_SPINOR OR QUDA_BITPACK_GAUGE))
+  message(FATAL_ERROR
+          "QUDA_BITPACK_SPINOR / QUDA_BITPACK_GAUGE cannot be combined with QUDA_FPMP_FLOATFLOAT. "
+          "Bit-packed fp32 fields promote their compute type to IEEE double, which is "
+          "not supported alongside float-float emulation of double.")
 endif()
 
 message(STATUS "QUDA_FPMP_DOUBLEDOUBLE: ${QUDA_FPMP_DOUBLEDOUBLE} (${QUDA_FPMP_DOUBLEDOUBLE_ACCURACY})")

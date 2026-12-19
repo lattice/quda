@@ -2,6 +2,7 @@
 #include <instantiate.h>
 #include <memory>
 #include <int_list.hpp>
+#include <momentum.h>
 
 namespace quda {
 
@@ -76,7 +77,11 @@ namespace quda {
       if (fixed && u.Precision() > QUDA_SINGLE_PRECISION)
         errorQuda("Fixed point override only enabled for 8-bit, 16-bit and 32-bit fields");
 
-      if (fixed) nrm = norm<T,  true>(u, d, type, IntList<@QUDA_MULTIGRID_NC_NVEC_LIST@>());
+      // Native fp32 fields with BITPACK_GAUGE hold 32-bit fixed point scaled by the link bound, in the same layout
+      // as IEEE fp32 native fields, which is what the fixed-point path decodes
+      const bool bitpack = gauge_bitpack() && std::is_same_v<T, float> && u.isNative();
+
+      if (fixed || bitpack) nrm = norm<T, true>(u, d, type, IntList<@QUDA_MULTIGRID_NC_NVEC_LIST@>());
       else       nrm = norm<T, false>(u, d, type, IntList<@QUDA_MULTIGRID_NC_NVEC_LIST@>());
     }
   };
@@ -99,6 +104,11 @@ namespace quda {
 
   real_t GaugeField::abs_max(int d, bool fixed) const
   {
+    if (reconstruct == QUDA_RECONSTRUCT_10) {
+      // momentum: the reduction decodes the field through its own accessor, so no fixed-point override applies
+      if (fixed) errorQuda("Fixed point override not supported for reconstruct=%d", reconstruct);
+      return momAbsMax(*this, d);
+    }
     if (reconstruct != QUDA_RECONSTRUCT_NO) errorQuda("Unsupported reconstruct=%d", reconstruct);
     real_t nrm = 0.0;
     instantiatePrecision<Norm>(*this, nrm, d, fixed, ABS_MAX);

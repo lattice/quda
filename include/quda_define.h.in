@@ -42,6 +42,16 @@
 #cmakedefine QUDA_64BIT_INDEXING
 
 /**
+ * @def   QUDA_DSLASH_STAGGERED_RHS_SHIFT
+ * @brief When defined, the staggered dslash kernels take a separate
+ * xpay coefficient for each right-hand side, so that a per-RHS mass
+ * shift is fused into the dslash; otherwise the xpay coefficient is
+ * common to all right-hand sides (and so can reside in uniform
+ * registers), and a per-RHS shift is applied with a batched axpy.
+ */
+#cmakedefine QUDA_DSLASH_STAGGERED_RHS_SHIFT
+
+/**
  * @def   MAX_MULTI_BLAS_N
  * @brief This macro sets the register tile size for MRHS kernels
  */
@@ -295,6 +305,26 @@
  */
 #define MULTIGRID_DSLASH_PROMOTE
 #undef QUDA_CLOVER_CHOLESKY_PROMOTE
+#endif
+
+#cmakedefine QUDA_BITPACK_SPINOR
+#ifdef QUDA_BITPACK_SPINOR
+/**
+ * @def BITPACK_SPINOR
+ * @brief This macro set whether we use bit-packed formats for the quarks where available
+ */
+#define BITPACK_SPINOR
+#undef QUDA_BITPACK_SPINOR
+#endif
+
+#cmakedefine QUDA_BITPACK_GAUGE
+#ifdef QUDA_BITPACK_GAUGE
+/**
+ * @def BITPACK_GAUGE
+ * @brief This macro set whether we use bit-packed formats for the gauge where available
+ */
+#define BITPACK_GAUGE
+#undef QUDA_BITPACK_GAUGE
 #endif
 
 /**

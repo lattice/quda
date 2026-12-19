@@ -82,11 +82,29 @@ struct StaggeredDslashTestWrapper {
 
   static inline int dd_col = 0;
 
+  // when non-empty, the mass of each right-hand side for the Mat and MatPC tests, applied as a per-RHS shift
+  std::vector<double> rhs_mass;
+
+  /**
+     @brief The per-RHS shifts of the operator corresponding to rhs_mass: 4 (m_i^2 - m^2) for the even-odd
+     operator and 2 (m_i - m) for the full operator
+     @return The shift for each right-hand side
+  */
+  vector<real_t> rhs_shift() const
+  {
+    vector<real_t> shift(rhs_mass.size());
+    for (auto i = 0u; i < rhs_mass.size(); i++)
+      shift[i] = dtest_type == dslash_test_type::MatPC ? 4 * (rhs_mass[i] * rhs_mass[i] - mass * mass) :
+                                                         2 * (rhs_mass[i] - mass);
+    return shift;
+  }
+
   void staggeredDslashRef()
   {
     // compare to dslash reference implementation
     printfQuda("Calculating reference implementation...");
     for (int i = 0; i < Nsrc; i++) {
+      const double mass = rhs_mass.empty() ? ::mass : rhs_mass[i];
       switch (dtest_type) {
       case dslash_test_type::Dslash:
         stag_dslash(spinorRef[i], cpuFat, cpuLong, spinor[i], parity, dagger, dslash_type, laplace3D);
@@ -439,8 +457,13 @@ struct StaggeredDslashTestWrapper {
         } else if (is_staggered(dslash_type)) {
           switch (dtest_type) {
           case dslash_test_type::Dslash: dirac->Dslash(cudaSpinorOut, cudaSpinor, parity); break;
-          case dslash_test_type::MatPC: dirac->M(cudaSpinorOut, cudaSpinor); break;
-          case dslash_test_type::Mat: dirac->M(cudaSpinorOut, cudaSpinor); break;
+          case dslash_test_type::MatPC:
+          case dslash_test_type::Mat:
+            if (rhs_mass.empty())
+              dirac->M(cudaSpinorOut, cudaSpinor);
+            else
+              dirac->MShift(cudaSpinorOut, cudaSpinor, rhs_shift());
+            break;
           case dslash_test_type::MatDagMat: dirac->MdagM(cudaSpinorOut, cudaSpinor); break;
           default: errorQuda("Test type %d not defined on staggered dslash", static_cast<int>(dtest_type));
           }
@@ -557,7 +580,7 @@ struct StaggeredDslashTestWrapper {
         auto rel_dev = real_t(1.0) - quda::sqrt(spinor_out_norm / spinor_ref_norm);
         printfQuda("Results: reference = %f, QUDA = %f, L2 relative deviation = %e, max deviation = %e\n",
                    double(spinor_ref_norm), double(spinor_out_norm), double(rel_dev), double(max_deviation[0]));
-        deviation = std::pow(10, -(double)(ColorSpinorField::Compare(spinorRef[i], spinorOut[i])));
+        deviation = std::max(deviation, std::pow(10, -(double)(ColorSpinorField::Compare(spinorRef[i], spinorOut[i]))));
         if (failed) { deviation = 1.0; }
       }
     }

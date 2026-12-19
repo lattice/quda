@@ -24,6 +24,7 @@
 #include <load_store.h>
 #include <aos.h>
 #include <transform_reduce.h>
+#include <spinor_bitpack.h>
 
 namespace quda
 {
@@ -67,45 +68,81 @@ namespace quda
   };
 
   template <typename T, int Nc, int Ns>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, Ns>::operator=(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, Ns>::operator=(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, Ns> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * Ns; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc, int Ns>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, Ns>::ColorSpinor(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, Ns>::ColorSpinor(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, Ns> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * Ns; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, 2>::operator=(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, 2>::operator=(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 2> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 2; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, 2>::ColorSpinor(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, 2>::ColorSpinor(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 2> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 2; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, 4>::operator=(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, 4>::operator=(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 4> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 4; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, 4>::ColorSpinor(const colorspinor_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, 4>::ColorSpinor(const colorspinor_wrapper<U, S> &a)
   {
-    a.field.load(data, a.x_cb, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.load(data, a.x_cb, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 4> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 4; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   /**
@@ -151,45 +188,81 @@ namespace quda
   };
 
   template <typename T, int Nc, int Ns>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, Ns>::operator=(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, Ns>::operator=(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, Ns> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * Ns; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc, int Ns>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, Ns>::ColorSpinor(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, Ns>::ColorSpinor(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, Ns> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * Ns; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, 2>::operator=(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, 2>::operator=(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 2> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 2; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, 2>::ColorSpinor(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, 2>::ColorSpinor(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 2> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 2; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline void ColorSpinor<T, Nc, 4>::operator=(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline void ColorSpinor<T, Nc, 4>::operator=(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 4> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 4; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   template <typename T, int Nc>
-  template <typename S>
-  __device__ __host__ inline ColorSpinor<T, Nc, 4>::ColorSpinor(const colorspinor_ghost_wrapper<T, S> &a)
+  template <typename U, typename S>
+  __device__ __host__ inline ColorSpinor<T, Nc, 4>::ColorSpinor(const colorspinor_ghost_wrapper<U, S> &a)
   {
-    a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    if constexpr (std::is_same_v<T, U>) {
+      a.field.loadGhost(data, a.ghost_idx, a.dim, a.dir, a.parity);
+    } else { // wrapper register type differs from ours (e.g., fp64 compute for bit-packed fp32), so convert
+      ColorSpinor<U, Nc, 4> tmp(a);
+#pragma unroll
+      for (int i = 0; i < Nc * 4; i++) data[i] = complex<T>(tmp.data[i].real(), tmp.data[i].imag());
+    }
   }
 
   namespace colorspinor
@@ -453,7 +526,7 @@ namespace quda
       */
       __device__ __host__ inline void operator=(const fieldorder_wrapper<Float, storeFloat, block_float_, norm_t> &a) const
       {
-        *this = complex<Float>(a);
+        *this = static_cast<complex<Float>>(a);
       }
 
       /**
@@ -464,7 +537,7 @@ namespace quda
       __device__ __host__ inline void
       operator=(const fieldorder_wrapper<theirFloat, theirStoreFloat, their_block_float, their_norm_t> &a) const
       {
-        *this = complex<Float>(a);
+        *this = static_cast<complex<Float>>(a);
       }
 
       /**
@@ -528,7 +601,7 @@ namespace quda
       */
       template <typename theirFloat> __device__ __host__ inline void operator+=(const complex<theirFloat> &a) const
       {
-        *this = complex<Float>(*this) + complex<Float>(a);
+        *this = static_cast<complex<Float>>(*this) + static_cast<complex<Float>>(a);
       }
 
       /**
@@ -545,28 +618,28 @@ namespace quda
     __device__ __host__ inline complex<Float>
     operator*(const Float &a, const fieldorder_wrapper<Float, storeFloat, block_float, norm_t> &b)
     {
-      return a * complex<Float>(b);
+      return a * static_cast<complex<Float>>(b);
     }
 
     template <typename Float, typename storeFloat, bool block_float, typename norm_t>
     __device__ __host__ inline complex<Float>
     operator*(const fieldorder_wrapper<Float, storeFloat, block_float, norm_t> &a, const Float &b)
     {
-      return complex<Float>(a) * b;
+      return static_cast<complex<Float>>(a) * b;
     }
 
     template <typename Float, typename storeFloat, bool block_float, typename norm_t>
     __device__ __host__ inline complex<Float>
     operator*(const complex<Float> &a, const fieldorder_wrapper<Float, storeFloat, block_float, norm_t> &b)
     {
-      return a * complex<Float>(b);
+      return a * static_cast<complex<Float>>(b);
     }
 
     template <typename Float, typename storeFloat, bool block_float, typename norm_t>
     __device__ __host__ inline complex<Float>
     operator*(const fieldorder_wrapper<Float, storeFloat, block_float, norm_t> &a, const complex<Float> &b)
     {
-      return complex<Float>(a) * b;
+      return static_cast<complex<Float>>(a) * b;
     }
 
     template <typename Float, typename storeFloat, bool block_float, typename norm_t>
@@ -685,7 +758,7 @@ namespace quda
         if constexpr (ghost_fixed) {
           if constexpr (block_float_ghost) {
             norm_ptr = ghost.norm(2 * dim + dir);
-            scale = fdivide(fixedMaxValue<ghost_store_t>::value, max);
+            scale = fdivide(static_cast<Float>(fixedMaxValue<ghost_store_t>::value), max);
             scale_inv = fixedInvMaxValue<ghost_store_t>::value * max;
           } else {
             scale = ghost.scale;
@@ -1042,6 +1115,9 @@ namespace quda
       using real = typename mapper<Float>::type;
       using complex = quda::complex<real>;
       using norm_type = float;
+      /** Whether we use the bit-packed 30-bit format (fp32 staggered fields with BITPACK_SPINOR) */
+      static constexpr bool bitpack
+        = spinor_bitpack() && Ns == 1 && Nc == 3 && length_ghost == 6 && std::is_same_v<Float, float>;
       array<index_t, 4> faceVolumeCB = {};
       mutable array<store_t *, 8> ghost = {};
       mutable array<norm_type *, 8> ghost_norm = {};
@@ -1076,25 +1152,46 @@ namespace quda
 
       __device__ __host__ inline void loadGhost(complex out[length_ghost / 2], int x, int dim, int dir, int parity = 0) const
       {
-        real v[length_ghost];
-        const index_t parity_off = static_cast<index_t>(parity) * faceVolumeCB[dim];
-        norm_type nrm = isFixed<Float>::value ? vector_load<float, 1>(ghost_norm[2 * dim + dir], parity_off + x)[0] : 0.0;
+        if constexpr (bitpack) {
+          const index_t parity_off = static_cast<index_t>(parity) * faceVolumeCB[dim];
+          array<store_t, length_ghost> raw;
+#pragma unroll
+          for (int i = 0; i < M; i++) {
+            auto vecTmp = vector_load<store_t, N>(ghost[2 * dim + dir] + parity_off * length_ghost,
+                                                  static_cast<index_t>(i) * faceVolumeCB[dim] + x);
+#pragma unroll
+            for (int j = 0; j < N; j++) raw[i * N + j] = vecTmp[j];
+          }
+          if constexpr (Nrem > 0) {
+            auto vecTmp
+              = vector_load<store_t, Nrem>(ghost[2 * dim + dir] + parity_off * length_ghost + faceVolumeCB[dim] * M * N, x);
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) raw[M * N + j] = vecTmp[j];
+          }
+          spinor_30 packed;
+          memcpy(static_cast<void *>(&packed), &raw, sizeof(spinor_30));
+          packed.unpack(out);
+        } else {
+          real v[length_ghost];
+          const index_t parity_off = static_cast<index_t>(parity) * faceVolumeCB[dim];
+          norm_type nrm = isFixed<Float>::value ? vector_load<float, 1>(ghost_norm[2 * dim + dir], parity_off + x)[0] : 0.0;
 
 #pragma unroll
-        for (int i = 0; i < M; i++) {
-          auto vecTmp = vector_load<store_t, N>(ghost[2 * dim + dir] + parity_off * length_ghost,
-                                                static_cast<index_t>(i) * faceVolumeCB[dim] + x);
-          copy_and_scale(v + i * N, vecTmp, nrm);
-        }
+          for (int i = 0; i < M; i++) {
+            auto vecTmp = vector_load<store_t, N>(ghost[2 * dim + dir] + parity_off * length_ghost,
+                                                  static_cast<index_t>(i) * faceVolumeCB[dim] + x);
+            copy_and_scale(v + i * N, vecTmp, nrm);
+          }
 
-        if constexpr (Nrem > 0) { // now load any remainder
-          auto vecTmp
-            = vector_load<store_t, Nrem>(ghost[2 * dim + dir] + parity_off * length_ghost + faceVolumeCB[dim] * M * N, x);
-          copy_and_scale(v + M * N, vecTmp, nrm);
-        }
+          if constexpr (Nrem > 0) { // now load any remainder
+            auto vecTmp
+              = vector_load<store_t, Nrem>(ghost[2 * dim + dir] + parity_off * length_ghost + faceVolumeCB[dim] * M * N, x);
+            copy_and_scale(v + M * N, vecTmp, nrm);
+          }
 
 #pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+          for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+        }
       }
 
       /**
@@ -1110,44 +1207,66 @@ namespace quda
       __device__ __host__ inline void saveGhost(const quda::complex<In> in[length_ghost / 2], int x, int dim, int dir,
                                                 int parity = 0) const
       {
-        real v[length_ghost];
+        if constexpr (bitpack) {
+          spinor_30 packed(in);
+          array<store_t, length_ghost> raw;
+          memcpy(&raw, static_cast<const void *>(&packed), sizeof(spinor_30));
 #pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) {
-          v[2 * i + 0] = store_cast<real>(in[i].real());
-          v[2 * i + 1] = store_cast<real>(in[i].imag());
-        }
+          for (int i = 0; i < M; i++) {
+            array<store_t, N> vecTmp;
+#pragma unroll
+            for (int j = 0; j < N; j++) vecTmp[j] = raw[i * N + j];
+            vector_store(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost,
+                         static_cast<index_t>(i) * faceVolumeCB[dim] + x, vecTmp);
+          }
+          if constexpr (Nrem > 0) {
+            array<store_t, Nrem> vecTmp;
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) vecTmp[j] = raw[M * N + j];
+            vector_store<store_t, Nrem>(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost
+                                          + faceVolumeCB[dim] * M * N,
+                                        x, vecTmp);
+          }
+        } else {
+          real v[length_ghost];
+#pragma unroll
+          for (int i = 0; i < length_ghost / 2; i++) {
+            v[2 * i + 0] = store_cast<real>(in[i].real());
+            v[2 * i + 1] = store_cast<real>(in[i].imag());
+          }
 
-        norm_type scale = 0.0;
-        norm_type scale_inv = 0.0;
-        if constexpr (isFixed<Float>::value) {
-          norm_type max_[length_ghost / 2];
-          // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
+          norm_type scale = 0.0;
+          norm_type scale_inv = 0.0;
+          if constexpr (isFixed<Float>::value) {
+            norm_type max_[length_ghost / 2];
+            // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
-          for (int i = 0; i < length_ghost / 2; i++)
-            max_[i] = max((norm_type)abs((norm_type)v[i]), (norm_type)abs((norm_type)v[i + length_ghost / 2]));
+            for (int i = 0; i < length_ghost / 2; i++)
+              max_[i] = max((norm_type)abs((norm_type)v[i]), (norm_type)abs((norm_type)v[i + length_ghost / 2]));
 #pragma unroll
-          for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
-          ghost_norm[2 * dim + dir][static_cast<index_t>(parity) * faceVolumeCB[dim] + x]
-            = scale * fixedInvMaxValue<Float>::value;
-          scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
-        }
+            for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
+            ghost_norm[2 * dim + dir][static_cast<index_t>(parity) * faceVolumeCB[dim] + x]
+              = scale * fixedInvMaxValue<Float>::value;
+            scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
+          }
 
 #pragma unroll
-        for (int i = 0; i < M; i++) {
-          array<store_t, N> vecTmp;
-          // first do scalar copy converting into storage type
-          copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
-          // second do vectorized copy into memory
-          vector_store(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost,
-                       static_cast<index_t>(i) * faceVolumeCB[dim] + x, vecTmp);
-        }
+          for (int i = 0; i < M; i++) {
+            array<store_t, N> vecTmp;
+            // first do scalar copy converting into storage type
+            copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
+            // second do vectorized copy into memory
+            vector_store(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost,
+                         static_cast<index_t>(i) * faceVolumeCB[dim] + x, vecTmp);
+          }
 
-        if constexpr (Nrem > 0) { // now load any remainder
-          array<store_t, Nrem> vecTmp;
-          copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
-          vector_store<store_t, Nrem>(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost
-                                        + faceVolumeCB[dim] * M * N,
-                                      x, vecTmp);
+          if constexpr (Nrem > 0) { // now load any remainder
+            array<store_t, Nrem> vecTmp;
+            copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
+            vector_store<store_t, Nrem>(ghost[2 * dim + dir] + static_cast<index_t>(parity) * faceVolumeCB[dim] * length_ghost
+                                          + faceVolumeCB[dim] * M * N,
+                                        x, vecTmp);
+          }
         }
       }
 
@@ -1188,6 +1307,8 @@ namespace quda
       using real = typename mapper<Float>::type;
       using complex = quda::complex<real>;
       using norm_t = float;
+      /** Whether we use the bit-packed 30-bit format (fp32 staggered fields with BITPACK_SPINOR) */
+      static constexpr bool bitpack = spinor_bitpack() && Ns == 1 && Nc == 3 && std::is_same_v<Float, float>;
       store_t *field = nullptr;
       index_t offset_N = 0;    // N-vectors per parity
       index_t offset_Nrem = 0; // Nrem-vectors per parity
@@ -1297,24 +1418,42 @@ namespace quda
 
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
-        real v[length];
-        norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset(parity))[0] : 0.0;
+        if constexpr (bitpack) {
+          array<store_t, length> raw;
 #pragma unroll
-        for (int i = 0; i < M; i++) {
-          // first load from memory
-          auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
-          // now copy into output and scale
-          copy_and_scale(v + i * N, vecTmp, nrm);
-        }
+          for (int i = 0; i < M; i++) {
+            auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
+#pragma unroll
+            for (int j = 0; j < N; j++) raw[i * N + j] = vecTmp[j];
+          }
+          if constexpr (Nrem > 0) {
+            auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) raw[M * N + j] = vecTmp[j];
+          }
+          spinor_30 packed;
+          memcpy(static_cast<void *>(&packed), &raw, sizeof(spinor_30));
+          packed.unpack(out);
+        } else {
+          real v[length];
+          norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset(parity))[0] : 0.0;
+#pragma unroll
+          for (int i = 0; i < M; i++) {
+            // first load from memory
+            auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
+            // now copy into output and scale
+            copy_and_scale(v + i * N, vecTmp, nrm);
+          }
 
-        // now load any remainder
-        if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
-          copy_and_scale(v + M * N, vecTmp, nrm);
-        }
+          // now load any remainder
+          if constexpr (Nrem > 0) {
+            auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
+            copy_and_scale(v + M * N, vecTmp, nrm);
+          }
 
 #pragma unroll
-        for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+          for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+        }
       }
 
       __device__ __host__ inline void prefetch(int x, int parity = 0) const
@@ -1339,41 +1478,60 @@ namespace quda
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> in[length / 2], int x, int parity = 0) const
       {
-        real v[length];
+        if constexpr (bitpack) {
+          spinor_30 packed(in);
+          array<store_t, length> raw;
+          memcpy(&raw, static_cast<const void *>(&packed), sizeof(spinor_30));
+#pragma unroll
+          for (int i = 0; i < M; i++) {
+            array<store_t, N> vecTmp;
+#pragma unroll
+            for (int j = 0; j < N; j++) vecTmp[j] = raw[i * N + j];
+            vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
+          }
+          if constexpr (Nrem > 0) {
+            array<store_t, Nrem> vecTmp;
+#pragma unroll
+            for (int j = 0; j < Nrem; j++) vecTmp[j] = raw[M * N + j];
+            vector_store(field, rem_index(parity) + x, vecTmp);
+          }
+        } else {
+          real v[length];
 
 #pragma unroll
-        for (int i = 0; i < length / 2; i++) {
-          v[2 * i + 0] = store_cast<real>(in[i].real());
-          v[2 * i + 1] = store_cast<real>(in[i].imag());
-        }
+          for (int i = 0; i < length / 2; i++) {
+            v[2 * i + 0] = store_cast<real>(in[i].real());
+            v[2 * i + 1] = store_cast<real>(in[i].imag());
+          }
 
-        norm_t scale = 0.0;
-        norm_t scale_inv = 0.0;
-        if constexpr (isFixed<Float>::value) {
-          norm_t max_[length / 2];
-          // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
+          norm_t scale = 0.0;
+          norm_t scale_inv = 0.0;
+          if constexpr (isFixed<Float>::value) {
+            norm_t max_[length / 2];
+            // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
 #pragma unroll
-          for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_t)v[i]), abs((norm_t)v[i + length / 2]));
+            for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_t)v[i]), abs((norm_t)v[i + length / 2]));
 #pragma unroll
-          for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
-          reinterpret_cast<norm_t *>(field)[x + norm_offset(parity)] = scale * fixedInvMaxValue<Float>::value;
-          scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
-        }
+            for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
+            reinterpret_cast<norm_t *>(field)[x + norm_offset(parity)] = scale * fixedInvMaxValue<Float>::value;
+            scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
+          }
 
 #pragma unroll
-        for (int i = 0; i < M; i++) {
-          array<store_t, N> vecTmp;
-          // first do scalar copy converting into storage type
-          copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
-          // second do vectorized copy into memory
-          vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
-        }
+          for (int i = 0; i < M; i++) {
+            array<store_t, N> vecTmp;
+            // first do scalar copy converting into storage type
+            copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
+            // second do vectorized copy into memory
+            vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
+          }
 
-        if constexpr (Nrem > 0) {
-          array<store_t, Nrem> vecTmp;
-          copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
-          // second do vectorized copy into memory
-          vector_store(field, rem_index(parity) + x, vecTmp);
+          if constexpr (Nrem > 0) {
+            array<store_t, Nrem> vecTmp;
+            copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
+            // second do vectorized copy into memory
+            vector_store(field, rem_index(parity) + x, vecTmp);
+          }
         }
       }
 
@@ -1403,6 +1561,8 @@ namespace quda
       using real = typename mapper<Float>::type;
       using complex = quda::complex<real>;
       using norm_type = float;
+      /** Whether we use the bit-packed 20-bit format (BITPACK_SPINOR) */
+      static constexpr bool bitpack = spinor_bitpack();
       array<index_t, 4> faceVolumeCB = {};
       mutable array<Float *, 8> ghost = {};
       mutable array<norm_type *, 8> ghost_norm = {};
@@ -1429,52 +1589,66 @@ namespace quda
 
       __device__ __host__ inline void loadGhost(complex out[length_ghost / 2], int x, int dim, int dir, int parity = 0) const
       {
-        real v[length_ghost];
-        auto vecTmp = vector_load<Float, 8>(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x);
+        if constexpr (bitpack) {
+          auto vecTmp = vector_load<Float, 8>(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x);
+          spinor_20 packed;
+          memcpy(static_cast<void *>(&packed), &vecTmp, sizeof(spinor_20));
+          packed.unpack(out);
+        } else {
+          real v[length_ghost];
+          auto vecTmp = vector_load<Float, 8>(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x);
 
-        // extract the norm
-        norm_type nrm;
-        memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
-        array<Float, 6> vecTmp2;
-        memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
-        copy_and_scale(v, vecTmp2, nrm);
+          // extract the norm
+          norm_type nrm;
+          memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
+          array<Float, 6> vecTmp2;
+          memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
+          copy_and_scale(v, vecTmp2, nrm);
 
 #pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+          for (int i = 0; i < length_ghost / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+        }
       }
 
       template <typename In>
       __device__ __host__ inline void saveGhost(const quda::complex<In> in[length_ghost / 2], int x, int dim, int dir,
                                                 int parity = 0) const
       {
-        real v[length_ghost];
+        if constexpr (bitpack) {
+          spinor_20 packed(in);
+          array<Float, 8> vecTmp;
+          memcpy(&vecTmp, static_cast<const void *>(&packed), sizeof(spinor_20));
+          vector_store(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x, vecTmp);
+        } else {
+          real v[length_ghost];
 
 #pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) {
-          v[2 * i + 0] = store_cast<real>(in[i].real());
-          v[2 * i + 1] = store_cast<real>(in[i].imag());
+          for (int i = 0; i < length_ghost / 2; i++) {
+            v[2 * i + 0] = store_cast<real>(in[i].real());
+            v[2 * i + 1] = store_cast<real>(in[i].imag());
+          }
+
+          norm_type max_[length_ghost / 2];
+          // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
+#pragma unroll
+          for (int i = 0; i < length_ghost / 2; i++)
+            max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length_ghost / 2]));
+          norm_type scale = 0.0;
+#pragma unroll
+          for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
+          norm_type nrm = scale * fixedInvMaxValue<Float>::value;
+
+          real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
+
+          array<Float, 8> vecTmp;
+          memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
+
+          // pack the spinor elements
+          array<Float, 6> vecTmp2;
+          copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
+          memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
+          vector_store(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x, vecTmp);
         }
-
-        norm_type max_[length_ghost / 2];
-        // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
-#pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++)
-          max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length_ghost / 2]));
-        norm_type scale = 0.0;
-#pragma unroll
-        for (int i = 0; i < length_ghost / 2; i++) scale = max(max_[i], scale);
-        norm_type nrm = scale * fixedInvMaxValue<Float>::value;
-
-        real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
-
-        array<Float, 8> vecTmp;
-        memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
-
-        // pack the spinor elements
-        array<Float, 6> vecTmp2;
-        copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
-        memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
-        vector_store(ghost[2 * dim + dir], static_cast<index_t>(parity) * faceVolumeCB[dim] + x, vecTmp);
       }
 
       /**
@@ -1512,6 +1686,8 @@ namespace quda
       using real = typename mapper<Float>::type;
       using complex = quda::complex<real>;
       using norm_type = float;
+      /** Whether we use the bit-packed 20-bit format (BITPACK_SPINOR) */
+      static constexpr bool bitpack = spinor_bitpack();
       Float *field = nullptr;
       index_t offset = 0;
       index_t volumeCB = 0;
@@ -1536,52 +1712,66 @@ namespace quda
 
       __device__ __host__ inline void load(complex out[length / 2], int x, int parity = 0) const
       {
-        real v[length];
-        auto vecTmp = vector_load<Float, 8>(field, parity * offset + x);
+        if constexpr (bitpack) {
+          auto vecTmp = vector_load<Float, 8>(field, parity * offset + x);
+          spinor_20 packed;
+          memcpy(static_cast<void *>(&packed), &vecTmp, sizeof(spinor_20));
+          packed.unpack(out);
+        } else {
+          real v[length];
+          auto vecTmp = vector_load<Float, 8>(field, parity * offset + x);
 
-        // extract the norm
-        norm_type nrm;
-        memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
-        array<Float, 6> vecTmp2;
-        memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
-        // now copy into output and scale
-        copy_and_scale(v, vecTmp2, nrm);
+          // extract the norm
+          norm_type nrm;
+          memcpy(&nrm, &vecTmp[6], sizeof(norm_type));
+          array<Float, 6> vecTmp2;
+          memcpy(&vecTmp2, &vecTmp, sizeof(vecTmp2));
+          // now copy into output and scale
+          copy_and_scale(v, vecTmp2, nrm);
 
 #pragma unroll
-        for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+          for (int i = 0; i < length / 2; i++) out[i] = complex(v[2 * i + 0], v[2 * i + 1]);
+        }
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> in[length / 2], int x, int parity = 0) const
       {
-        real v[length];
+        if constexpr (bitpack) {
+          spinor_20 packed(in);
+          array<Float, 8> vecTmp;
+          memcpy(&vecTmp, static_cast<const void *>(&packed), sizeof(spinor_20));
+          vector_store(field, parity * offset + x, vecTmp);
+        } else {
+          real v[length];
 
 #pragma unroll
-        for (int i = 0; i < length / 2; i++) {
-          v[2 * i + 0] = store_cast<real>(in[i].real());
-          v[2 * i + 1] = store_cast<real>(in[i].imag());
+          for (int i = 0; i < length / 2; i++) {
+            v[2 * i + 0] = store_cast<real>(in[i].real());
+            v[2 * i + 1] = store_cast<real>(in[i].imag());
+          }
+
+          norm_type max_[length / 2];
+          // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
+#pragma unroll
+          for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length / 2]));
+          norm_type scale = 0.0;
+#pragma unroll
+          for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
+          norm_type nrm = scale * fixedInvMaxValue<Float>::value;
+
+          real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
+
+          array<Float, 8> vecTmp;
+          memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
+
+          // pack the spinor elements
+          array<Float, 6> vecTmp2;
+          copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
+          memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
+
+          vector_store(field, parity * offset + x, vecTmp);
         }
-
-        norm_type max_[length / 2];
-        // two-pass to increase ILP (assumes length divisible by two, e.g. complex-valued)
-#pragma unroll
-        for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_type)v[i]), abs((norm_type)v[i + length / 2]));
-        norm_type scale = 0.0;
-#pragma unroll
-        for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
-        norm_type nrm = scale * fixedInvMaxValue<Float>::value;
-
-        real scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
-
-        array<Float, 8> vecTmp;
-        memcpy(&vecTmp[6], &nrm, sizeof(norm_type)); // pack the norm
-
-        // pack the spinor elements
-        array<Float, 6> vecTmp2;
-        copy_and_scale<Float, real, 6>(vecTmp2, v, scale_inv);
-        memcpy(&vecTmp, &vecTmp2, sizeof(vecTmp2));
-
-        vector_store(field, parity * offset + x, vecTmp);
       }
 
       /**

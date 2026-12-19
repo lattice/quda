@@ -15,20 +15,20 @@ extern int V;
 using namespace quda;
 template <typename T> using complex = std::complex<T>;
 
-// Color contract two ColorSpinors at a site returning a [nSpin x nSpin] matrix.
+// Color contract two ColorSpinors at a site returning a [nSpin x nSpin] matrix,
+// accumulated in double so the reference is accurate for either input precision
 template <typename Float>
-inline void contractColors(const Float *const spinorX, const Float *const spinorY, const int nSpin, Float M[])
+inline void contractColors(const Float *const spinorX, const Float *const spinorY, const int nSpin, double M[])
 {
   for (int s1 = 0; s1 < nSpin; s1++) {
     for (int s2 = 0; s2 < nSpin; s2++) {
-      Float re = 0.0;
-      Float im = 0.0;
+      double re = 0.0;
+      double im = 0.0;
       for (int c = 0; c < 3; c++) {
-        re += (spinorX[6 * s1 + 2 * c + 0] * spinorY[6 * s2 + 2 * c + 0]
-               + spinorX[6 * s1 + 2 * c + 1] * spinorY[6 * s2 + 2 * c + 1]);
-
-        im += (spinorX[6 * s1 + 2 * c + 0] * spinorY[6 * s2 + 2 * c + 1]
-               - spinorX[6 * s1 + 2 * c + 1] * spinorY[6 * s2 + 2 * c + 0]);
+        const double x_re = spinorX[6 * s1 + 2 * c + 0], x_im = spinorX[6 * s1 + 2 * c + 1];
+        const double y_re = spinorY[6 * s2 + 2 * c + 0], y_im = spinorY[6 * s2 + 2 * c + 1];
+        re += x_re * y_re + x_im * y_im;
+        im += x_re * y_im - x_im * y_re;
       }
 
       M[2 * (nSpin * s1 + s2) + 0] = re;
@@ -89,7 +89,7 @@ void contractFTHost(void **h_prop_array_flavor_1, void **h_prop_array_flavor_2, 
   for (int dir = 0; dir < 4; ++dir) L[dir] = X[dir] * comm_dim(dir);
 
   std::vector<double> phase(n_mom * 2);
-  std::vector<Float> M(num_out_results * 2);
+  std::vector<double> M(num_out_results * 2);
   // size_t x ;
   int sink[4];
   int red_coord = -1;
@@ -134,7 +134,7 @@ void contractFTHost(void **h_prop_array_flavor_1, void **h_prop_array_flavor_2, 
           // mutiply by Fourier phases and accumulate
           for (int mom_idx = 0; mom_idx < n_mom; ++mom_idx) {
             for (size_t m_idx = 0; m_idx < num_out_results; ++m_idx) {
-              Float prod[2];
+              double prod[2];
               prod[0] = phase[2 * mom_idx + 0] * M[2 * m_idx + 0] - phase[2 * mom_idx + 1] * M[2 * m_idx + 1];
               prod[1] = phase[2 * mom_idx + 1] * M[2 * m_idx + 0] + phase[2 * mom_idx + 0] * M[2 * m_idx + 1];
               // result[mom_idx][red_coord][m_idx]
@@ -188,9 +188,12 @@ int contractionFT_reference(void **spinorX, void **spinorY, const double *const 
 
   int check_tol = 5;
   std::vector<int> fails(ntol, 0.0);
+  double max_dev = 0.0, max_ref = 0.0;
 
   for (size_t idx = 0; idx < n_floats; ++idx) {
     double rel = std::abs(d_result[idx] - h_result[idx]);
+    max_dev = std::isnan(rel) ? std::numeric_limits<double>::infinity() : std::max(max_dev, rel);
+    max_ref = std::max(max_ref, std::abs(h_result[idx]));
     // printfQuda("%5ld: %10.3e %10.3e: %10.3e\n", idx, d_result[idx], h_result[idx], rel);
     for (int d = 0; d < ntol; ++d)
       if (rel > tolerance[d]) ++fails[d];
@@ -201,6 +204,8 @@ int contractionFT_reference(void **spinorX, void **spinorY, const double *const 
   for (int j = 0; j < ntol; ++j) { printfQuda("%9.1e: %8d\n", tolerance[j], fails[j]); }
   printfQuda("---------- --------\n");
   printfQuda("check tolerance is %9.1e\n", tolerance[check_tol]);
+  printfQuda("Max deviation: abs %.6e, rel to max |ref| (%.6e) %.6e\n", max_dev, max_ref,
+             max_ref > 0.0 ? max_dev / max_ref : max_dev);
 
   host_free(h_result);
 

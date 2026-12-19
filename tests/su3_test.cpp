@@ -445,9 +445,11 @@ GaugeSmearObservableComparison run_gauge_smear_observable_test(QudaPrecision pre
   run_device_smear(smear_param, observable.data());
   popVerbosity();
 
-  auto host_param = make_host_gauge_param(fields, precision);
+  // the device result is read back, and the reference computed, in double whatever the device precision, so the
+  // comparison measures the device error rather than fp32 rounding on the host
+  auto host_param = make_host_gauge_param(fields, QUDA_DOUBLE_PRECISION);
   quda::GaugeField device_result(host_param);
-  save_smear_result(device_result, fields.gauge_param, precision);
+  save_smear_result(device_result, fields.gauge_param, QUDA_DOUBLE_PRECISION);
 
   auto host_current = std::make_unique<quda::GaugeField>(host_param);
   auto host_next = std::make_unique<quda::GaugeField>(host_param);
@@ -461,7 +463,8 @@ GaugeSmearObservableComparison run_gauge_smear_observable_test(QudaPrecision pre
 
   const int projection_failures = su_project ? project_su3_reference(*host_current) : 0;
   const auto host_plaquette = plaquette_reference(*host_current);
-  quda::GaugeField host_fmunu(make_tensor_param(fields, QUDA_CPU_FIELD_LOCATION, precision, QUDA_QDP_GAUGE_ORDER));
+  quda::GaugeField host_fmunu(
+    make_tensor_param(fields, QUDA_CPU_FIELD_LOCATION, QUDA_DOUBLE_PRECISION, QUDA_QDP_GAUGE_ORDER));
   compute_fmunu_reference(host_fmunu, *host_current);
   const auto host_observable = field_strength_observable_reference(host_fmunu);
 

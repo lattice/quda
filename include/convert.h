@@ -28,28 +28,53 @@ namespace quda
    * value of a (signed) char and short. Relevant for
    * fixed-precision types.
    */
-  template <typename T1> struct fixedMaxValue {
-    static constexpr float value = 0.0f;
+  template <typename T, typename real = float> struct fixedMaxValue {
+    // dummy value for non-fixed-point types (e.g., float, double, floatfloat)
+    static constexpr real value = static_cast<real>(1);
   };
-  template <> struct fixedMaxValue<short> {
-    static constexpr float value = 32767.0f;
+  template <typename real> struct fixedMaxValue<int32_t, real> {
+    static constexpr real value = static_cast<real>(2147483647);
   };
-
-  template <> struct fixedMaxValue<int8_t> {
-    static constexpr float value = 127.0f;
+  template <typename real> struct fixedMaxValue<int16_t, real> {
+    static constexpr real value = static_cast<real>(32767);
   };
-
-  template <typename T1> struct fixedInvMaxValue {
-    static constexpr float value = 3.402823e+38f;
+  template <typename real> struct fixedMaxValue<int8_t, real> {
+    static constexpr real value = static_cast<real>(127);
   };
-
-  template <> struct fixedInvMaxValue<short> {
-    static constexpr float value = 3.0518509476e-5f;
+  template <typename T, typename real = float> struct fixedInvMaxValue {
+    static constexpr real value = static_cast<real>(1) / fixedMaxValue<T, real>::value;
   };
 
-  template <> struct fixedInvMaxValue<int8_t> {
-    static constexpr float value = 7.874015748031e-3f;
-  };
+  /**
+     @brief The maximum value of the fixed-point type T as a real.  For arithmetic real this is the constexpr
+     fixedMaxValue<T, real>::value; for a non-literal real (floatfloat) it is converted at run time.
+     @tparam T The storage type
+     @tparam real The type of the returned value
+     @return The maximum value of T
+  */
+  template <typename T, typename real> __device__ __host__ constexpr real fixed_max_value()
+  {
+    if constexpr (std::is_arithmetic_v<real>)
+      return fixedMaxValue<T, real>::value;
+    else
+      return static_cast<real>(fixedMaxValue<T, double>::value);
+  }
+
+  /**
+     @brief The inverse maximum value of the fixed-point type T, computed in real.  For arithmetic real this
+     is the constexpr fixedInvMaxValue<T, real>::value; for a non-literal real (floatfloat) the division is
+     done in real at run time.
+     @tparam T The storage type
+     @tparam real The type of the returned value
+     @return The inverse maximum value of T
+  */
+  template <typename T, typename real> __device__ __host__ constexpr real fixed_inv_max_value()
+  {
+    if constexpr (std::is_arithmetic_v<real>)
+      return fixedInvMaxValue<T, real>::value;
+    else
+      return static_cast<real>(1) / fixed_max_value<T, real>();
+  }
 
   /**
      @brief Regular integer to float used on the host

@@ -17,6 +17,12 @@ namespace quda {
 
       if (u.isNative()) {
         if (u.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+          if constexpr (std::is_same_v<Float, float>) {
+            if (u.PerLinkScale()) {
+              ExtractGhost<Float, nColor, per_link_gauge_t<Float>>(u, Ghost, extract, offset);
+              return;
+            }
+          }
           using G = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type;
           ExtractGhost<Float, nColor, G>(u, Ghost, extract, offset);
         } else if (u.Reconstruct() == QUDA_RECONSTRUCT_12) {

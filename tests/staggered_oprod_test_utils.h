@@ -106,6 +106,7 @@ struct StaggeredOprodTestWrapper {
     oParam.reconstruct = QUDA_RECONSTRUCT_NO;
     oParam.setPrecision(test_prec, true);
     oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    oParam.per_link_scale = true; // the outer products carry per-link scales (bit-packed fp32)
     for (int i = 0; i < n_out(); i++) gpuOprod[i] = GaugeField(oParam);
   }
 

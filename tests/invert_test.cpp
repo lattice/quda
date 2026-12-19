@@ -272,6 +272,8 @@ std::vector<std::array<double, 2>> solve(test_t param)
   if (multishift > 1) {
     if (use_split_grid) { errorQuda("Split grid does not work with multishift yet."); }
     inv_param.num_offset = multishift;
+    inv_param.multishift_switch_decades = multishift_switch_decades;
+    inv_param.multishift_refine_batched = multishift_refine_batched;
 
     // Consistency check for shifts, tols, tols_hq size if we're setting custom values
     if (multishift_masses.size() != 0)

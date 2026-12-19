@@ -97,7 +97,8 @@ namespace quda
       void apply(const qudaStream_t &stream) override
       {
         constexpr bool site_unroll_check
-          = !std::is_same<store_t, y_store_t>::value || isFixed<store_t>::value || decltype(r)::site_unroll;
+          = !std::is_same<store_t, y_store_t>::value || isFixed<store_t>::value || decltype(r)::site_unroll
+          || (spinor_bitpack() && nSpin == 1 && std::is_same_v<store_t, float>);
         if (site_unroll_check && (x.Ncolor() != 3 || x.Nspin() == 2))
           errorQuda("site unroll not supported for nSpin = %d nColor = %d", x.Nspin(), x.Ncolor());
 
@@ -138,7 +139,8 @@ namespace quda
 
           // redefine site_unroll with host_store types to ensure we have correct N/Ny/M values
           constexpr bool site_unroll = !std::is_same<host_store_t, host_y_store_t>::value
-            || isFixed<host_store_t>::value || decltype(r)::site_unroll;
+            || isFixed<host_store_t>::value || decltype(r)::site_unroll
+          || (spinor_bitpack() && nSpin == 1 && std::is_same_v<host_store_t, float>);
           constexpr int N = n_vector<host_store_t, false>(nSpin, site_unroll);
           constexpr int Ny = n_vector<host_y_store_t, false>(nSpin, site_unroll);
           constexpr int M = N; // if site unrolling then M=N will be 24/6, e.g., full AoS

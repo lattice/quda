@@ -17,6 +17,7 @@ namespace quda {
     using real_in_t = typename mapper<store_in_t>::type;
     static constexpr int nColor = gauge::Ncolor(length);
     static constexpr bool regularToextended = regularToextended_;
+    using InOrder_t = InOrder;
     OutOrder out;
     const InOrder in;
     real_in_t scale;
@@ -24,12 +25,14 @@ namespace quda {
     int_fastdiv Xout[QUDA_MAX_DIM];
     int border[QUDA_MAX_DIM];
     int geometry;
+    float *max; // if set, accumulate the largest |value| that would be stored, in place of storing
     CopyGaugeExArg(GaugeField &out, const GaugeField &in, store_out_t *Out, store_in_t *In, double scale_) :
       kernel_param(dim3(in.VolumeCB() == out.VolumeCB() ? in.VolumeCB() : in.LocalVolumeCB(), 2, 1)),
       out(out, Out),
       in(in, In),
       scale(static_cast<real_in_t>(scale_)),
-      geometry(in.Geometry())
+      geometry(in.Geometry()),
+      max(out.CopyMeasure())
     {
       for (int d=0; d < in.Ndim(); d++) {
 	Xout[d] = out.X()[d];
@@ -68,6 +71,15 @@ namespace quda {
       }
       for (int d = 0; d < arg.geometry; d++) {
         const Matrix<complex<typename Arg::real_in_t>, Arg::nColor> in = arg.in(d, xin, parity);
+        if (arg.max) {
+          // orders that store fewer reals than a full matrix load only the first InOrder::length / 2 elements
+          typename Arg::real_in_t max(0.0);
+#pragma unroll
+          for (int i = 0; i < Arg::InOrder_t::length / 2; i++)
+            max = fmax(max, fmax(fabs(in(i).real()), fabs(in(i).imag())));
+          atomic_fetch_abs_max(arg.max, static_cast<float>(max * fabs(arg.scale)));
+          continue;
+        }
         Matrix<complex<typename Arg::real_out_t>, Arg::nColor> out = in * arg.scale;
         arg.out(d, xout, parity) = out;
       } // dir

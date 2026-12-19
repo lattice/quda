@@ -1,0 +1,58 @@
+name: cuda_bitpack_staggered_build_ubuntu24.04
+
+on:
+  pull_request:
+    branches: [ "develop" ]
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BUILD_TYPE: STRICT
+  CCACHE_COMPILERCHECK: content
+
+jobs:
+  build:
+    name: CUDA bit-packed staggered (single precision, MPI)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Install software
+        run: |
+          wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libopenmpi-dev g++-14 cuda-compiler-13-3 cuda-libraries-dev-13-3 cuda-nvml-dev-13-3
+
+      - uses: actions/checkout@v4
+
+      - name: Ccache for gh actions
+        uses: hendrikmuhs/ccache-action@v1.2.17
+        with:
+          key: ${{ github.job }}-g++-14-cuda-13.3-bitpack-staggered
+          max-size: 2000M
+
+      # Bit-packed spinor and gauge formats, staggered operators only, no multigrid,
+      # single precision only (QUDA_PRECISION=4), all gauge reconstructs (QUDA_RECONSTRUCT=7)
+      - name: Configure CMake
+        run: >
+          cmake
+          -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.3/bin/nvcc
+          -DCMAKE_CXX_COMPILER=g++-14
+          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DQUDA_GPU_ARCH=sm_80 -DQUDA_GPU_ARCH_SUFFIX=virtual -DQUDA_JITIFY=OFF
+          -DQUDA_BITPACK=ON
+          -DQUDA_DIRAC_DEFAULT_OFF=ON -DQUDA_DIRAC_STAGGERED=ON
+          -DQUDA_MULTIGRID=OFF
+          -DQUDA_MPI=ON -DMPI_CXX_SKIP_MPICXX=ON
+          -DQUDA_PRECISION=4 -DQUDA_RECONSTRUCT=7
+          -GNinja
+          -B ${{ github.workspace }}/build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+
+      - name: Build
+        run: cmake --build ${{ github.workspace }}/build
+
+      - name: Install
+        run: cmake --install ${{ github.workspace }}/build

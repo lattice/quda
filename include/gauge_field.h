@@ -1,6 +1,8 @@
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <cmath>
 #include <quda_internal.h>
 #include <quda.h>
 #include <lattice_field.h>
@@ -71,6 +73,16 @@ namespace quda {
     // FIXME temporary flag until we have a kernel that can do this, then we just do this in copy()
     // always set to false, requires external override
     bool compute_fat_link_max = false;
+
+    /**
+       Whether each link carries its own power-of-two scale instead of
+       sharing the link bound of the field (see
+       GaugeField::PerLinkScale).  Honoured only by bit-packed fp32
+       native device fields without reconstruction, and ignored
+       otherwise, so it may be requested unconditionally.  (Bit-packed
+       fp32 momentum fields always carry per-link scales.)
+    */
+    bool per_link_scale = false;
 
     /** The staggered phase convention to use */
     QudaStaggeredPhase staggeredPhaseType = QUDA_STAGGERED_PHASE_NO;
@@ -187,7 +199,7 @@ namespace quda {
     int site_dim = 0; // the dimensionality of each site (number of matrices per lattice site)
 
     QudaReconstructType reconstruct = QUDA_RECONSTRUCT_INVALID;
-    int nInternal = 0; // number of degrees of freedom per link matrix
+    int nInternal = 0; // number of reals stored per link matrix (8 for a native momentum field)
     QudaGaugeFieldOrder order = QUDA_INVALID_GAUGE_ORDER;
     QudaGaugeFixed fixed = QUDA_GAUGE_FIXED_INVALID;
     QudaLinkType link_type = QUDA_INVALID_LINKS;
@@ -196,6 +208,8 @@ namespace quda {
     real_t anisotropy = 0.0;
     real_t tadpole = 0.0;
     real_t fat_link_max = 0.0;
+    bool per_link_scale = false;   // each link carries its own scale (see PerLinkScale)
+    float *copy_measure = nullptr; // set while copyWithLinkBound measures the source of a copy
 
     mutable std::unique_ptr<GaugeField> shifted
       = nullptr;             // shifted copy of the gauge field, used for double-store enabled dslash
@@ -399,6 +413,86 @@ namespace quda {
     real_t iMu() const { return i_mu; }
 
     const real_t &LinkMax() const { return fat_link_max; }
+
+    /**
+       @return The scale fixed-point storage encodes and decodes with:
+       the link bound, or unity if no bound has been set
+    */
+    real_t LinkScale() const { return fat_link_max > 0.0 ? fat_link_max : 1.0; }
+
+    /**
+       @return Whether each link of this field carries its own scale
+       rather than sharing the link bound, so that it needs no a priori
+       bound (fixedPointStorage() is false).  A field without
+       reconstruction stores a power-of-two scale in the low bits of
+       the first eight words of each link, at the cost of one bit of
+       precision in those words; a momentum field (bit-packed fp32
+       always) does the same in the eight words it stores per link.
+    */
+    bool PerLinkScale() const { return per_link_scale; }
+
+    /** Headroom factor applied to a priori link bounds */
+    static constexpr double link_bound_headroom = 1.0 + 1.0 / 1024.0;
+
+    /**
+       @brief Set the maximum magnitude of any element of this field
+       from an a priori bound, prior to the field being written by a
+       kernel.  This sets the scale used by fixed-point storage
+       (half/quarter precision, and fp32 with BITPACK_GAUGE), so it
+       must bound every value written to the field, including any
+       partial sums.  A small headroom factor is applied to absorb
+       rounding (e.g., unitary matrices computed in finite precision
+       may have elements fractionally larger than one).
+       @param[in] bound The a priori bound on max |U_ij|
+    */
+    void setLinkBound(real_t bound) { fat_link_max = bound * link_bound_headroom; }
+
+    /**
+       @return Whether this field is stored in fixed point scaled by
+       the link bound (half/quarter precision, or fp32 with
+       BITPACK_GAUGE), so that a priori bounds must be maintained
+    */
+    bool fixedPointStorage() const
+    {
+      if (per_link_scale) return false; // each link carries its own scale, so no link bound is needed
+#ifdef BITPACK_GAUGE
+      return precision <= QUDA_SINGLE_PRECISION;
+#else
+      return precision < QUDA_SINGLE_PRECISION;
+#endif
+    }
+
+    /**
+       @return Whether this field holds fixed-point values scaled by
+       its link bound: a native device field with fixed-point storage.
+       Host fields are always IEEE, whatever their precision.
+    */
+    bool storesFixedPoint() const { return location == QUDA_CUDA_FIELD_LOCATION && isNative() && fixedPointStorage(); }
+
+    /**
+       @brief Overwrite this field with a copy of src (times scale),
+       first setting the link bound by one rule for every link type:
+       a fixed-point source passes on its link bound; an IEEE source
+       copied into a fixed-point destination is measured, by a first
+       pass of the copy that stores nothing; and between IEEE fields
+       the link bound is only descriptive, so it is carried over.
+       @param[in] src The source field
+       @param[in] scale The scale factor applied by the copy
+       @param[in] location The location where the copy runs
+       @param[in] copy Performs the copy.  While CopyMeasure() is
+       set, it must accumulate the largest |value| it would store
+       there instead of storing.
+    */
+    void copyWithLinkBound(const GaugeField &src, double scale, QudaFieldLocation location,
+                           const std::function<void()> &copy);
+
+    /**
+       @return Where a copy into this field accumulates the largest
+       |value| it would store, in place of storing (see
+       copyWithLinkBound), else nullptr
+    */
+    float *CopyMeasure() const { return copy_measure; }
+
     int Nface() const { return nFace; }
 
     /**
@@ -640,9 +734,17 @@ namespace quda {
 
     /**
      * @brief Helper function that returns the default tolerance used by SU(3) projection
-     * @return The default tolerance, which is ~10x epsilon
+     * @return The default tolerance, which is 10x the resolution of the storage: epsilon, or 2^-31
+     * for bit-packed fp32
      */
-    double toleranceSU3() const { return 10.0 * compute_epsilon(precision); }
+    double toleranceSU3() const
+    {
+      // fp32 fixed-point storage resolves 2^-31 and its kernels compute in double, so an fp32-level
+      // tolerance would stop SU(3) projection well short of what the field can hold (host and
+      // non-native fields are IEEE float, so they keep the fp32 tolerance)
+      if (precision == QUDA_SINGLE_PRECISION && storesFixedPoint()) return 10.0 * std::ldexp(1.0, -31);
+      return 10.0 * compute_epsilon(precision);
+    }
 
     /**
        @brief Return the shifted gauge field by shift in each
@@ -726,9 +828,13 @@ namespace quda {
      @param ghostOut The output ghost buffer (optional)
      @param ghostIn The input ghost buffer (optional)
      @param type The type of copy we doing (0 body and ghost else ghost only)
+     @param set_bound Whether to set the link bound of out first,
+     whenever its body is written (see GaugeField::copyWithLinkBound);
+     false if the caller has set it
   */
   void copyGenericGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale = 1.0,
-                        void *Out = 0, void *In = 0, void **ghostOut = 0, void **ghostIn = 0, int type = 0);
+                        void *Out = 0, void *In = 0, void **ghostOut = 0, void **ghostIn = 0, int type = 0,
+                        bool set_bound = true);
 
   /**
     @brief This function is used for copying from a source gauge field to a destination gauge field
@@ -749,9 +855,11 @@ namespace quda {
      @param scale Arbitrary scale factor applied when copying (default 1.0)
      @param Out The output buffer (optional)
      @param In The input buffer (optional)
+     @param set_bound Whether to set the link bound of out first (see
+     GaugeField::copyWithLinkBound); false if the caller has set it
   */
   void copyExtendedGauge(GaugeField &out, const GaugeField &in, QudaFieldLocation location, double scale = 1.0,
-                         void *Out = 0, void *In = 0);
+                         void *Out = 0, void *In = 0, bool set_bound = true);
 
   /**
      This function is used for creating an exteneded gauge field from the input,

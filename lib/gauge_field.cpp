@@ -87,8 +87,11 @@ namespace quda {
     nFace = param.nFace;
     geometry = param.geometry;
     reconstruct = param.reconstruct;
-    nInternal = reconstruct != QUDA_RECONSTRUCT_NO ? reconstruct : nColor * nColor * 2;
     order = param.order;
+    // a native momentum field stores only the 8 independent reals of each link (see gauge::mom_native_length)
+    nInternal = reconstruct == QUDA_RECONSTRUCT_10 && order == QUDA_NATIVE_GAUGE_ORDER ?
+      8 :
+      (reconstruct != QUDA_RECONSTRUCT_NO ? reconstruct : nColor * nColor * 2);
     if (geometry == QUDA_KDINVERSE_GEOMETRY && (order == QUDA_QDP_GAUGE_ORDER || order == QUDA_QDPJIT_GAUGE_ORDER))
       errorQuda("Unsupported gauge field order %d for KD-inverse geometry", order);
 
@@ -98,6 +101,16 @@ namespace quda {
     anisotropy = param.anisotropy;
     tadpole = param.tadpole;
     fat_link_max = link_type == QUDA_ASQTAD_FAT_LINKS ? 0.0 : 1.0;
+#ifdef BITPACK_GAUGE
+    per_link_scale = param.per_link_scale && location == QUDA_CUDA_FIELD_LOCATION && order == QUDA_NATIVE_GAUGE_ORDER
+      && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_NO && nColor == 3
+      && geometry != QUDA_COARSE_GEOMETRY;
+    // bit-packed fp32 momentum always carries per-link scales, in the low bits of the 8 words of each link
+    if (order == QUDA_NATIVE_GAUGE_ORDER && precision == QUDA_SINGLE_PRECISION && reconstruct == QUDA_RECONSTRUCT_10)
+      per_link_scale = true;
+#else
+    per_link_scale = false;
+#endif
     staggeredPhaseType = param.staggeredPhaseType;
     staggeredPhaseApplied = param.staggeredPhaseApplied;
     i_mu = param.i_mu;
@@ -271,6 +284,7 @@ namespace quda {
     anisotropy = std::exchange(src.anisotropy, 0.0);
     tadpole = std::exchange(src.tadpole, 0.0);
     fat_link_max = std::exchange(src.fat_link_max, 0.0);
+    per_link_scale = std::exchange(src.per_link_scale, false);
     shifted = std::exchange(src.shifted, nullptr);
     is_shifted = std::exchange(src.is_shifted, false);
     for (auto i = 0; i < ghost.size(); i++) ghost[i].exchange(src.ghost[i], {});
@@ -298,6 +312,7 @@ namespace quda {
     param.create = QUDA_NULL_FIELD_CREATE;
     param.geometry = geometry;
     param.compute_fat_link_max = false;
+    param.per_link_scale = per_link_scale;
     param.staggeredPhaseType = staggeredPhaseType;
     param.staggeredPhaseApplied = staggeredPhaseApplied;
     param.i_mu = i_mu;
@@ -314,6 +329,7 @@ namespace quda {
     if (isNative()) aux_ss << ",N=" << gauge::get_vector_order(precision, 128);
     if (precision < QUDA_SINGLE_PRECISION) aux_ss << ",alt_i2f=" << QUDA_ALTERNATIVE_I_TO_F;
     if (ghostExchange == QUDA_GHOST_EXCHANGE_EXTENDED) aux_ss << ",r=" << r[0] << r[1] << r[2] << r[3];
+    if (per_link_scale) aux_ss << ",per_link";
     aux_string = aux_ss.str();
     if (aux_string.size() >= TuneKey::aux_n / 2) errorQuda("Aux string too large %lu", aux_string.size());
   }
@@ -993,6 +1009,47 @@ namespace quda {
     }
   }
 
+  void GaugeField::copyWithLinkBound(const GaugeField &src, double scale, QudaFieldLocation location,
+                                     const std::function<void()> &copy)
+  {
+    const double s = std::abs(scale);
+
+    if (src.storesFixedPoint()) {
+      // the link bound of a fixed-point source is known, so pass it on
+      fat_link_max = s * src.LinkScale();
+    } else if (!storesFixedPoint()) {
+      // between IEEE fields the link bound is only descriptive (e.g., of fat links), so carry it over
+      fat_link_max = s * src.LinkMax();
+    } else {
+      // an IEEE source has no known bound: measure it with a first pass of the copy that stores nothing
+      float max_h = 0.0f;
+      float *max = &max_h;
+      if (location == QUDA_CUDA_FIELD_LOCATION) {
+        max = static_cast<float *>(pool_device_malloc(sizeof(float)));
+        qudaMemsetAsync(max, 0, sizeof(float), device::get_default_stream());
+      }
+      copy_measure = max;
+      copy();
+      copy_measure = nullptr;
+      if (location == QUDA_CUDA_FIELD_LOCATION) {
+        qudaMemcpy(&max_h, max, sizeof(float), qudaMemcpyDeviceToHost);
+        pool_device_free(max);
+      }
+      double m = max_h;
+      comm_allreduce_max(m); // all ranks must share the scale (ghost zones are exchanged in fixed point)
+      if (m > 0.0)
+        setLinkBound(m); // the float maximum may round down; link_bound_headroom covers that
+      else
+        fat_link_max = 1.0; // all zero
+    }
+
+    // Kernels overwrite SU(3) links (e.g., smearing and flow) without setting the link bound, relying on the field
+    // holding any unitary matrix, so the link bound of an SU(3) field must not fall below one, whatever it holds now
+    if ((link_type == QUDA_SU3_LINKS || link_type == QUDA_SMEARED_LINKS) && fat_link_max < 1.0) fat_link_max = 1.0;
+
+    copy();
+  }
+
   void GaugeField::copy(const GaugeField &src, double scale)
   {
     if (this == &src) return;
@@ -1005,12 +1062,8 @@ namespace quda {
 
     checkField(src);
 
-    if (link_type == QUDA_ASQTAD_FAT_LINKS) {
-      fat_link_max = src.LinkMax();
-      if (fat_link_max == 0.0 && precision < QUDA_SINGLE_PRECISION) fat_link_max = src.abs_max();
-    } else {
-      fat_link_max = 1.0;
-    }
+    // the copy routines set the link bound (see copyWithLinkBound); coarse fields manage their own scale
+    if (nColor != 3) fat_link_max = 1.0;
 
     if (link_type != QUDA_GENERAL_LINKS && scale != 1.0)
       errorQuda("Can only apply a scale factor to a general link field");
@@ -1156,7 +1209,7 @@ namespace quda {
         } // reorder_location
       }   // this location
     } else {
-      errorQuda("Invalid gauge field type");
+      errorQuda("Invalid gauge field type %d", src.Location());
     }
 
     // if we have copied from a source without a pad then we need to exchange
@@ -1179,7 +1232,9 @@ namespace quda {
     output << "nColor = " << param.nColor << std::endl;
     output << "nFace = " << param.nFace << std::endl;
     output << "reconstruct = " << param.reconstruct << std::endl;
-    int nInternal = (param.reconstruct != QUDA_RECONSTRUCT_NO ? param.reconstruct : param.nColor * param.nColor * 2);
+    int nInternal = param.reconstruct == QUDA_RECONSTRUCT_10 && param.order == QUDA_NATIVE_GAUGE_ORDER ?
+      8 :
+      (param.reconstruct != QUDA_RECONSTRUCT_NO ? param.reconstruct : param.nColor * param.nColor * 2);
     output << "nInternal = " << nInternal << std::endl;
     output << "order = " << param.order << std::endl;
     output << "fixed = " << param.fixed << std::endl;
@@ -1302,7 +1357,10 @@ namespace quda {
     GaugeFieldParam param = param_.init ? param_ : GaugeFieldParam(*this);
     param.create = QUDA_REFERENCE_FIELD_CREATE;
     param.gauge = gauge.data();
-    return GaugeField(param);
+    GaugeField alias(param);
+    // an alias reads the same storage, so it must decode fixed-point values with the same scale
+    if (alias.precision == precision) alias.fat_link_max = fat_link_max;
+    return alias;
   }
 
   // helper for creating extended gauge fields

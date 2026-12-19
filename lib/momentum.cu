@@ -100,9 +100,83 @@ namespace quda {
     return action;
   }
 
-  template <typename Float, int nColor, QudaReconstructType recon>
+  template <typename Order> class AbsMaxMom : TunableReduction2D
+  {
+    const GaugeField &mom;
+    const Order &order;
+    const int d;
+    double &max;
+
+  public:
+    AbsMaxMom(const GaugeField &mom, const Order &order, int d, double &max) :
+      TunableReduction2D(mom), mom(mom), order(order), d(d), max(max)
+    {
+      strcat(aux, ",dim=");
+      i32toa(aux + strlen(aux), d);
+      apply(device::get_default_stream());
+    }
+
+    void apply(const qudaStream_t &stream)
+    {
+      TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
+      MomAbsMaxArg<Order> arg(mom, order, d);
+      launch<MomAbsMax, true>(max, tp, stream, arg);
+    }
+
+    long long flops() const { return 0; }
+    long long bytes() const { return d < 0 ? mom.Bytes() : mom.Bytes() / mom.Geometry(); }
+  };
+
+  template <typename Float> double momAbsMax(const GaugeField &mom, int d)
+  {
+    double max = 0.0;
+    if (mom.isNative()) {
+      using G = typename gauge_mapper<Float, QUDA_RECONSTRUCT_10>::type;
+      AbsMaxMom<G>(mom, G(mom), d, max);
+    } else if (mom.Order() == QUDA_MILC_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_MILC_GAUGE_ORDER>()) {
+        using G = gauge::MILCOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("MILC interface has not been built");
+      }
+    } else if (mom.Order() == QUDA_MILC_SITE_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_MILC_SITE_GAUGE_ORDER>()) {
+        using G = gauge::MILCSiteOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("MILC interface has not been built");
+      }
+    } else if (mom.Order() == QUDA_QDP_GAUGE_ORDER) {
+      if constexpr (is_enabled<QUDA_QDP_GAUGE_ORDER>()) {
+        using G = gauge::QDPOrder<Float, 10>;
+        AbsMaxMom<G>(mom, G(mom), d, max);
+      } else {
+        errorQuda("QDP interface has not been built");
+      }
+    } else {
+      errorQuda("Unsupported momentum order %d", mom.Order());
+    }
+    return max;
+  }
+
+  double momAbsMax(const GaugeField &mom, int d)
+  {
+    if (mom.Reconstruct() != QUDA_RECONSTRUCT_10) errorQuda("Unsupported reconstruct %d", mom.Reconstruct());
+    if (mom.Ncolor() != 3) errorQuda("Unsupported number of colors %d", mom.Ncolor());
+    switch (mom.Precision()) {
+    case QUDA_DOUBLE_PRECISION: return momAbsMax<double>(mom, d);
+    case QUDA_SINGLE_PRECISION:
+      if constexpr (is_enabled(QUDA_SINGLE_PRECISION)) return momAbsMax<float>(mom, d);
+      [[fallthrough]];
+    default: errorQuda("Unsupported precision %d", mom.Precision());
+    }
+    return 0.0;
+  }
+
+  template <typename Float, int nColor, QudaReconstructType recon, bool per_link = false>
   class UpdateMom : TunableReduction2D {
-    using Arg = UpdateMomArg<Float, nColor, recon>;
+    using Arg = UpdateMomArg<Float, nColor, recon, per_link>;
     const GaugeField &force;
     GaugeField &mom;
     double coeff;
@@ -110,10 +184,7 @@ namespace quda {
 
   public:
     UpdateMom(const GaugeField &force, GaugeField &mom, double coeff, const char *fname) :
-      TunableReduction2D(mom),
-      force(force),
-      mom(mom),
-      coeff(coeff)
+      TunableReduction2D(mom), force(force), mom(mom), coeff(coeff)
     {
       apply(device::get_default_stream());
       if (forceMonitor()) forceRecord(force_max, coeff, fname);
@@ -126,11 +197,20 @@ namespace quda {
       launch<MomUpdate>(force_max, tp, stream, arg);
     }
 
-    void preTune() { mom.backup();}
-    void postTune() { mom.restore();}
+    void preTune() { mom.backup(); }
+    void postTune() { mom.restore(); }
     long long flops() const { return 4 * mom.Volume() * (36+42); }
     long long bytes() const { return 2 * mom.Bytes() + force.Bytes(); }
   };
+
+  /** UpdateMom for a force field without per-link scales (an alias, since the defaulted per_link parameter
+      prevents passing UpdateMom itself as a template template argument with older clang) */
+  template <typename Float, int nColor, QudaReconstructType recon>
+  using UpdateMomNative = UpdateMom<Float, nColor, recon, false>;
+
+  /** UpdateMom for a force field whose links carry their own scales (GaugeField::PerLinkScale) */
+  template <typename Float, int nColor, QudaReconstructType recon>
+  using UpdateMomPerLink = UpdateMom<Float, nColor, recon, true>;
 
   void updateMomentum(GaugeField &mom, double coeff, GaugeField &force, const char *fname)
   {
@@ -139,7 +219,11 @@ namespace quda {
       errorQuda("Momentum field with reconstruct %d not supported", mom.Reconstruct());
 
     checkPrecision(mom, force);
-    instantiate<UpdateMom, ReconstructMom>(force, mom, coeff, fname);
+    // a force without reconstruction may carry per-link scales (a momentum-type force always does, in its own format)
+    if (force.Reconstruct() == QUDA_RECONSTRUCT_NO && force.PerLinkScale())
+      instantiate<UpdateMomPerLink, ReconstructNone>(force, mom, coeff, fname);
+    else
+      instantiate<UpdateMomNative, ReconstructMom>(force, mom, coeff, fname);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

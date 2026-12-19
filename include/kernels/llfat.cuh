@@ -82,176 +82,159 @@ namespace quda {
     }
   };
 
-  template <typename Arg> struct ComputeOneLink
-  {
-    const Arg &arg;
-    constexpr ComputeOneLink(const Arg &arg) : arg(arg) {}
-    static constexpr const char* filename() { return KERNEL_FILE; }
+  /**
+     @return The number of staples computed per site by each stage of the fat-link construction (the z thread dimension)
+  */
+  constexpr int fatLinkStageWidth(int stage) { return stage == 0 ? 3 : (stage == 1 ? 6 : 1); }
 
-    __device__ __host__ void operator()(int x_cb, int parity, int dir)
-    {
-      int x[4];
-      getCoords(x, x_cb, arg.X, parity);
-      for (int d=0; d<4; d++) x[d] += arg.border[d];
-
-      using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
-
-      Link a = arg.u(dir, linkIndex(x,arg.E), parity);
-      arg.link(dir, x_cb, parity) = arg.coeff*a;
-    }
-  };
-
-  template <typename Float_, int nColor_, QudaReconstructType recon, QudaReconstructType recon_mu, bool save_staple_>
-  struct StapleArg : kernel_param<> {
+  /**
+     Fat-link construction for one direction mu, in three stages:
+     stage 0 stores the three 3-staples S3[nu] (nu != mu), stage 1 stores
+     the six 5-staples S5[nu][rho] built on them, and stage 2 sums every
+     contribution to fat(mu) in registers, computing the Lepage and
+     7-staple terms on the fly, and stores each fat link once.
+  */
+  template <typename Float_, int nColor_, QudaReconstructType recon, int stage_> struct FatLinkArg : kernel_param<> {
     using Float = Float_;
     using real = typename mapper<Float>::type;
+    static constexpr int nColor = nColor_;
+    static constexpr int stage = stage_;
     using Link = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type;
     using Gauge = typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type;
-    using MuLink = typename gauge_mapper<Float, recon_mu, 18, QUDA_STAGGERED_PHASE_MILC>::type;
-    static constexpr int nColor = nColor_;
-    static constexpr bool save_staple = save_staple_;
 
-    int_fastdiv X[4];
-    int_fastdiv E[4];
-    int border[4];
-
-    int_fastdiv inner_X[4];
-    int inner_border[4];
-
-    Link fat;
-    Link staple;
-    MuLink mulink;
-    Gauge u;
-    real coeff;
-
-    int nu;
-    int mu_map[4];
-
-    /** This keeps track of any parity changes that result in using a
-    radius of 1 for the extended border (the staple computations use
-    such an extension, and if an odd number of dimensions are
-    partitioned then we have to correct for this when computing the local index */
+    int_fastdiv X[4];       // staple region (the local volume plus half the halo)
+    int_fastdiv E[4];       // extended volume
+    int border[4];          // border of the staple region in the extended volume
+    int_fastdiv inner_X[4]; // local volume
+    int inner_border[4];    // border of the local volume in the extended volume
     int odd_bit;
 
-    StapleArg(GaugeField &fat, GaugeField &staple, const GaugeField &mulink, const GaugeField &u, real_t coeff, int nu,
-              int mu_map[4]) :
-      kernel_param(dim3(1, 2, 1)),
+    Link fat;      // output fat link
+    Link s3;       // 3-staples, slot nu
+    Link s5;       // 5-staples, slot pair index (tensor geometry)
+    const Gauge u; // extended input links
+    int mu;
+    int dir[3];     // the directions != mu
+    int pair[6][3]; // (nu, rho, sig) for each 5-staple slot, with sig the remaining direction
+    real c1, c3, c5, c7, cL;
+
+    FatLinkArg(GaugeField &fat, GaugeField &s3, GaugeField &s5, const GaugeField &u, int mu, const double *coeff) :
+      kernel_param(dim3(1, 2, fatLinkStageWidth(stage))),
+      odd_bit((commDimPartitioned(0) + commDimPartitioned(1) + commDimPartitioned(2) + commDimPartitioned(3)) % 2),
       fat(fat),
-      staple(staple),
-      mulink(mulink),
+      s3(s3),
+      s5(s5),
       u(u),
-      coeff(static_cast<real>(coeff)),
-      nu(nu),
-      odd_bit((commDimPartitioned(0) + commDimPartitioned(1) + commDimPartitioned(2) + commDimPartitioned(3)) % 2)
+      mu(mu),
+      c1(coeff[0] - 6.0 * coeff[5]),
+      c3(coeff[2]),
+      c5(coeff[3]),
+      c7(coeff[4]),
+      cL(coeff[5])
     {
-      for (int d=0; d<4; d++) {
+      if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
+        errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
+      for (int d = 0; d < 4; d++) {
         X[d] = (fat.X()[d] + u.X()[d]) / 2;
         E[d] = u.X()[d];
         border[d] = (E[d] - X[d]) / 2;
-        this->threads.x *= X[d];
-
         inner_X[d] = fat.X()[d];
         inner_border[d] = (E[d] - inner_X[d]) / 2;
-
-        this->mu_map[d] = mu_map[d];
+        this->threads.x *= (stage == 2 ? inner_X[d] : X[d]);
       }
-      this->threads.x /= 2; // account for parity in y dimension
+      this->threads.x /= 2; // parity is the y dimension
+      for (int d = 0, j = 0; d < 4; d++)
+        if (d != mu) dir[j++] = d;
+      for (int a = 0, k = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++)
+          if (b != a) {
+            pair[k][0] = dir[a];
+            pair[k][1] = dir[b];
+            pair[k][2] = dir[3 - a - b];
+            k++;
+          }
     }
   };
 
-  template <typename Arg>
-  __device__ inline void computeStaple(Matrix<complex<typename Arg::real>, Arg::nColor> &staple, const Arg &arg,
-                                       int x[], int parity, int mu, int nu)
+  /**
+     @brief The sum of the upper and lower staples in direction nu of the
+     link m(slot) (which stands in for the mu link), at site x
+  */
+  template <typename Arg, typename M>
+  __device__ __host__ inline auto fatStaple(const Arg &arg, const M &m, int slot, const int x[4], int parity, int nu)
   {
     using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
     packed_array<int8_t, 4> dx = {};
-
-    /* Computes the upper staple :
-     *                 mu (B)
-     *               +-------+
-     *       nu	   |	   |
-     *	     (A)   |	   |(C)
-     *		   X	   X
-     */
+    Link staple;
     {
-      /* load matrix A*/
       Link a = arg.u(nu, linkIndex(x, arg.E), parity);
-
-      /* load matrix B*/
       dx[nu]++;
-      Link b = arg.mulink(mu, linkIndexShift(x, dx, arg.E), 1-parity);
+      Link b = m(slot, linkIndexShift(x, dx, arg.E), 1 - parity);
       dx[nu]--;
-
-      /* load matrix C*/
-      dx[mu]++;
-      Link c = arg.u(nu, linkIndexShift(x, dx, arg.E), 1-parity);
-      dx[mu]--;
-
+      dx[arg.mu]++;
+      Link c = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
+      dx[arg.mu]--;
       staple = a * b * conj(c);
     }
-
-    /* Computes the lower staple :
-     *                 X       X
-     *           nu    |       |
-     *	         (A)   |       | (C)
-     *		       +-------+
-     *                  mu (B)
-     */
     {
-      /* load matrix A*/
       dx[nu]--;
-      Link a = arg.u(nu, linkIndexShift(x, dx, arg.E), 1-parity);
-
-      /* load matrix B*/
-      Link b = arg.mulink(mu, linkIndexShift(x, dx, arg.E), 1-parity);
-
-      /* load matrix C*/
-      dx[mu]++;
+      Link a = arg.u(nu, linkIndexShift(x, dx, arg.E), 1 - parity);
+      Link b = m(slot, linkIndexShift(x, dx, arg.E), 1 - parity);
+      dx[arg.mu]++;
       Link c = arg.u(nu, linkIndexShift(x, dx, arg.E), parity);
-      dx[mu]--;
-      dx[nu]++;
-
-      staple = staple + conj(a)*b*c;
+      staple = staple + conj(a) * b * c;
     }
+    return staple;
   }
 
-  template <typename Arg> struct ComputeStaple
-  {
+  template <typename Arg> struct ComputeFatLink {
     const Arg &arg;
-    constexpr ComputeStaple(const Arg &arg) : arg(arg) {}
-    static constexpr const char* filename() { return KERNEL_FILE; }
+    constexpr ComputeFatLink(const Arg &arg) : arg(arg) { }
+    static constexpr const char *filename() { return KERNEL_FILE; }
 
-    __device__ __host__ void operator()(int x_cb, int parity, int mu_idx)
+    __device__ __host__ void operator()(int x_cb, int parity, int k)
     {
-      int mu;
-      switch(mu_idx) {
-      case 0: mu = arg.mu_map[0]; break;
-      case 1: mu = arg.mu_map[1]; break;
-      case 2: mu = arg.mu_map[2]; break;
-      }
-
-      int x[4];
-      getCoords(x, x_cb, arg.X, (parity+arg.odd_bit)%2);
-      for (int d=0; d<4; d++) x[d] += arg.border[d];
-
       using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
-      Link staple;
-      computeStaple(staple, arg, x, parity, mu, arg.nu);
+      int x[4];
 
-      // exclude inner halo
-      if ( !(x[0] < arg.inner_border[0] || x[0] >= arg.inner_X[0] + arg.inner_border[0] ||
-             x[1] < arg.inner_border[1] || x[1] >= arg.inner_X[1] + arg.inner_border[1] ||
-             x[2] < arg.inner_border[2] || x[2] >= arg.inner_X[2] + arg.inner_border[2] ||
-             x[3] < arg.inner_border[3] || x[3] >= arg.inner_X[3] + arg.inner_border[3]) ) {
-        // convert to inner coords
-        int inner_x[] = {x[0]-arg.inner_border[0], x[1]-arg.inner_border[1], x[2]-arg.inner_border[2], x[3]-arg.inner_border[3]};
-        Link fat = arg.fat(mu, linkIndex(inner_x, arg.inner_X), parity);
-        fat += arg.coeff * staple;
-        arg.fat(mu, linkIndex(inner_x, arg.inner_X), parity) = fat;
+      if constexpr (Arg::stage == 0) {
+        getCoords(x, x_cb, arg.X, (parity + arg.odd_bit) % 2);
+        for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+        const int nu = arg.dir[k];
+        arg.s3(nu, linkIndex(x, arg.E), parity) = fatStaple(arg, arg.u, arg.mu, x, parity, nu);
+      } else if constexpr (Arg::stage == 1) {
+        getCoords(x, x_cb, arg.X, (parity + arg.odd_bit) % 2);
+        for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+        arg.s5(k, linkIndex(x, arg.E), parity) = fatStaple(arg, arg.s3, arg.pair[k][0], x, parity, arg.pair[k][1]);
+      } else {
+        getCoords(x, x_cb, arg.inner_X, parity);
+        for (int d = 0; d < 4; d++) x[d] += arg.inner_border[d];
+        const int e = linkIndex(x, arg.E);
+
+        Link u = arg.u(arg.mu, e, parity);
+        Link fat = arg.c1 * u;
+        if (arg.c3 != 0 || arg.c5 != 0 || arg.c7 != 0 || arg.cL != 0) {
+          // the three stored 3-staples with their Lepage terms, then the six stored 5-staples with their 7-staple
+          // terms
+          const int n = (arg.c5 != 0 || arg.c7 != 0) ? 9 : 3;
+          // Do not unroll: each fatStaple is several fp64 3x3 complex matrix products, and fully unrolling all nine
+          // overflows the instruction cache (on GV100 the Lepage case then stalls on instruction fetch and runs 2x
+          // slower).  Kept explicit so the compiler's heuristics cannot unroll it.
+#pragma unroll 1
+          for (int j = 0; j < n; j++) {
+            const bool three = j < 3;
+            const auto &m = three ? arg.s3 : arg.s5;
+            const int slot = three ? arg.dir[j] : j - 3;
+            const int nu = three ? slot : arg.pair[j - 3][2];
+            const typename Arg::real c = three ? arg.c3 : arg.c5;
+            const typename Arg::real c_staple = three ? arg.cL : arg.c7;
+            Link s = m(slot, e, parity);
+            fat += c * s;
+            if (c_staple != 0) fat += c_staple * fatStaple(arg, m, slot, x, parity, nu);
+          }
+        }
+        arg.fat(arg.mu, x_cb, parity) = fat; // x_cb indexes the local volume
       }
-
-      if (arg.save_staple) arg.staple(mu, linkIndex(x, arg.E), parity) = staple;
     }
   };
-
 }
