@@ -2,6 +2,17 @@
 #
 # Local (glimmlicht) build configuration for this QUDA tree.
 #
+# The machine "capella" (OpenMPI in /usr/lib64/openmpi/bin, CUDA 13.0 in
+# /usr/local/cuda-13.0) configures the same tree with the same options through
+# the wrapper do_cmake_capella.sh, which only sets the compiler paths and turns
+# MPI on:
+#
+#   bash ./do_cmake_capella.sh && cmake --build build -j <n> --target quda
+#
+# Everything machine specific can also be given to this script directly from the
+# environment: C_COMPILER, CXX_COMPILER, CUDA_COMPILER, CUDA_HOME, CMAKE_BIN,
+# QUDA_GPU_ARCH (the GPU architecture, sm_75 below) and QUDA_MPI (OFF below).
+#
 # This tree is the plain QUDA that the qcd library is built against; its
 # interface (see lib/interface_quda.cpp and the QudaInvertParam members
 # dd_enable / dd_block_size / dd_color in quda.h) exposes the block-local red-black
@@ -46,8 +57,22 @@
 #
 SRCDIR=.
 
-# CUDA toolkit used for this build
+# CUDA toolkit used for this build.  CUDA_COMPILER is the nvcc inside it (given
+# explicitly, e.g. /usr/local/cuda-13.0/bin/nvcc on capella, the toolkit has to
+# be named separately through CUDA_HOME or is derived from the nvcc path)
 CUDA_HOME=${CUDA_HOME:-/usr/local/cuda-12.0}
+CUDA_COMPILER=${CUDA_COMPILER:-${CUDA_HOME}/bin/nvcc}
+if [ ! -d "${CUDA_HOME}" ] && [ -x "${CUDA_COMPILER}" ]; then
+  CUDA_HOME=$(cd "$(dirname "${CUDA_COMPILER}")/.." && pwd)
+fi
+
+# the GPU architecture the kernels are compiled for: sm_75 for the GTX 1660
+# SUPER of the local machine; capella/do_cmake_capella.sh sets its own
+QUDA_GPU_ARCH=${QUDA_GPU_ARCH:-sm_75}
+
+# MPI: off for the local single-GPU build (the qcd library then picks the device
+# itself, see QUDA_DEVICE); on for the cluster, where one rank drives one GPU
+QUDA_MPI=${QUDA_MPI:-OFF}
 
 # CMake: the cmake first in PATH (/usr/local/bin/cmake 3.24.3) was compiled
 # without TLS/cURL support, so the `file(DOWNLOAD ...)` bootstrap of
@@ -56,7 +81,9 @@ CUDA_HOME=${CUDA_HOME:-/usr/local/cuda-12.0}
 # already present in the home directory (the same one used for the
 # ../quda_dd build) instead.
 CMAKE_BIN=${CMAKE_BIN:-/home/neko/.local/cmake-3.30.5-linux-x86_64/bin/cmake}
-if [ ! -x "${CMAKE_BIN}" ]; then
+# a full path to the binary or a command name in PATH (do_cmake_capella.sh
+# passes the cmake of PATH, the Kitware binary above does not exist there)
+if [ ! -x "${CMAKE_BIN}" ] && ! command -v "${CMAKE_BIN}" >/dev/null 2>&1; then
   echo "WARNING: ${CMAKE_BIN} not found, falling back to cmake in PATH" >&2
   CMAKE_BIN=cmake
 fi
@@ -83,14 +110,14 @@ ${CMAKE_BIN} -S ${SRCDIR} -B build \
 -DCMAKE_BUILD_TYPE=RELEASE \
 -DCMAKE_C_COMPILER="${C_COMPILER}" \
 -DCMAKE_CXX_COMPILER="${CXX_COMPILER}" \
--DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc" \
--DQUDA_GPU_ARCH=sm_75 \
+-DCMAKE_CUDA_COMPILER="${CUDA_COMPILER}" \
+-DQUDA_GPU_ARCH="${QUDA_GPU_ARCH}" \
 -DQUDA_BUILD_SHAREDLIB=ON \
 -DQUDA_BUILD_ALL_TESTS=OFF \
 -DQUDA_INSTALL_ALL_TESTS=OFF \
 -DQUDA_INTERFACE_QDP=ON \
 -DQUDA_INTERFACE_MILC=OFF \
--DQUDA_MPI=OFF \
+-DQUDA_MPI="${QUDA_MPI}" \
 -DQUDA_DIRAC_WILSON=ON \
 -DQUDA_DIRAC_TWISTED_MASS=ON \
 -DQUDA_DIRAC_TWISTED_CLOVER=ON \

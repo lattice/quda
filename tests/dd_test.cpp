@@ -2948,9 +2948,11 @@ TEST_F(BlockMaskOperatorTest, BlockMaskInterfaceRoundTrip)
    checks run in a child process.  gtest re-executes the test binary for them (the
    death test style is raised to "threadsafe" below, so that the child initialises
    QUDA itself instead of inheriting the CUDA and MPI state of the parent, which
-   would not survive a fork), and QUDA's output is routed to stderr so that the
-   message of the rejection can be matched.  The control at the top is the request
-   the checks start from, which is accepted.
+   would not survive a fork; in an MPI build the harness detaches the child from
+   the job of the parent and runs it on a one-rank grid, see
+   quda_test::prepare_death_test_child), and QUDA's output is routed to stderr so
+   that the message of the rejection can be matched.  The control at the top is
+   the request the checks start from, which is accepted.
 */
 TEST_F(BlockMaskOperatorTest, BlockMaskInterfaceRequestCheck)
 {
