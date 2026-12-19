@@ -12,7 +12,7 @@ using quda::GaugeFieldParam;
 // Local enums for gauge field construction types
 enum class GaugeFieldConstructionType { UNIT_GAUGE, RANDOM_GAUGE, LOAD_GAUGE };
 
-enum class GaugeInputMode { HAAR, UNIT, GAUSSIAN_SU3, LOAD };
+enum class GaugeInputMode { HAAR, UNIT, GAUSSIAN_SU3, HEATBATH, LOAD };
 
 // Distribution of the random numbers that the random gauge field helpers draw
 enum class RandomDistribution { UNIFORM, GAUSSIAN };
@@ -164,6 +164,20 @@ void constructRandomGaugeField(void *const *gauge, const QudaGaugeParam &param, 
  * @param[in] width Gaussian width sigma applied to each matrix component.
  */
 void constructGaussianSU3GaugeField(void *const *gauge, QudaPrecision precision, double width);
+
+/**
+ * @brief Construct a thermalized pure-gauge SU(3) field, generated on the device with the Wilson gauge action
+ * heatbath (pseudo-heatbath plus overrelaxation) from a hot start.  The field has no boundary conditions,
+ * anisotropy or phases applied.  Requires QUDA to be initialized.
+ *
+ * @param[out] gauge Generated QDP-ordered gauge field, in gauge_param.cpu_prec
+ * @param[in] gauge_param Information about the desired gauge field (local lattice size and host precision)
+ * @param[in] beta Wilson gauge action beta
+ * @param[in] steps Number of steps, each 5 heatbath and 5 overrelaxation sweeps
+ * @param[in] seed Seed for the device random number generator
+ */
+void constructHeatbathGaugeField(void *const *gauge, const QudaGaugeParam &gauge_param, double beta, int steps,
+                                 unsigned long long seed = 1234);
 
 /**
  * @brief Construct a host gauge field from the resolved gauge-input mode.
