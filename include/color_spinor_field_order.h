@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <algorithm>
 #include <type_traits>
 #include <register_traits.h>
 #include <convert.h>
@@ -51,7 +52,7 @@ namespace quda
        @param[in] x_cb checkerboarded space-time index we are accessing
        @param[in] parity Parity we are accessing
     */
-    __device__ __host__ inline colorspinor_wrapper<Float, T>(const T &field, int x_cb, int parity) :
+    __device__ __host__ inline colorspinor_wrapper(const T &field, int x_cb, int parity) :
       field(field), x_cb(x_cb), parity(parity)
     {
     }
@@ -171,8 +172,7 @@ namespace quda
        @param[in] ghost_idx Checkerboarded space-time ghost index we are accessing
        @param[in] parity Parity we are accessing
     */
-    __device__ __host__ inline colorspinor_ghost_wrapper<Float, T>(const T &field, int dim, int dir, int ghost_idx,
-                                                                   int parity) :
+    __device__ __host__ inline colorspinor_ghost_wrapper(const T &field, int dim, int dir, int ghost_idx, int parity) :
       dim(dim), dir(dir), ghost_idx(ghost_idx), parity(parity), field(field)
     {
     }
@@ -859,7 +859,8 @@ namespace quda
     class FieldOrderCB : public GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>
     {
       static_assert((block_float && nVec == 1) || !block_float, "Not supported");
-      using GhostOrder = GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>;
+      using GhostOrder
+        = quda::colorspinor::GhostOrder<Float, nSpin_, nColor_, nVec, order, storeFloat, ghostFloat, disable_ghost>;
       using norm_t = float;
 
     public:
@@ -890,6 +891,13 @@ namespace quda
       {
         v.v = v_ ? static_cast<complex<store_t> *>(const_cast<void *>(v_)) : field.data<complex<store_t> *>();
         resetScale(field.Scale());
+
+        // all indexing is in index_t: check that the field (and norm) does not overflow
+        if (const size_t elements = field.Bytes() / sizeof(complex<store_t>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("ColorSpinorField with %lu bytes is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(field.Bytes()), static_cast<int>(8 * sizeof(index_t)));
 
         if constexpr (fixed && block_float) {
           if constexpr (nColor == 3 && nSpin == 1 && nVec == 1 && order == 2)
@@ -1105,7 +1113,7 @@ namespace quda
       static constexpr int Nrem = length_ghost - M * N;
       using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       /** Whether we use the bit-packed 30-bit format (fp32 staggered fields with BITPACK_SPINOR) */
       static constexpr bool bitpack
@@ -1295,25 +1303,116 @@ namespace quda
       static constexpr int M = length / N;
       static constexpr int Nrem = length - M * N;
       using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = quda::colorspinor::GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_t = float;
       /** Whether we use the bit-packed 30-bit format (fp32 staggered fields with BITPACK_SPINOR) */
       static constexpr bool bitpack = spinor_bitpack() && Ns == 1 && Nc == 3 && std::is_same_v<Float, float>;
       store_t *field = nullptr;
-      index_t offset = 0;
+      index_t offset_N = 0;    // N-vectors per parity
+      index_t offset_Nrem = 0; // Nrem-vectors per parity
+      index_t norm_base = 0;   // offset of the norms of the first parity (in units of norm_t)
+      index_t offset_norm = 0; // norm_t elements per parity
       index_t volumeCB = 0;
 
       FloatNOrder() = default;
       FloatNOrder(const FloatNOrder &) = default;
 
+      static_assert(Nrem == 0 || N % (Nrem > 0 ? Nrem : 1) == 0,
+                    "Remainder vector length must divide the main vector length");
+
+      /**
+         @brief Index (in units of N-vectors) of the start of the main
+         part of the given parity.  Indexing in vector rather than
+         scalar units extends the addressable range by a factor of N.
+         @param[in] parity Parity
+         @return Index in units of N-vectors
+      */
+      __device__ __host__ inline index_t main_index(int parity) const { return parity * offset_N; }
+
+      /**
+         @brief Index (in units of Nrem-vectors) of the start of the
+         remainder part of the given parity.
+         @param[in] parity Parity
+         @return Index in units of Nrem-vectors
+      */
+      __device__ __host__ inline index_t rem_index(int parity) const
+      {
+        if constexpr (Nrem > 0)
+          return parity * offset_Nrem + volumeCB * (M * N / Nrem);
+        else
+          return 0;
+      }
+
+      /**
+         @brief Pointer to the vector of the main part for block i and site x: the index is index_t, the scaling to
+         bytes is done by the pointer arithmetic
+         @param[in] parity Parity
+         @param[in] i Index of the N-vector block within the site (0 <= i < M)
+         @param[in] x Checkerboard site index
+         @return Pointer to the N-vector
+      */
+      __device__ __host__ inline const void *main_ptr(int parity, int i, int x) const
+      {
+        return reinterpret_cast<const typename VectorType<store_t, N>::type *>(field)
+          + (main_index(parity) + volumeCB * i + x);
+      }
+
+      /**
+         @brief Pointer to the vector of the remainder part for site x
+         @param[in] parity Parity
+         @param[in] x Checkerboard site index
+         @return Pointer to the Nrem-vector
+      */
+      __device__ __host__ inline const void *rem_ptr(int parity, int x) const
+      {
+        return reinterpret_cast<const typename VectorType<store_t, Nrem>::type *>(field) + (rem_index(parity) + x);
+      }
+
+      /**
+         @brief Offset (in units of norm_t) of the norms for the given parity.  Only fixed-point precisions have norms.
+         @param[in] parity Parity
+         @return Offset in units of norm_t (zero for non-fixed-point precisions)
+      */
+      __device__ __host__ inline index_t norm_offset(int parity) const
+      {
+        if constexpr (isFixed<Float>::value)
+          return norm_base + parity * offset_norm;
+        else
+          return 0;
+      }
+
       FloatNOrder(const ColorSpinorField &a, int nFace = 1, Float *buffer = 0, Float **ghost_ = 0) :
         GhostNOrder(a, nFace, ghost_),
         field(buffer ? reinterpret_cast<store_t *>(buffer) : a.data<store_t *>()),
-        offset(a.Bytes() / (2 * sizeof(Float))),
+        offset_N(a.Bytes() / (2 * sizeof(Float) * N)),
+        offset_Nrem(Nrem > 0 ? a.Bytes() / (2 * sizeof(Float) * (Nrem > 0 ? Nrem : 1)) : 0),
         volumeCB(a.VolumeCB())
       {
+        if constexpr (isFixed<Float>::value) {
+          // the norms of each parity follow its elements
+          constexpr size_t ratio = sizeof(norm_t) / sizeof(Float);
+          norm_base = (static_cast<size_t>(volumeCB) * length) / ratio;
+          offset_norm = (a.Bytes() / (2 * sizeof(Float))) / ratio;
+        }
+        // all indexing is in units of vectors (or norm_t for the norms): check that this fits in index_t
+        const size_t half = a.Bytes() / (2 * sizeof(Float));
+        // (the parity offset is held in scalars, so it must fit as well)
+        // (the norm offset is computed in index_t from the scalar count, so that must fit for fixed point)
+        size_t max_index
+          = std::max(std::max(half, half * 2 / N),
+                     isFixed<Float>::value ? std::max(a.Bytes() / sizeof(norm_t), a.Bytes() / sizeof(Float)) :
+                                             static_cast<size_t>(0));
+        if constexpr (Nrem > 0) max_index = std::max(max_index, half * 2 / Nrem);
+        if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda(
+            "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+            static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+        bool aligned = half % N == 0;
+        if constexpr (Nrem > 0) aligned = aligned && half % Nrem == 0;
+        if (!aligned)
+          errorQuda("Parity offset %lu is not a multiple of the vector length", static_cast<unsigned long>(half));
       }
       FloatNOrder &operator=(const FloatNOrder &) = default;
 
@@ -1323,12 +1422,12 @@ namespace quda
           array<store_t, length> raw;
 #pragma unroll
           for (int i = 0; i < M; i++) {
-            auto vecTmp = vector_load<store_t, N>(field, parity * offset, volumeCB * i + x);
+            auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
 #pragma unroll
             for (int j = 0; j < N; j++) raw[i * N + j] = vecTmp[j];
           }
           if constexpr (Nrem > 0) {
-            auto vecTmp = vector_load<store_t, Nrem>(field, parity * offset + volumeCB * M * N, x);
+            auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
 #pragma unroll
             for (int j = 0; j < Nrem; j++) raw[M * N + j] = vecTmp[j];
           }
@@ -1337,19 +1436,18 @@ namespace quda
           packed.unpack(out);
         } else {
           real v[length];
-          auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
-          norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset)[0] : 0.0;
+          norm_t nrm = isFixed<Float>::value ? vector_load<norm_t, 1>(field, x + norm_offset(parity))[0] : 0.0;
 #pragma unroll
           for (int i = 0; i < M; i++) {
             // first load from memory
-            auto vecTmp = vector_load<store_t, N>(field, parity * offset, volumeCB * i + x);
+            auto vecTmp = vector_load<store_t, N>(field, main_index(parity) + volumeCB * i + x);
             // now copy into output and scale
             copy_and_scale(v + i * N, vecTmp, nrm);
           }
 
           // now load any remainder
           if constexpr (Nrem > 0) {
-            auto vecTmp = vector_load<store_t, Nrem>(field, parity * offset + volumeCB * M * N, x);
+            auto vecTmp = vector_load<store_t, Nrem>(field, rem_index(parity) + x);
             copy_and_scale(v + M * N, vecTmp, nrm);
           }
 
@@ -1360,14 +1458,14 @@ namespace quda
 
       __device__ __host__ inline void prefetch(int x, int parity = 0) const
       {
-        auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
-        if constexpr (isFixed<Float>::value) prefetch_cache_line(reinterpret_cast<norm_t *>(field) + (x + norm_offset));
+        if constexpr (isFixed<Float>::value)
+          prefetch_cache_line(reinterpret_cast<norm_t *>(field) + (x + norm_offset(parity)));
 
 #pragma unroll
-        for (int i = 0; i < M; i++) prefetch_cache_line(field + (parity * offset + (volumeCB * i + x) * N));
+        for (int i = 0; i < M; i++) prefetch_cache_line(main_ptr(parity, i, x));
 
         // now load any remainder
-        if constexpr (Nrem > 0) prefetch_cache_line(field + (parity * offset + volumeCB * M * N + x * Nrem));
+        if constexpr (Nrem > 0) prefetch_cache_line(rem_ptr(parity, x));
       }
 
       /**
@@ -1389,17 +1487,16 @@ namespace quda
             array<store_t, N> vecTmp;
 #pragma unroll
             for (int j = 0; j < N; j++) vecTmp[j] = raw[i * N + j];
-            vector_store(field, parity * offset, volumeCB * i + x, vecTmp);
+            vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
           }
           if constexpr (Nrem > 0) {
             array<store_t, Nrem> vecTmp;
 #pragma unroll
             for (int j = 0; j < Nrem; j++) vecTmp[j] = raw[M * N + j];
-            vector_store(field, parity * offset + volumeCB * M * N, x, vecTmp);
+            vector_store(field, rem_index(parity) + x, vecTmp);
           }
         } else {
           real v[length];
-          auto norm_offset = (volumeCB * 2 * Nc * Ns + parity * offset) * sizeof(Float) / sizeof(norm_t);
 
 #pragma unroll
           for (int i = 0; i < length / 2; i++) {
@@ -1416,7 +1513,7 @@ namespace quda
             for (int i = 0; i < length / 2; i++) max_[i] = max(abs((norm_t)v[i]), abs((norm_t)v[i + length / 2]));
 #pragma unroll
             for (int i = 0; i < length / 2; i++) scale = max(max_[i], scale);
-            reinterpret_cast<norm_t *>(field)[x + norm_offset] = scale * fixedInvMaxValue<Float>::value;
+            reinterpret_cast<norm_t *>(field)[x + norm_offset(parity)] = scale * fixedInvMaxValue<Float>::value;
             scale_inv = fdivide(fixedMaxValue<Float>::value, scale);
           }
 
@@ -1426,14 +1523,14 @@ namespace quda
             // first do scalar copy converting into storage type
             copy_and_scale<store_t, real, N>(vecTmp, v + i * N, scale_inv);
             // second do vectorized copy into memory
-            vector_store(field, parity * offset, volumeCB * i + x, vecTmp);
+            vector_store(field, main_index(parity) + volumeCB * i + x, vecTmp);
           }
 
           if constexpr (Nrem > 0) {
             array<store_t, Nrem> vecTmp;
             copy_and_scale<store_t, real, Nrem>(vecTmp, v + M * N, scale_inv);
             // second do vectorized copy into memory
-            vector_store(field, parity * offset + volumeCB * M * N, x, vecTmp);
+            vector_store(field, rem_index(parity) + x, vecTmp);
           }
         }
       }
@@ -1452,7 +1549,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return offset * 2ll * sizeof(Float) * N; }
+      size_t Bytes() const { return offset_N * 2ll * sizeof(Float) * N; }
     };
 
     template <bool spin_project> struct GhostNOrder<short, 1, 3, spin_project, false> {
@@ -1462,7 +1559,7 @@ namespace quda
       static constexpr int length_ghost = 2 * Ns * Nc;
       using Accessor = GhostNOrder<Float, Ns, Nc, spin_project>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       /** Whether we use the bit-packed 20-bit format (BITPACK_SPINOR) */
       static constexpr bool bitpack = spinor_bitpack();
@@ -1585,9 +1682,9 @@ namespace quda
       static constexpr int Nc = 3;
       static constexpr int length = 2 * Ns * Nc;
       using Accessor = FloatNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
-      using GhostNOrder = GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
+      using GhostNOrder = quda::colorspinor::GhostNOrder<Float, Ns, Nc, spin_project, disable_ghost>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       using norm_type = float;
       /** Whether we use the bit-packed 20-bit format (BITPACK_SPINOR) */
       static constexpr bool bitpack = spinor_bitpack();
@@ -1604,6 +1701,11 @@ namespace quda
         offset(a.Bytes() / (2 * sizeof(Float) * 8)),
         volumeCB(a.VolumeCB())
       {
+        // indexing is in units of 16-byte vectors
+        if (a.Bytes() / (sizeof(Float) * 8) > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda(
+            "ColorSpinorField with %lu bytes is too large for %d-bit field indexing: enable QUDA_64BIT_INDEXING",
+            static_cast<unsigned long>(a.Bytes()), static_cast<int>(8 * sizeof(index_t)));
       }
 
       FloatNOrder &operator=(const FloatNOrder &) = default;
@@ -1689,10 +1791,25 @@ namespace quda
       size_t Bytes() const { return offset * 2ll * sizeof(Float) * 8ll; }
     };
 
+    /**
+       @brief Check that the largest element index used by a legacy
+       (host interface) order fits in index_t.  Errors with a pointer
+       to QUDA_64BIT_INDEXING otherwise.
+       @param[in] order Name of the order (for the error message)
+       @param[in] max_index Largest index (in elements) that the order will form
+    */
+    inline void check_legacy_index(const char *order, size_t max_index)
+    {
+      if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("ColorSpinorField in %s order with %lu elements is too large for %d-bit field indexing: "
+                  "enable QUDA_64BIT_INDEXING",
+                  order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+    }
+
     template <typename Float, int Ns, int Nc> struct SpaceColorSpinorOrder {
       using Accessor = SpaceColorSpinorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1706,6 +1823,7 @@ namespace quda
         volumeCB(a.VolumeCB()),
         nParity(a.SiteSubset())
       {
+        check_legacy_index("SpaceColorSpinor", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * length);
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
@@ -1775,13 +1893,13 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     template <typename Float, int Ns, int Nc> struct SpaceSpinorColorOrder {
       using Accessor = SpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1795,6 +1913,7 @@ namespace quda
         volumeCB(a.VolumeCB()),
         nParity(a.SiteSubset())
       {
+        check_legacy_index("SpaceSpinorColor", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * length);
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
@@ -1854,14 +1973,14 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     // custom accessor for TIFR z-halo padded arrays
     template <typename Float, int Ns, int Nc> struct PaddedSpaceSpinorColorOrder {
       using Accessor = PaddedSpaceSpinorColorOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       static constexpr int length = 2 * Ns * Nc;
       Float *field;
       size_t offset;
@@ -1881,17 +2000,21 @@ namespace quda
         dim {a.X(0), a.X(1), a.X(2), a.X(3)},
         exDim {a.X(0), a.X(1), a.X(2) + 4, a.X(3)}
       {
+        size_t exVolume = 1;
         for (int i = 0; i < 4; i++) {
           ghost[2 * i] = ghost_ ? ghost_[2 * i] : 0;
           ghost[2 * i + 1] = ghost_ ? ghost_[2 * i + 1] : 0;
           faceVolumeCB[i] = static_cast<index_t>(a.SurfaceCB(i)) * nFace;
-          exVolumeCB *= exDim[i];
+          exVolume *= exDim[i];
         }
-        exVolumeCB /= nParity;
+        exVolume /= nParity;
+        check_legacy_index("PaddedSpaceSpinorColor", nParity * exVolume * length);
+        exVolumeCB = exVolume;
         dim[0] *= (nParity == 1) ? 2 : 1;   // need to full dimensions
         exDim[0] *= (nParity == 1) ? 2 : 1; // need to full dimensions
 
-        offset = exVolumeCB * Ns * Nc * 2; // compute manually since Bytes is likely wrong due to z-padding
+        offset = static_cast<size_t>(exVolumeCB) * Ns * Nc
+          * 2; // compute manually since Bytes is likely wrong due to z-padding
       }
 
       /**
@@ -1963,19 +2086,20 @@ namespace quda
         }
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     template <typename Float, int Ns, int Nc> struct QDPJITDiracOrder {
       using Accessor = QDPJITDiracOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *field;
       index_t volumeCB;
       int nParity;
       QDPJITDiracOrder(const ColorSpinorField &a, int = 1, Float *field_ = 0, float * = 0) :
         field(field_ ? field_ : a.data<Float *>()), volumeCB(a.VolumeCB()), nParity(a.SiteSubset())
       {
+        check_legacy_index("QDPJIT", static_cast<size_t>(a.SiteSubset()) * a.VolumeCB() * 2 * Ns * Nc);
       }
 
       __device__ __host__ inline void load(complex v[Ns * Nc], int x, int parity = 0) const
@@ -2013,7 +2137,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     };
 
     /**
@@ -2026,7 +2150,7 @@ namespace quda
     template <typename Float, int Ns, int Nc> struct OpenQCDDiracOrder {
       using Accessor = OpenQCDDiracOrder<Float, Ns, Nc>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
 
       static constexpr int length = 2 * Ns * Nc; // 12 complex (2 floats) numbers per spinor color field
       Float *field;
@@ -2047,6 +2171,7 @@ namespace quda
         L {a.X(3), a.X(0), a.X(1), a.X(2)}    // *local* lattice dimensions, txyz
       {
         if constexpr (length != 24) { errorQuda("Spinor field length %d not supported", length); }
+        check_legacy_index("OpenQCD", static_cast<size_t>(L[0]) * L[1] * L[2] * L[3] * length);
       }
 
       /**
@@ -2093,7 +2218,7 @@ namespace quda
         return colorspinor_wrapper<real, Accessor>(*this, x_cb, parity);
       }
 
-      size_t Bytes() const { return nParity * volumeCB * Nc * Ns * 2 * sizeof(Float); }
+      size_t Bytes() const { return static_cast<size_t>(nParity) * volumeCB * Nc * Ns * 2 * sizeof(Float); }
     }; // openQCDDiracOrder
 
   } // namespace colorspinor

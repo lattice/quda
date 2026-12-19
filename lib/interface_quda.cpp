@@ -109,6 +109,9 @@ CloverField *cloverRefinement = nullptr;
 CloverField *cloverEigensolver = nullptr;
 
 GaugeField momResident;
+static GaugeField momResidentSaved; // saveResidentMomQuda
+static bool mom_resident_saved = false;
+static GaugeField *gaugePreciseSaved = nullptr; // saveResidentGaugeQuda
 GaugeField *extendedGaugeResident = nullptr;
 
 /**
@@ -1532,6 +1535,12 @@ void endQuda(void)
 
     solutionResident.clear();
     momResident = GaugeField();
+    momResidentSaved = GaugeField();
+    mom_resident_saved = false;
+    if (gaugePreciseSaved) {
+      delete gaugePreciseSaved;
+      gaugePreciseSaved = nullptr;
+    }
 
     LatticeField::freeGhostBuffer();
     ColorSpinorField::freeGhostBuffer();
@@ -4074,6 +4083,50 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
   }
 
   return 0;
+}
+
+void saveResidentMomQuda(int zero)
+{
+  if (momResident.empty()) errorQuda("No resident momentum field to save");
+  if (mom_resident_saved) errorQuda("Resident momentum is already saved");
+
+  // reuse the scratch field from the previous call if it matches
+  if (momResidentSaved.empty() || momResidentSaved.Precision() != momResident.Precision()
+      || momResidentSaved.Volume() != momResident.Volume()) {
+    GaugeFieldParam param(momResident);
+    param.create = QUDA_NULL_FIELD_CREATE;
+    momResidentSaved = GaugeField(param);
+  }
+  std::swap(momResident, momResidentSaved);
+  if (zero) momResident.zero();
+  mom_resident_saved = true;
+}
+
+void restoreResidentMomQuda(void)
+{
+  if (!mom_resident_saved) errorQuda("No saved resident momentum to restore");
+  std::swap(momResident, momResidentSaved); // momResidentSaved is kept as scratch
+  mom_resident_saved = false;
+}
+
+void saveResidentGaugeQuda(void)
+{
+  if (!gaugePrecise) errorQuda("No resident gauge field to save");
+  if (gaugePreciseSaved) errorQuda("Resident gauge field is already saved");
+  GaugeFieldParam param(*gaugePrecise);
+  param.create = QUDA_NULL_FIELD_CREATE;
+  gaugePreciseSaved = new GaugeField(param);
+  gaugePreciseSaved->copy(*gaugePrecise);
+}
+
+void restoreResidentGaugeQuda(void)
+{
+  if (!gaugePreciseSaved) errorQuda("No saved resident gauge field to restore");
+  auto profile = pushProfile(profileGaugeUpdate);
+  if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
+  gaugePrecise = gaugePreciseSaved;
+  gaugePreciseSaved = nullptr;
+  updateExtendedGaugeResident(true, R, profileGaugeUpdate);
 }
 
 void momResidentQuda(void *mom, QudaGaugeParam *param)

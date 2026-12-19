@@ -17,9 +17,43 @@
 #include <tune_quda.h>
 #include <vector_io.h>
 #include <eigen_helper.h>
+#include <transfer.h>
+#include <multigrid.hpp>
 
 namespace quda
 {
+
+  namespace
+  {
+    /**
+       @brief Unpack each field of a set of packed (MMA-ordered) fields into consecutive native-ordered fields, as
+       created by create_color_spinor_expand.  Fields that are not packed are references to the native set, so are
+       left alone.
+    */
+    void expand_packed(cvector_ref<const ColorSpinorField> &packed, cvector_ref<ColorSpinorField> &native)
+    {
+      size_t offset = 0;
+      for (auto k = 0u; k < packed.size(); k++) {
+        size_t n = packed[k].Nvec() > 1 ? packed[k].Nvec_actual() : 1;
+        BlockTransposeBackward(packed[k], {native.begin() + offset, native.begin() + offset + n});
+        offset += n;
+      }
+    }
+
+    /**
+       @brief Pack consecutive native-ordered fields into each field of a set of packed fields: the inverse of
+       expand_packed
+    */
+    void collapse_packed(cvector_ref<ColorSpinorField> &packed, cvector_ref<const ColorSpinorField> &native)
+    {
+      size_t offset = 0;
+      for (auto k = 0u; k < packed.size(); k++) {
+        size_t n = packed[k].Nvec() > 1 ? packed[k].Nvec_actual() : 1;
+        BlockTransposeForward(packed[k], {native.begin() + offset, native.begin() + offset + n});
+        offset += n;
+      }
+    }
+  } // namespace
 
   // Eigensolver class
   //-----------------------------------------------------------------------------
@@ -577,10 +611,16 @@ namespace quda
   }
 
   // Deflate vec, place result in vec_defl
-  void EigenSolver::deflateSVD(cvector_ref<ColorSpinorField> &sol, cvector_ref<const ColorSpinorField> &src,
+  void EigenSolver::deflateSVD(cvector_ref<ColorSpinorField> &sol_, cvector_ref<const ColorSpinorField> &src_,
                                cvector_ref<const ColorSpinorField> &evecs, const std::vector<complex_t> &evals,
                                bool accumulate) const
   {
+    // Deflation cannot be done directly on collapsed vectors so we need to expand these
+    auto src = create_color_spinor_expand(src_, evecs.Ncolor());
+    auto sol = create_color_spinor_expand(sol_, evecs.Ncolor());
+    expand_packed(src_, src);
+    if (accumulate) expand_packed(sol_, sol);
+
     // number of evecs
     if (n_ev_deflate == 0) {
       warningQuda("deflateSVD called with n_ev_deflate = 0");
@@ -611,6 +651,8 @@ namespace quda
     // 3. Accumulate sum vec_defl = Sum_i V_i * (L_i)^{-1} * A_i
     if (!accumulate) blas::zero(sol);
     blas::block::caxpy(s, {evecs.begin(), evecs.begin() + n_defl}, {sol.begin(), sol.end()});
+
+    collapse_packed(sol_, sol);
   }
 
   void EigenSolver::computeEvals(std::vector<ColorSpinorField> &evecs, std::vector<complex_t> &evals, int size)
@@ -659,10 +701,16 @@ namespace quda
   }
 
   // Deflate vec, place result in vec_defl
-  void EigenSolver::deflate(cvector_ref<ColorSpinorField> &sol, cvector_ref<const ColorSpinorField> &src,
+  void EigenSolver::deflate(cvector_ref<ColorSpinorField> &sol_, cvector_ref<const ColorSpinorField> &src_,
                             cvector_ref<const ColorSpinorField> &evecs, const std::vector<complex_t> &evals,
                             bool accumulate) const
   {
+    // Deflation cannot be done directly on collapsed vectors so we need to expand these
+    auto src = create_color_spinor_expand(src_, evecs.Ncolor());
+    auto sol = create_color_spinor_expand(sol_, evecs.Ncolor());
+    expand_packed(src_, src);
+    if (accumulate) expand_packed(sol_, sol);
+
     // number of evecs
     if (n_ev_deflate == 0) {
       warningQuda("deflate called with n_ev_deflate = 0");
@@ -686,6 +734,8 @@ namespace quda
     // 3. Accumulate sum vec_defl = Sum_i V_i * (L_i)^{-1} * A_i
     if (!accumulate) blas::zero(sol);
     blas::block::caxpy(s, {evecs.begin(), evecs.begin() + n_defl}, {sol.begin(), sol.end()});
+
+    collapse_packed(sol_, sol);
   }
 
   void EigenSolver::loadFromFile(std::vector<ColorSpinorField> &kSpace, std::vector<complex_t> &evals)

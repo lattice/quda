@@ -17,6 +17,7 @@ namespace quda
 
 #include <mma_tensor_op/smma_m16n8_sm80.cuh>
 #include <mma_tensor_op/smma_m16n16k4_sm70.cuh>
+#include <mma_tensor_op/smma_m16n8k8_sm70.cuh>
 
 #include <mma_tensor_op/simt.cuh>
 #include <mma_tensor_op/simt_half.cuh>

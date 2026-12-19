@@ -60,7 +60,7 @@ namespace quda {
 	 @param[in] x_cb Checkerboarded space-time index we are accessing
 	 @param[in] parity Parity we are accessing
        */
-      __device__ __host__ inline gauge_wrapper<Float, T>(T &gauge, int dim, int x_cb, int parity, Float phase = Float(1)) :
+      __device__ __host__ inline gauge_wrapper(T &gauge, int dim, int x_cb, int parity, Float phase = Float(1)) :
         dim(dim), x_cb(x_cb), parity(parity), phase(phase), gauge(gauge)
       {
       }
@@ -148,8 +148,8 @@ namespace quda {
 	 @param[in] ghost_idx Ghost index we are accessing
 	 @param[in] parity Parity we are accessing
        */
-      __device__ __host__ inline gauge_ghost_wrapper<Float, T>(T &gauge, int dim, int ghost_idx, int parity,
-                                                               Float phase = Float(1)) :
+      __device__ __host__ inline gauge_ghost_wrapper(T &gauge, int dim, int ghost_idx, int parity,
+                                                     Float phase = Float(1)) :
         dim(dim), ghost_idx(ghost_idx), parity(parity), phase(phase), gauge(gauge)
       {
       }
@@ -224,7 +224,7 @@ namespace quda {
       using value_type = Float;
       using store_t = storeFloat;
       complex<storeFloat> *v;
-      const unsigned int idx;
+      const index_t idx;
 
     private:
       const Float scale;
@@ -237,8 +237,7 @@ namespace quda {
          @brief fieldorder_wrapper constructor
          @param idx Field index
       */
-      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, unsigned int idx, Float scale,
-                                                    Float scale_inv) :
+      __device__ __host__ inline fieldorder_wrapper(complex<storeFloat> *v, index_t idx, Float scale, Float scale_inv) :
         v(v), idx(idx), scale(scale), scale_inv(scale_inv)
       {
       }
@@ -390,7 +389,24 @@ namespace quda {
        @return The magnitude of the largest fixed-point value
     */
     inline real_t fixed_point_max(const GaugeField &U)
-    { return U.LinkType() == QUDA_COARSE_LINKS ? U.Scale() * U.LinkScale() : U.LinkScale(); }
+    {
+      return U.LinkType() == QUDA_COARSE_LINKS ? U.Scale() * U.LinkScale() : U.LinkScale();
+    }
+
+    /**
+       @brief Check that the ghost zone of a direction (in elements)
+       can be indexed with index_t.  Errors with a pointer to
+       QUDA_64BIT_INDEXING otherwise.
+       @param[in] order Name of the accessor (for the error message)
+       @param[in] max_index Number of elements in the ghost zone of one direction
+    */
+    inline void check_ghost_index(const char *order, size_t max_index)
+    {
+      if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("Gauge ghost zone in %s order with %lu elements is too large for %d-bit field indexing: "
+                  "enable QUDA_64BIT_INDEXING",
+                  order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+    }
 
     template <typename Float, int nColor, QudaGaugeFieldOrder order, typename storeFloat> struct Accessor {
       static constexpr bool is_mma_compatible = false;
@@ -423,9 +439,9 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = false;
       complex <storeFloat> *u[QUDA_MAX_GEOMETRY];
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       const int geometry;
-      const unsigned int cb_offset;
+      const index_t cb_offset;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -435,6 +451,12 @@ namespace quda {
         geometry(U.Geometry()),
         cb_offset((U.Bytes() >> 1) / (sizeof(complex<storeFloat>) * U.Geometry()))
       {
+        // each direction is indexed in complex elements by index_t: check that two parities fit
+        if (const size_t elements = (U.Bytes() / sizeof(complex<storeFloat>)) / U.Geometry();
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements per direction is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(elements), static_cast<int>(8 * sizeof(index_t)));
         for (int d = 0; d < U.Geometry(); d++)
           u[d] = gauge_ ? static_cast<complex<storeFloat> **>(gauge_)[d] : U.data<complex<storeFloat> *>(d);
         resetScale(fixed_point_max(U));
@@ -451,7 +473,8 @@ namespace quda {
 
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(u[d], parity * cb_offset + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(u[d], parity * cb_offset + (static_cast<index_t>(x) * nColor + row) * nColor + col, scale,
+                       scale_inv);
       }
 
       template <typename theirFloat>
@@ -459,7 +482,8 @@ namespace quda {
                                                  const complex<theirFloat> &val) const
       {
         using vec2 = array<storeFloat, 2>;
-        vec2 *u2 = reinterpret_cast<vec2*>(u[dim] + parity*cb_offset + (x_cb*nColor + row)*nColor + col);
+        vec2 *u2 = reinterpret_cast<vec2 *>(u[dim] + parity * cb_offset
+                                            + (static_cast<index_t>(x_cb) * nColor + row) * nColor + col);
 
         vec2 val_ = (fixed && !match<storeFloat, theirFloat>()) ?
           vec2 {f2i_round<storeFloat>(scale * val.real()), f2i_round<storeFloat>(scale * val.imag())} :
@@ -487,7 +511,11 @@ namespace quda {
         std::vector<typename reducer::reduce_t> result(ndim);
         std::vector<complex<storeFloat> *> v(ndim);
         for (int d = 0; d < ndim; d++) v[d] = u[d + lower];
-        ::quda::transform_reduce<reducer>(location, result, v, 2 * volumeCB * nColor * nColor, h);
+        // the reductions are instantiated for 32-bit counts: volumeCB is index_t but the count per direction fits
+        const auto count_ = 2 * volumeCB * nColor * nColor;
+        if (count_ > std::numeric_limits<unsigned int>::max())
+          errorQuda("Reduction count %lu is too large", static_cast<size_t>(count_));
+        ::quda::transform_reduce<reducer>(location, result, v, static_cast<unsigned int>(count_), h);
         auto total = reducer::init();
         for (auto &res : result) total = reducer::apply(total, res);
         return total;
@@ -498,7 +526,7 @@ namespace quda {
     struct GhostAccessor<Float, nColor, QUDA_QDP_GAUGE_ORDER, native_ghost, storeFloat> {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
-      unsigned int ghostOffset[8] = {};
+      index_t ghostOffset[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -510,14 +538,16 @@ namespace quda {
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                               static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d].data())) :
                               nullptr;
-          ghostOffset[d] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d]));
 
           ghost[d + 4] = (U.Geometry() != QUDA_COARSE_GEOMETRY) ? nullptr :
             ghost_                                              ? static_cast<complex<storeFloat> *>(ghost_[d + 4]) :
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
-          ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d + 4] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d + 4]));
         }
 
         resetScale(fixed_point_max(U));
@@ -534,7 +564,8 @@ namespace quda {
 
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(ghost[d], parity * ghostOffset[d] + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(ghost[d], parity * ghostOffset[d] + (static_cast<index_t>(x) * nColor + row) * nColor + col,
+                       scale, scale_inv);
       }
     };
 
@@ -543,7 +574,7 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = true;
       complex<storeFloat> *u;
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       const int geometry;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
@@ -554,6 +585,11 @@ namespace quda {
         volumeCB(U.VolumeCB()),
         geometry(U.Geometry())
       {
+        if (const size_t elements = U.Bytes() / sizeof(complex<storeFloat>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    static_cast<unsigned long>(elements), static_cast<int>(8 * sizeof(index_t)));
         resetScale(fixed_point_max(U));
       }
 
@@ -603,7 +639,11 @@ namespace quda {
       __host__ auto transform_reduce(QudaFieldLocation location, int dim, helper h) const
       {
         if (dim >= geometry) errorQuda("Request dimension %d exceeds dimensionality of the field %d", dim, geometry);
-        auto count = (dim == -1 ? geometry : 1) * volumeCB * nColor * nColor; // items per parity
+        // the reductions are instantiated for 32-bit counts: volumeCB is index_t but the count per parity fits
+        const auto count_ = (dim == -1 ? geometry : 1) * volumeCB * nColor * nColor; // items per parity
+        if (count_ > std::numeric_limits<unsigned int>::max())
+          errorQuda("Reduction count %lu is too large", static_cast<size_t>(count_));
+        const unsigned int count = count_;
         auto init = reducer::init();
         std::vector<decltype(init)> result = {init, init};
         std::vector<decltype(u)> v
@@ -622,7 +662,7 @@ namespace quda {
     struct GhostAccessor<Float, nColor, QUDA_MILC_GAUGE_ORDER, native_ghost, storeFloat> {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
-      unsigned int ghostOffset[8] = {};
+      index_t ghostOffset[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -634,14 +674,16 @@ namespace quda {
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                               static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d].data())) :
                               nullptr;
-          ghostOffset[d] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d]));
 
           ghost[d + 4] = (U.Geometry() != QUDA_COARSE_GEOMETRY) ? nullptr :
             ghost_                                              ? static_cast<complex<storeFloat> *>(ghost_[d + 4]) :
             U.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ?
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
-          ghostOffset[d + 4] = U.Nface() * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          ghostOffset[d + 4] = static_cast<index_t>(U.Nface()) * U.SurfaceCB(d) * U.Ncolor() * U.Ncolor();
+          check_ghost_index("QDP/MILC", 2 * static_cast<size_t>(ghostOffset[d + 4]));
         }
 
         resetScale(fixed_point_max(U));
@@ -662,7 +704,8 @@ namespace quda {
        */
       __device__ __host__ inline wrapper operator()(int d, int parity, int x, int row, int col) const
       {
-        return wrapper(ghost[d], parity * ghostOffset[d] + (x * nColor + row) * nColor + col, scale, scale_inv);
+        return wrapper(ghost[d], parity * ghostOffset[d] + (static_cast<index_t>(x) * nColor + row) * nColor + col,
+                       scale, scale_inv);
       }
     };
 
@@ -672,10 +715,13 @@ namespace quda {
 
        Two equivalent implementations: real indexing (#if 0) as reference; complex indexing (#else)
        default for fewer ops. Toggle #if 0 to compare or debug.
+
+       The stride and offset are index_t so that all index arithmetic is promoted to index_t (unsigned, 32- or 64-bit
+       according to QUDA_64BIT_INDEXING) rather than being evaluated in signed int, which overflows at 2^31.
      */
     template <int nColor, int N>
-    __device__ __host__ inline unsigned int indexFloatN(int dim, int parity, int x_cb, int row, int col, int stride,
-                                                        unsigned int offset_cb, int geometry)
+    __device__ __host__ inline index_t indexFloatN(int dim, int parity, int x_cb, int row, int col, index_t stride,
+                                                   index_t offset_cb, int geometry)
     {
 #if 0
       // real-value indexing (reference; must match gauge::FloatNOrder bulk raw_load/raw_save)
@@ -685,7 +731,7 @@ namespace quda {
 
       const int k = row * nColor + col;
       const int r = k + k;
-      int float_off;
+      index_t float_off;
       if (Nrem == 0 || r < M * N) {
         const int i = r / N;
         const int off = r % N;
@@ -694,7 +740,7 @@ namespace quda {
         const int off2 = r - M * N;
         float_off = stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2;
       }
-      return parity * offset_cb + static_cast<unsigned int>(float_off >> 1);
+      return parity * offset_cb + static_cast<index_t>(float_off >> 1);
 #else
       // complex-value indexing (optimal; equivalent to real path above when N is even)
       static_assert(N % 2 == 0, "indexFloatN expects even vector width N (reals per vector load)");
@@ -708,11 +754,11 @@ namespace quda {
       if (Nrem == 0 || k < kMainLim) {
         const int j = k / (N / 2);
         const int i = k % (N / 2);
-        return parity * offset_cb + static_cast<unsigned int>((N / 2) * (stride * (dim * M + j) + x_cb) + i);
+        return parity * offset_cb + static_cast<index_t>((N / 2) * (stride * (dim * M + j) + x_cb) + i);
       } else {
         const int off2 = k + k - M * N;
         return parity * offset_cb
-          + static_cast<unsigned int>((stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2) >> 1);
+          + static_cast<index_t>((stride * (geometry * M * N + dim * Nrem) + Nrem * x_cb + off2) >> 1);
       }
 #endif
     }
@@ -722,9 +768,9 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       static constexpr bool is_mma_compatible = false;
       complex<storeFloat> *u;
-      const unsigned int offset_cb;
+      const index_t offset_cb;
       const unsigned int volumeCB;
-      const unsigned int stride;
+      const index_t stride;
       const int geometry;
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
@@ -738,6 +784,11 @@ namespace quda {
         geometry(U.Geometry())
       {
         if (U.PerLinkScale()) errorQuda("Element-wise access to a field with per-link scales is not supported");
+        if (const size_t elements = U.Bytes() / sizeof(complex<storeFloat>);
+            elements > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field with %lu complex elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    elements, static_cast<int>(8 * sizeof(index_t)));
         resetScale(fixed_point_max(U));
       }
 
@@ -789,15 +840,17 @@ namespace quda {
         if (dim >= geometry) errorQuda("Requested dimension %d exceeds dimensionality of the field %d", dim, geometry);
         auto init = reducer::init();
 
-        // reduce count complex elements starting at offset in each parity
-        auto reduce = [&](size_t offset, unsigned int count) {
+        // reduce count complex elements starting at offset in each parity; the reductions are instantiated for
+        // 32-bit counts, so the count per parity must fit
+        auto reduce = [&](size_t offset, size_t count) {
+          if (count > std::numeric_limits<unsigned int>::max()) errorQuda("Reduction count %lu is too large", count);
           std::vector<decltype(init)> result = {init, init};
           std::vector<decltype(u)> v = {u + 0 * offset_cb + offset, u + 1 * offset_cb + offset};
-          ::quda::transform_reduce<reducer>(location, result, v, count, h);
+          ::quda::transform_reduce<reducer>(location, result, v, static_cast<unsigned int>(count), h);
           return reducer::apply(result[0], result[1]);
         };
 
-        if (dim == -1) return reduce(0, geometry * stride * nColor * nColor);
+        if (dim == -1) return reduce(0, static_cast<size_t>(geometry) * stride * nColor * nColor);
 
         // As in indexFloatN, each dimension stores M vectors of N reals per site, and any remaining
         // Nrem reals per site go in a block after those of all dimensions
@@ -805,11 +858,12 @@ namespace quda {
         constexpr int N = get_vector_order<storeFloat>(reconLen);
         constexpr int M = reconLen / N;
         constexpr int Nrem = reconLen - M * N;
-        auto main = reduce(static_cast<size_t>(stride) * dim * M * N / 2, stride * M * N / 2);
+        auto main = reduce(static_cast<size_t>(stride) * dim * M * N / 2, static_cast<size_t>(stride) * M * N / 2);
         if constexpr (Nrem == 0) {
           return main;
         } else {
-          auto rem = reduce(static_cast<size_t>(stride) * (geometry * M * N + dim * Nrem) / 2, stride * Nrem / 2);
+          auto rem = reduce(static_cast<size_t>(stride) * (geometry * M * N + dim * Nrem) / 2,
+                            static_cast<size_t>(stride) * Nrem / 2);
           return reducer::apply(main, rem);
         }
       }
@@ -820,7 +874,7 @@ namespace quda {
       using wrapper = fieldorder_wrapper<Float, storeFloat>;
       complex<storeFloat> *ghost[8] = {};
       const unsigned int volumeCB;
-      unsigned int ghostVolumeCB[8] = {};
+      index_t ghostVolumeCB[8] = {};
       Float scale = static_cast<Float>(1.0);
       Float scale_inv = static_cast<Float>(1.0);
       static constexpr bool fixed = fixed_point<Float,storeFloat>();
@@ -842,6 +896,8 @@ namespace quda {
                      static_cast<complex<storeFloat> *>(const_cast<void *>(U.Ghost()[d + 4].data())) :
                      nullptr;
           ghostVolumeCB[d + 4] = U.Nface() * U.SurfaceCB(d);
+          if (U.GhostExchange() != QUDA_GHOST_EXCHANGE_NO)
+            check_ghost_index("native", 2 * static_cast<size_t>(ghostVolumeCB[d]) * nColor * nColor * 2);
         }
         resetScale(fixed_point_max(U));
       }
@@ -856,7 +912,7 @@ namespace quda {
         }
       }
 
-      __device__ __host__ inline unsigned int indexNative(int dim, int parity, int x_cb, int row, int col) const
+      __device__ __host__ inline index_t indexNative(int dim, int parity, int x_cb, int row, int col) const
       {
         constexpr int reconLen = nColor * nColor * 2;
         constexpr int N = get_vector_order<storeFloat>(reconLen);
@@ -865,16 +921,15 @@ namespace quda {
 
         const int k = row * nColor + col;
         const int r = 2 * k;
-        unsigned int float_off;
+        index_t float_off;
         if (r < M * N) {
           const int i = r / N;
           const int off = r % N;
-          const int vec_idx = (i * 2 + parity) * ghostVolumeCB[dim] + x_cb;
-          float_off = static_cast<unsigned int>(vec_idx * N + off);
+          const index_t vec_idx = (i * 2 + parity) * ghostVolumeCB[dim] + x_cb;
+          float_off = vec_idx * N + off;
         } else {
           const int off2 = r - M * N;
-          float_off = static_cast<unsigned int>(2 * ghostVolumeCB[dim] * M * N
-                                                + Nrem * (parity * ghostVolumeCB[dim] + x_cb) + off2);
+          float_off = 2 * ghostVolumeCB[dim] * M * N + Nrem * (parity * ghostVolumeCB[dim] + x_cb) + off2;
         }
         return float_off >> 1;
       }
@@ -1121,7 +1176,7 @@ namespace quda {
       // bit-packed fp32 gauge fields are stored as 32-bit fixed point and so require scaling
       static constexpr bool is_fixed = isFixed<Float>::value || (gauge_bitpack() && std::is_same_v<Float, float>);
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       real scale;
       real scale_inv;
       Reconstruct(const GaugeField &u) :
@@ -1234,7 +1289,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_12, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const real anisotropy;
         const real tBoundary;
         const int firstTimeSliceBound;
@@ -1321,7 +1376,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_10, ghostExchange_, phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
 
         Reconstruct(const GaugeField &) { }
 
@@ -1439,7 +1494,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_13, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const Reconstruct<18, Float, QUDA_RECONSTRUCT_12, ghostExchange_> reconstruct_12;
         const real scale;
         const real scale_inv;
@@ -1520,7 +1575,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_8, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const complex anisotropy; // imaginary value stores inverse
         const complex tBoundary;  // imaginary value stores inverse
         const int firstTimeSliceBound;
@@ -1743,7 +1798,7 @@ namespace quda {
       template <typename Float, QudaGhostExchange ghostExchange_, QudaStaggeredPhase stag_phase, bool shifted>
       struct Reconstruct<18, Float, QUDA_RECONSTRUCT_9, ghostExchange_, stag_phase, shifted> {
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         const Reconstruct<18, Float, QUDA_RECONSTRUCT_8, ghostExchange_, stag_phase, shifted> reconstruct_8;
         const real scale;
         const real scale_inv;
@@ -1852,7 +1907,7 @@ namespace quda {
         static constexpr int length = length_;
         static constexpr QudaReconstructType recon = recon_;
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         /** Whether this is an fp32 field stored in bit-packed 32-bit fixed-point format (BITPACK_GAUGE) */
         static constexpr bool bitpack = gauge_bitpack() && std::is_same_v<Float, float>;
         /** Storage type used to derive the fixed-point normalization (int32_t for bit-packed fp32) */
@@ -1886,14 +1941,16 @@ namespace quda {
         static constexpr int Nrem = reconLen - hasPhase - M * N;
         static_assert(Nrem == 0 || (Nrem > 0 && (Nrem & (Nrem - 1)) == 0), "Nrem must be a power of 2");
         store_t *gauge;
-        const index_t offset;
+        const index_t offset;      // reals per parity: needed for the phase, which is indexed in reals
+        const index_t offset_N;    // N-vectors per parity
+        const index_t offset_Nrem; // Nrem-vectors per parity
         store_t *ghost[4];
         QudaGhostExchange ghostExchange;
         int coords[QUDA_MAX_DIM];
         int_fastdiv X[QUDA_MAX_DIM];
         int R[QUDA_MAX_DIM];
         const unsigned int volumeCB;
-        int faceVolumeCB[4];
+        index_t faceVolumeCB[4];
         const index_t stride;
         const int geometry;
         const index_t phaseOffset;
@@ -2080,6 +2137,8 @@ namespace quda {
           reconstruct(u),
           gauge(gauge_ ? gauge_ : u.data<store_t *>()),
           offset(u.Bytes() / (2 * sizeof(Float))),
+          offset_N(u.Bytes() / (2 * sizeof(Float) * N)),
+          offset_Nrem(Nrem > 0 ? u.Bytes() / (2 * sizeof(Float) * (Nrem > 0 ? Nrem : 1)) : 0),
           ghostExchange(u.GhostExchange()),
           volumeCB(u.VolumeCB()),
           stride(u.Stride()),
@@ -2107,6 +2166,25 @@ namespace quda {
           if (geom() == QUDA_COARSE_GEOMETRY)
             errorQuda("This accessor does not support coarse-link fields (lacks support for bidirectional ghost zone");
 
+          {
+            // the main and remainder blocks are indexed in units of N- and Nrem-vectors respectively, and the phase
+            // (recon 9 and 13) in units of reals, using index_t.  Check that the field is small enough for this
+            const size_t half = u.Bytes() / (2 * sizeof(Float)); // reals per parity
+            // (the parity offset is held in reals, so it must fit as well)
+            size_t max_index = std::max(half, half * 2 / N);
+            if (half % N != 0) errorQuda("Parity offset %lu is not a multiple of the vector length %d", half, N);
+            if constexpr (Nrem > 0) {
+              if (half % Nrem != 0)
+                errorQuda("Parity offset %lu is not a multiple of the remainder vector length %d", half, Nrem);
+              max_index = std::max(max_index, half * 2 / Nrem);
+            }
+            if constexpr (hasPhase) max_index = std::max(max_index, half * 2);
+            if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+              errorQuda("Gauge field with %lu reals is too large for %d-bit field indexing (reconstruct %d): "
+                        "enable QUDA_64BIT_INDEXING",
+                        half * 2, static_cast<int>(8 * sizeof(index_t)), static_cast<int>(recon));
+          }
+
           if constexpr (bitpack && ((recon == QUDA_RECONSTRUCT_NO && length == 18) || recon == QUDA_RECONSTRUCT_10)) {
             if (raw_words != u.PerLinkScale())
               errorQuda("Accessor %s per-link scale, but the field %s", raw_words ? "has a" : "has no",
@@ -2123,7 +2201,65 @@ namespace quda {
                                 static_cast<store_t *>(const_cast<void *>(u.Ghost()[i].data())) :
                                 0;
             faceVolumeCB[i] = u.SurfaceCB(i) * u.Nface(); // face volume equals surface * depth
+            // the ghost zone of each direction is indexed in index_t (the extended ghost holds R layers of
+            // both faces for every geometry and parity)
+            if (u.GhostExchange() != QUDA_GHOST_EXCHANGE_NO) {
+              const size_t layers = u.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED ? 4 * u.Geometry() * u.R()[i] : 2;
+              check_ghost_index("native FloatNOrder", layers * static_cast<size_t>(faceVolumeCB[i]) * reconLen);
+            }
           }
+        }
+
+        /**
+           @brief Index of the first element of the main block of direction dir in parity parity, in units of
+           N-vectors.  Indexing in vectors rather than reals extends the range of index_t by a factor of N.  This is
+           exact since offset is a multiple of N (checked on construction) and all other terms are multiples of N
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @return Index in units of N-vectors
+         */
+        __device__ __host__ inline index_t main_index(int parity, int dir) const
+        {
+          return parity * offset_N + dir * M * stride;
+        }
+
+        /**
+           @brief Index of the first element of the remainder block of direction dir in parity parity, in units of
+           Nrem-vectors.  Nrem divides N, hence M * N / Nrem is an integer
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @return Index in units of Nrem-vectors
+         */
+        __device__ __host__ inline index_t rem_index(int parity, int dir) const
+        {
+          static_assert(Nrem > 0, "There is no remainder block");
+          return parity * offset_Nrem + (geom() * (M * N / Nrem) + dir) * stride;
+        }
+
+        /**
+           @brief Pointer to element idx (in N-vectors) of the main block: the index is index_t, the scaling to bytes
+           is done by the pointer arithmetic
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @param[in] idx Element index within the main block of this direction, in units of N-vectors
+           @return Pointer to the N-vector
+         */
+        __device__ __host__ inline const void *main_ptr(int parity, int dir, index_t idx) const
+        {
+          return reinterpret_cast<const typename VectorType<store_t, N>::type *>(gauge) + (main_index(parity, dir) + idx);
+        }
+
+        /**
+           @brief Pointer to element idx (in Nrem-vectors) of the remainder block
+           @param[in] parity Parity
+           @param[in] dir Direction (link geometry index)
+           @param[in] idx Element index within the remainder block of this direction, in units of Nrem-vectors
+           @return Pointer to the Nrem-vector
+         */
+        __device__ __host__ inline const void *rem_ptr(int parity, int dir, index_t idx) const
+        {
+          return reinterpret_cast<const typename VectorType<store_t, Nrem>::type *>(gauge)
+            + (rem_index(parity, dir) + idx);
         }
 
         __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real phase = real(1.0)) const
@@ -2133,14 +2269,14 @@ namespace quda {
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          auto vecTmp = vector_load<store_t, N>(gauge, parity * offset + dir * (M * N) * stride, i * stride + x);
+          auto vecTmp = vector_load<store_t, N>(gauge, main_index(parity, dir) + i * stride + x);
           // second do copy converting into register type with combined scaling
           load_convert_store(tmp + i * N, vecTmp);
         }
 
         // now load any remainder
         if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x);
+          auto vecTmp = vector_load<store_t, Nrem>(gauge, rem_index(parity, dir) + x);
           load_convert_store(tmp + M * N, vecTmp);
         }
 
@@ -2162,13 +2298,13 @@ namespace quda {
 #pragma unroll
         for (int i = 0; i < M; i++) {
           // first load from memory
-          auto vecTmp = vector_load<store_t, N>(gauge, parity * offset + dir * (M * N) * stride, i * stride + x);
+          auto vecTmp = vector_load<store_t, N>(gauge, main_index(parity, dir) + i * stride + x);
           copy_raw(&v[i * N], vecTmp);
         }
 
         // now load any remainder
         if constexpr (Nrem > 0) {
-          auto vecTmp = vector_load<store_t, Nrem>(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x);
+          auto vecTmp = vector_load<store_t, Nrem>(gauge, rem_index(parity, dir) + x);
           copy_raw(&v[M * N], vecTmp);
         }
 
@@ -2179,26 +2315,21 @@ namespace quda {
       {
         if constexpr (type == PrefetchType::THREAD) { // use per-thread prefetching
 #pragma unroll
-          for (int i = 0; i < M; i++)
-            prefetch_cache_line(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N));
+          for (int i = 0; i < M; i++) prefetch_cache_line(main_ptr(parity, dir, i * stride + x));
 
           // now load any remainder
-          if constexpr (Nrem > 0)
-            prefetch_cache_line(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem));
+          if constexpr (Nrem > 0) prefetch_cache_line(rem_ptr(parity, dir, x));
 
           if constexpr (loadPhase) prefetch_cache_line(gauge + (parity * offset + phaseOffset + stride * dir + x));
         } else if constexpr (type == PrefetchType::BULK) { // bulk prefetch
-          if (block_size == 0) block_size = blockDim.x;
+          if (block_size == 0) block_size = target::block_dim().x;
           if (target::is_thread_zero()) {
 #pragma unroll
             for (int i = 0; i < M; i++)
-              prefetch_cache_bulk(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N),
-                                  block_size * N * sizeof(Float));
+              prefetch_cache_bulk(main_ptr(parity, dir, i * stride + x), block_size * N * sizeof(Float));
 
             // now load any remainder
-            if constexpr (Nrem > 0)
-              prefetch_cache_bulk(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem),
-                                  block_size * Nrem * sizeof(Float));
+            if constexpr (Nrem > 0) prefetch_cache_bulk(rem_ptr(parity, dir, x), block_size * Nrem * sizeof(Float));
 
             if constexpr (loadPhase)
               prefetch_cache_bulk(gauge + (parity * offset + phaseOffset + stride * dir + x), block_size * sizeof(Float));
@@ -2213,11 +2344,11 @@ namespace quda {
         } else { // L1 prefetching
 #pragma unroll
           for (int i = 0; i < M; i++)
-            prefetch_L1_cache_line(gauge + (parity * offset + dir * (M * N) * stride + (i * stride + x) * N));
+            prefetch_L1_cache_line(main_ptr(parity, dir, i * stride + x));
 
           // now load any remainder
           if constexpr (Nrem > 0)
-            prefetch_L1_cache_line(gauge + (parity * offset + (geom() * M * N + dir * Nrem) * stride + x * Nrem));
+            prefetch_L1_cache_line(rem_ptr(parity, dir, x));
 
           if constexpr (loadPhase) prefetch_L1_cache_line(gauge + (parity * offset + phaseOffset + stride * dir + x));
 #endif
@@ -2253,7 +2384,7 @@ namespace quda {
           // first do copy converting into storage type
           save_convert_store(vecTmp, tmp + i * N);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + dir * (M * N) * stride, x + i * stride, vecTmp);
+          vector_store(gauge, main_index(parity, dir) + x + i * stride, vecTmp);
         }
 
         // now save any remainder
@@ -2261,7 +2392,7 @@ namespace quda {
           array<store_t, Nrem> vecTmp;
           save_convert_store(vecTmp, tmp + M * N);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x, vecTmp);
+          vector_store(gauge, rem_index(parity, dir) + x, vecTmp);
         }
 
         if constexpr (hasPhase) {
@@ -2277,7 +2408,7 @@ namespace quda {
           array<store_t, N> vecTmp;
           copy_raw(vecTmp, &v[i * N]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + dir * (M * N) * stride, x + i * stride, vecTmp);
+          vector_store(gauge, main_index(parity, dir) + x + i * stride, vecTmp);
         }
 
         // now save any remainder
@@ -2285,7 +2416,7 @@ namespace quda {
           array<store_t, Nrem> vecTmp;
           copy_raw(vecTmp, &v[M * N]);
           // second do vectorized copy into memory
-          vector_store(gauge, parity * offset + (geom() * M * N + dir * Nrem) * stride, x, vecTmp);
+          vector_store(gauge, rem_index(parity, dir) + x, vecTmp);
         }
 
         if constexpr (hasPhase) gauge[parity * offset + phaseOffset + dir * stride + x] = v[M * N + Nrem];
@@ -2536,16 +2667,52 @@ namespace quda {
          @brief The LegacyOrder defines the ghost zone storage and ordering for
          all non-native fields, which use the same ghost zone storage.
       */
+      /**
+         @brief Check that the largest element index used by a legacy
+         (host interface) order fits in index_t.  Errors with a
+         pointer to QUDA_64BIT_INDEXING otherwise.
+         @param[in] order Name of the order (for the error message)
+         @param[in] max_index Largest index (in elements) that the order will form
+      */
+      inline void check_legacy_index(const char *order, size_t max_index)
+      {
+        if (max_index > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+          errorQuda("Gauge field in %s order with %lu elements is too large for %d-bit field indexing: "
+                    "enable QUDA_64BIT_INDEXING",
+                    order, static_cast<unsigned long>(max_index), static_cast<int>(8 * sizeof(index_t)));
+      }
+
+      /** A link of a legacy order: used to index the field in whole links rather than in reals */
+      template <typename Float, int length> struct link_t {
+        Float v[length];
+      };
+
+      /**
+         @brief Pointer to a given link of a legacy order.  Indexing
+         in links rather than reals reduces the range needed from the
+         (32-bit) index by a factor of length, and generates the same
+         address.
+         @tparam Float Storage type
+         @tparam length Number of reals per link
+         @param[in] base Base pointer of the field
+         @param[in] link Link index
+         @return Pointer to the first real of the link
+      */
+      template <typename Float, int length> __device__ __host__ inline Float *link_ptr(Float *base, index_t link)
+      {
+        return reinterpret_cast<Float *>(reinterpret_cast<link_t<Float, length> *>(base) + link);
+      }
+
       template <typename Float, int length_> struct LegacyOrder {
         static constexpr bool is_native = false;
         static constexpr int length = length_;
         using Accessor = LegacyOrder<Float, length>;
         using store_t = Float;
         using real = typename mapper<Float>::type;
-        using complex = complex<real>;
+        using complex = quda::complex<real>;
         Float *ghost[QUDA_MAX_DIM] = {};
-        int faceVolumeCB[QUDA_MAX_DIM] = {};
-        const unsigned int volumeCB;
+        index_t faceVolumeCB[QUDA_MAX_DIM] = {};
+        const index_t volumeCB;
         const int stride;
         const int geometry;
         const int hasPhase;
@@ -2564,10 +2731,15 @@ namespace quda {
               u.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD ? (Float *)(u.Ghost()[i].data()) :
                                                              nullptr;
             faceVolumeCB[i] = u.SurfaceCB(i) * u.Nface(); // face volume equals surface * depth
+            if (u.GhostExchange() != QUDA_GHOST_EXCHANGE_NO) {
+              const size_t layers = u.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED ? 4 * u.Geometry() * u.R()[i] : 2;
+              check_ghost_index("legacy", layers * static_cast<size_t>(faceVolumeCB[i]) * length);
+            }
           }
         }
 
-        __device__ __host__ inline void loadGhost(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+        __device__ __host__ inline void loadGhost(complex v[length / 2], int x, int dir, int parity,
+                                                  real = static_cast<real>(1.0)) const
         {
           auto in = &ghost[dir][(parity * faceVolumeCB[dir] + x) * length];
           load_convert<length / 2>(v, in);
@@ -2619,26 +2791,28 @@ namespace quda {
     template <typename Float, int length> struct QDPOrder : public LegacyOrder<Float,length> {
       using Accessor = QDPOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       QDPOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), volumeCB(u.VolumeCB())
       {
+        check_legacy_index("QDP", 2 * static_cast<size_t>(u.VolumeCB()));
         if (u.Geometry() > QUDA_MAX_DIM) errorQuda("Unsupported gauge geometry %d for QDP order", u.Geometry());
         for (int i = 0; i < u.Geometry(); i++) gauge[i] = gauge_ ? ((Float **)gauge_)[i] : u.data<Float *>(i);
       }
 
-        __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
-        {
-          auto in = &gauge[dir][(parity * volumeCB + x) * length];
-          load_convert<length / 2>(v, in);
+      __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                           real = static_cast<real>(1.0)) const
+      {
+        auto in = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
+        load_convert<length / 2>(v, in);
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
       {
-        auto out = &gauge[dir][(parity * volumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge[dir], parity * volumeCB + x);
         save_convert<length / 2>(out, v);
       }
 
@@ -2667,30 +2841,44 @@ namespace quda {
     template <typename Float, int length> struct QDPJITOrder : public LegacyOrder<Float,length> {
       using Accessor = QDPJITOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge[QUDA_MAX_DIM] = {};
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       QDPJITOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), volumeCB(u.VolumeCB())
       {
+        check_legacy_index("QDPJIT", 2 * static_cast<size_t>(u.VolumeCB()));
         if (u.Geometry() > QUDA_MAX_DIM) errorQuda("Unsupported gauge geometry %d for QDPJIT order", u.Geometry());
         for (int i = 0; i < u.Geometry(); i++) gauge[i] = gauge_ ? ((Float **)gauge_)[i] : u.data<Float *>(i);
       }
 
-        __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
-        {
-          for (int i = 0; i < length / 2; i++) {
-            v[i].real((real)gauge[dir][((0 * (length / 2) + i) * 2 + parity) * volumeCB + x]);
-            v[i].imag((real)gauge[dir][((1 * (length / 2) + i) * 2 + parity) * volumeCB + x]);
-          }
+      /**
+         @brief Offset (in reals) of the start of a component plane for a given parity.
+         The field is planar, so the plane base is formed in size_t (once per
+         component) and the site index x is added to it.
+         @param[in] component Real-valued component index
+         @param[in] parity Site parity
+      */
+      __device__ __host__ inline size_t plane(int component, int parity) const
+      {
+        return (static_cast<size_t>(component) * 2 + parity) * volumeCB;
+      }
+
+      __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                           real = static_cast<real>(1.0)) const
+      {
+        for (int i = 0; i < length / 2; i++) {
+          v[i].real((real)gauge[dir][plane(0 * (length / 2) + i, parity) + x]);
+          v[i].imag((real)gauge[dir][plane(1 * (length / 2) + i, parity) + x]);
+        }
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
       {
         for (int i = 0; i < length / 2; i++) {
-          gauge[dir][((0 * (length / 2) + i) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[i].real());
-          gauge[dir][((1 * (length / 2) + i) * 2 + parity) * volumeCB + x] = store_cast<Float>(v[i].imag());
+          gauge[dir][plane(0 * (length / 2) + i, parity) + x] = store_cast<Float>(v[i].real());
+          gauge[dir][plane(1 * (length / 2) + i, parity) + x] = store_cast<Float>(v[i].imag());
         }
       }
 
@@ -2719,9 +2907,9 @@ namespace quda {
   template <typename Float, int length> struct MILCOrder : public LegacyOrder<Float,length> {
     using Accessor = MILCOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const int geometry;
     MILCOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
       LegacyOrder<Float, length>(u, ghost_),
@@ -2729,19 +2917,20 @@ namespace quda {
       volumeCB(u.VolumeCB()),
       geometry(u.Geometry())
     {
-      ;
+      check_legacy_index("MILC", 2 * static_cast<size_t>(u.VolumeCB()) * u.Geometry());
     }
 
-    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                         real = static_cast<real>(1.0)) const
     {
-      auto in = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto in = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       load_convert<length / 2>(v, in);
     }
 
     template <typename In>
     __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x, int dir, int parity) const
     {
-      auto out = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto out = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       save_convert<length / 2>(out, v);
     }
 
@@ -2781,9 +2970,9 @@ namespace quda {
   template <typename Float, int length> struct MILCSiteOrder : public LegacyOrder<Float,length> {
     using Accessor = MILCSiteOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const int geometry;
     const size_t offset;
     const size_t size;
@@ -2796,9 +2985,12 @@ namespace quda {
       size(u.SiteSize())
     {
       if ((uintptr_t)((char *)gauge + offset) % 16 != 0) { errorQuda("MILC structure has misaligned offset"); }
+      // the site index is formed in index_t, the byte offset from it in size_t
+      check_legacy_index("MILC site", 2 * static_cast<size_t>(u.VolumeCB()));
     }
 
-    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity, real = 1.0) const
+    __device__ __host__ inline void load(complex v[length / 2], int x, int dir, int parity,
+                                         real = static_cast<real>(1.0)) const
     {
       // get base pointer
       auto in = reinterpret_cast<const Float *>(reinterpret_cast<const char *>(gauge) + (parity * volumeCB + x) * size
@@ -2841,9 +3033,9 @@ namespace quda {
   template <typename Float, int length> struct CPSOrder : LegacyOrder<Float,length> {
     using Accessor = CPSOrder<Float, length>;
     using real = typename mapper<Float>::type;
-    using complex = complex<real>;
+    using complex = quda::complex<real>;
     Float *gauge;
-    const unsigned int volumeCB;
+    const index_t volumeCB;
     const real anisotropy;
     const real anisotropy_inv;
     static constexpr int Nc = 3;
@@ -2857,12 +3049,13 @@ namespace quda {
       geometry(u.Geometry())
     {
       if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
+      check_legacy_index("CPS", 2 * static_cast<size_t>(u.VolumeCB()) * u.Geometry());
     }
 
     // we need to transpose and scale for CPS ordering
     __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, Float = 1.0) const
     {
-      auto in = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto in = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       complex v_[9];
       load_convert<length / 2>(v_, in);
 
@@ -2874,7 +3067,7 @@ namespace quda {
     template <typename In>
     __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
     {
-      auto out = &gauge[((parity * volumeCB + x) * geometry + dir) * length];
+      auto out = link_ptr<Float, length>(gauge, (parity * volumeCB + x) * geometry + dir);
       quda::complex<In> v_[9];
       for (int i=0; i<Nc; i++) {
         for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i] * static_cast<In>(anisotropy); }
@@ -2911,24 +3104,26 @@ namespace quda {
     template <typename Float, int length> struct BQCDOrder : LegacyOrder<Float,length> {
       using Accessor = BQCDOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
-      unsigned int exVolumeCB; // extended checkerboard volume
+      const index_t volumeCB;
+      index_t exVolumeCB; // extended checkerboard volume
       static constexpr int Nc = 3;
       BQCDOrder(const GaugeField &u, Float *gauge_ = 0, Float **ghost_ = 0) :
         LegacyOrder<Float, length>(u, ghost_), gauge(gauge_ ? gauge_ : u.data<Float *>()), volumeCB(u.VolumeCB())
       {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
         // compute volumeCB + halo region
-        exVolumeCB = u.X()[0]/2 + 2;
-	for (int i=1; i<4; i++) exVolumeCB *= u.X()[i] + 2;
+        size_t exVolume = u.X()[0] / 2 + 2;
+        for (int i = 1; i < 4; i++) exVolume *= u.X()[i] + 2;
+        check_legacy_index("BQCD", 2 * static_cast<size_t>(u.Geometry()) * exVolume);
+        exVolumeCB = exVolume;
       }
 
       // we need to transpose for BQCD ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
-        auto in = &gauge[((dir * 2 + parity) * exVolumeCB + x) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + x);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -2940,7 +3135,7 @@ namespace quda {
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
-        auto out = &gauge[((dir * 2 + parity) * exVolumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + x);
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
           for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i]; }
@@ -2974,9 +3169,9 @@ namespace quda {
     template <typename Float, int length> struct TIFROrder : LegacyOrder<Float,length> {
       using Accessor = TIFROrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
+      const index_t volumeCB;
       static constexpr int Nc = 3;
       const real scale;
       const real scale_inv;
@@ -2988,12 +3183,13 @@ namespace quda {
         scale_inv(static_cast<real>(1.0) / scale)
       {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
+        check_legacy_index("TIFR", 2 * static_cast<size_t>(u.Geometry()) * u.VolumeCB());
       }
 
       // we need to transpose for TIFR ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
-        auto in = &gauge[((dir * 2 + parity) * volumeCB + x) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * volumeCB + x);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -3005,7 +3201,7 @@ namespace quda {
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
-        auto out = &gauge[((dir * 2 + parity) * volumeCB + x) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * volumeCB + x);
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
           for (int j = 0; j < Nc; j++) { v_[i * Nc + j] = v[j * Nc + i] * static_cast<In>(scale); }
@@ -3039,10 +3235,10 @@ namespace quda {
     template <typename Float, int length> struct TIFRPaddedOrder : LegacyOrder<Float,length> {
       using Accessor = TIFRPaddedOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
       Float *gauge;
-      const unsigned int volumeCB;
-      int exVolumeCB;
+      const index_t volumeCB;
+      index_t exVolumeCB;
       static constexpr int Nc = 3;
       const real scale;
       const real scale_inv;
@@ -3061,8 +3257,11 @@ namespace quda {
         if constexpr (length != 18) errorQuda("Gauge length %d not supported", length);
 
         // exVolumeCB is the padded checkboard volume
-        for (int i=0; i<4; i++) exVolumeCB *= exDim[i];
-	exVolumeCB /= 2;
+        size_t exVolume = 1;
+        for (int i = 0; i < 4; i++) exVolume *= exDim[i];
+        exVolume /= 2;
+        check_legacy_index("TIFR padded", 2 * static_cast<size_t>(u.Geometry()) * exVolume);
+        exVolumeCB = exVolume;
       }
 
       /**
@@ -3080,10 +3279,10 @@ namespace quda {
       }
 
       // we need to transpose for TIFR ordering
-      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = 1.0) const
+      __device__ __host__ inline void load(complex v[9], int x, int dir, int parity, real = static_cast<real>(1.0)) const
       {
         int y = getPaddedIndex(x, parity);
-        auto in = &gauge[((dir * 2 + parity) * exVolumeCB + y) * length];
+        auto in = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + y);
         complex v_[9];
         load_convert<9>(v_, in);
 
@@ -3096,7 +3295,7 @@ namespace quda {
       __device__ __host__ inline void save(const quda::complex<In> v[9], int x, int dir, int parity) const
       {
         int y = getPaddedIndex(x, parity);
-        auto out = &gauge[((dir * 2 + parity) * exVolumeCB + y) * length];
+        auto out = link_ptr<Float, length>(gauge, (dir * 2 + parity) * exVolumeCB + y);
 
         quda::complex<In> v_[9];
         for (int i = 0; i < Nc; i++) {
@@ -3131,7 +3330,7 @@ namespace quda {
 
       using Accessor = OpenQCDOrder<Float, length>;
       using real = typename mapper<Float>::type;
-      using complex = complex<real>;
+      using complex = quda::complex<real>;
 
       Float *gauge;
       const int volumeCB;
@@ -3149,10 +3348,12 @@ namespace quda {
         nproc {comm_dim(3), comm_dim(0), comm_dim(1), comm_dim(2)} // txyz
       {
         if constexpr (length != 18) { errorQuda("Gauge field length %d not supported", length); }
+        // offsets cover 4 links per local site plus the boundary links
+        check_legacy_index("OpenQCD", 4 * static_cast<size_t>(openqcd::vol(L)) + openqcd::bndry(L, nproc));
       }
 
       /**
-       * @brief      Obtains the offset in Floats from the openQCD base pointer
+       * @brief      Obtains the offset in links from the openQCD base pointer
        *             to the gauge fields.
        *
        * @param[in]  x_cb    Checkerboard index coming from quda
@@ -3161,7 +3362,7 @@ namespace quda {
        *
        * @return     The offset.
        */
-      __device__ __host__ inline int getGaugeOffset(int x_cb, int dir, int parity) const
+      __device__ __host__ inline index_t getGaugeOffset(int x_cb, int dir, int parity) const
       {
         int quda_x[4], x[4];
         getCoords(quda_x, x_cb, dim, parity); // x_quda = quda local lattice coordinates
@@ -3184,19 +3385,19 @@ namespace quda {
           ofs = 8 * (ix - volume / 2) + 2 * mu;
         }
 
-        return ofs * length;
+        return static_cast<index_t>(ofs);
       }
 
       __device__ __host__ inline void load(complex v[length / 2], int x_cb, int dir, int parity, Float = 1.0) const
       {
-        auto in = &gauge[getGaugeOffset(x_cb, dir, parity)];
+        auto in = link_ptr<Float, length>(gauge, getGaugeOffset(x_cb, dir, parity));
         load_convert<length / 2>(v, in);
       }
 
       template <typename In>
       __device__ __host__ inline void save(const quda::complex<In> v[length / 2], int x_cb, int dir, int parity) const
       {
-        auto out = &gauge[getGaugeOffset(x_cb, dir, parity)];
+        auto out = link_ptr<Float, length>(gauge, getGaugeOffset(x_cb, dir, parity));
         save_convert<length / 2>(out, v);
       }
 

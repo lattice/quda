@@ -26,7 +26,7 @@ namespace quda {
     static constexpr int size = Nc * Ns;
     complex<Float> data[size] = {};
 
-    __device__ __host__ inline ColorSpinor<Float, Nc, Ns>()
+    __device__ __host__ inline ColorSpinor()
     {
 #pragma unroll
       for (int i = 0; i < size; i++) { data[i] = 0; }
@@ -62,14 +62,13 @@ namespace quda {
         return *this;
       }
 
-      template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_wrapper<T, S> &s);
+      template <typename T, typename S> __device__ __host__ inline ColorSpinor(const colorspinor_wrapper<T, S> &s);
 
       template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_wrapper<T, S> &s);
 
-      template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_ghost_wrapper<T, S> &s);
+      template <typename T, typename S>
+      __device__ __host__ inline ColorSpinor(const colorspinor_ghost_wrapper<T, S> &s);
 
       template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_ghost_wrapper<T, S> &s);
@@ -126,7 +125,7 @@ namespace quda {
       static constexpr int size = Nc * Ns;
       complex<Float> data[size] = {};
 
-      __device__ __host__ inline ColorSpinor<Float, Nc, 4>()
+      __device__ __host__ inline ColorSpinor()
       {
 #pragma unroll
       for (int i = 0; i < size; i++) { data[i] = 0; }
@@ -587,14 +586,12 @@ namespace quda {
      */
     __device__ __host__ inline const complex<Float>& operator()(int idx) const { return data[idx]; }
 
-    template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_wrapper<T, S> &s);
+    template <typename T, typename S> __device__ __host__ inline ColorSpinor(const colorspinor_wrapper<T, S> &s);
 
     template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_wrapper<T, S> &s);
 
-    template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_ghost_wrapper<T, S> &s);
+    template <typename T, typename S> __device__ __host__ inline ColorSpinor(const colorspinor_ghost_wrapper<T, S> &s);
 
     template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_ghost_wrapper<T, S> &s);
@@ -650,7 +647,8 @@ namespace quda {
     static constexpr int size = Ns * Nc;
     complex<Float> data[size] = {};
 
-    __device__ __host__ inline ColorSpinor<Float, Nc, 2>() {
+    __device__ __host__ inline ColorSpinor()
+    {
 #pragma unroll
       for (int i = 0; i < size; i++) { data[i] = 0; }
     }
@@ -840,14 +838,12 @@ namespace quda {
      */
     __device__ __host__ inline const complex<Float>& operator()(int idx) const { return data[idx]; }
 
-    template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_wrapper<T, S> &s);
+    template <typename T, typename S> __device__ __host__ inline ColorSpinor(const colorspinor_wrapper<T, S> &s);
 
     template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_wrapper<T, S> &s);
 
-    template<typename T, typename S>
-      __device__ __host__ inline ColorSpinor<Float, Nc, Ns>(const colorspinor_ghost_wrapper<T, S> &s);
+    template <typename T, typename S> __device__ __host__ inline ColorSpinor(const colorspinor_ghost_wrapper<T, S> &s);
 
     template<typename T, typename S>
       __device__ __host__ inline void operator=(const colorspinor_ghost_wrapper<T, S> &s);
