@@ -1708,6 +1708,25 @@ extern "C" {
                             QudaGaugeParam* param);
 
   /**
+   * Compute the fermion force for the HISQ quark action and integrate
+   * the momentum, as computeHISQForceQuda does, with W and V the
+   * resident HISQ auxiliary links built by computeHisqAuxResidentQuda
+   * and U the resident gauge field.  W is used in the reconstruct it
+   * was built in; param->reconstruct sets the reconstruct of U.
+   * @param momentum   The momentum field we are integrating
+   * @param dt         The stepsize used to integrate the momentum
+   * @param coeffs     Path coefficients (fat7_coeff and level2_coeff are
+   *                   used); fat7_coeff must be those V and W were built with
+   * @param quark      The input fermion fields
+   * @param num        The number of quark fields
+   * @param num_naik   The number of naik contributions
+   * @param coeff      The coefficients multiplying the fermion fields in the outer product
+   * @param param      The field parameters
+   */
+  void computeHISQForceResidentQuda(void *momentum, double dt, const QudaHisqCoeffs *coeffs, void **quark, int num,
+                                    int num_naik, double **coeff, QudaGaugeParam *param);
+
+  /**
      @brief Generate Gaussian distributed fields and store in the
      resident gauge field. We create a Gaussian-distributed su(n)
      field and exponentiate it, e.g., U = exp(sigma * H), where H is

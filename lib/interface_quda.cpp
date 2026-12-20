@@ -4816,6 +4816,85 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   for (int i=0; i<nvector; i++) delete X[i];
 }
 
+/**
+   @brief The parameters the HISQ force needs from a force call's gauge parameters: the links'
+   lattice and precision, with the metadata of the links it reads
+ */
+static GaugeFieldParam hisqForceParam(const QudaGaugeParam &gParam)
+{
+  QudaGaugeParam p = gParam;
+  p.reconstruct = QUDA_RECONSTRUCT_NO;
+  p.type = QUDA_GENERAL_LINKS;
+  p.t_boundary = QUDA_ANTI_PERIODIC_T;
+  p.staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
+  p.staggered_phase_applied = true;
+  p.gauge_fix = QUDA_GAUGE_FIXED_NO;
+  GaugeFieldParam param(p);
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  param.create = QUDA_REFERENCE_FIELD_CREATE;
+  param.link_type = QUDA_GENERAL_LINKS;
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  return param;
+}
+
+/**
+   @brief Load the HISQ force's quark fields from the host
+ */
+static fermion_force::HisqForceQuarkLoader hisqForceHostQuarks(void **fermion)
+{
+  return [fermion](int i, const ColorSpinorParam &param) {
+    ColorSpinorParam hParam(param);
+    hParam.location = QUDA_CPU_FIELD_LOCATION;
+    hParam.create = QUDA_REFERENCE_FIELD_CREATE;
+    hParam.fieldOrder = QUDA_SPACE_COLOR_SPIN_FIELD_ORDER;
+    hParam.v = fermion[i];
+    ColorSpinorField host(hParam);
+
+    ColorSpinorField device(param);
+    device = host;
+    return device;
+  };
+}
+
+/**
+   @brief Add the HISQ force times dt to the momentum, keeping or returning the momentum as gParam
+   asks
+ */
+static void updateHisqMomentum(void *milc_momentum, double dt, GaugeField &force, const QudaGaugeParam &gParam)
+{
+  GaugeFieldParam param(gParam);
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  param.create = QUDA_REFERENCE_FIELD_CREATE;
+  param.link_type = QUDA_ASQTAD_MOM_LINKS;
+  param.reconstruct = QUDA_RECONSTRUCT_10;
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  param.gauge = milc_momentum;
+  GaugeField cpuMom = (!gParam.use_resident_mom) ? GaugeField(param) : GaugeField();
+
+  param.location = QUDA_CUDA_FIELD_LOCATION;
+  param.create = QUDA_ZERO_FIELD_CREATE;
+  param.setPrecision(param.Precision(), true);
+
+  if (gParam.use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
+  GaugeField mom = gParam.use_resident_mom ? momResident.create_alias() : GaugeField(param);
+  updateMomentum(mom, dt, force, "hisq");
+
+  // Close the paths, make anti-hermitian, and store in compressed format
+  if (gParam.return_result_mom) cpuMom.copy(mom);
+
+  if (gParam.make_resident_mom && !gParam.use_resident_mom)
+    std::exchange(momResident, mom);
+  else if (!gParam.make_resident_mom)
+    momResident = GaugeField();
+}
+
+static std::vector<std::array<double, 2>> hisqForceCoeffs(double **coeff, int num_terms, int num_naik_terms)
+{
+  std::vector<std::array<double, 2>> c(num_terms + num_naik_terms);
+  for (size_t i = 0; i < c.size(); i++) c[i] = {coeff[i][0], coeff[i][1]};
+  return c;
+}
+
 void computeHISQForceQuda(void* const milc_momentum,
                           double dt,
                           const double level2_coeff[6],
@@ -4832,268 +4911,94 @@ void computeHISQForceQuda(void* const milc_momentum,
   auto profile = pushProfile(profileHISQForce);
   checkGaugeParam(gParam);
 
-  using namespace quda;
-  using namespace quda::fermion_force;
+  auto param = hisqForceParam(*gParam);
 
-  {
-    // default settings for the unitarization
-    const double unitarize_eps = 1e-14;
-    const double hisq_force_filter = 5e-5;
-    const double max_det_error = 1e-10;
-    const bool   allow_svd = true;
-    const bool   svd_only = false;
-    const double svd_rel_err = 1e-8;
-    const double svd_abs_err = 1e-8;
+  // the links are copied from the host fields they are given in
+  auto load_link = [&](fermion_force::HisqForceLink link, const GaugeFieldParam &device_param) {
+    GaugeFieldParam hParam(param);
+    hParam.gauge = const_cast<void *>(link == fermion_force::HisqForceLink::W ? w_link :
+                                        link == fermion_force::HisqForceLink::V ? v_link :
+                                                                                  u_link);
+    GaugeField host(hParam);
 
-    setUnitarizeForceConstants(unitarize_eps, hisq_force_filter, max_det_error, allow_svd, svd_only, svd_rel_err, svd_abs_err);
-  }
+    GaugeField device(device_param);
+    device.copy(host);
+    device.exchangeExtendedGhost(device.R(), profileHISQForce);
+    return device;
+  };
 
-  // Save input reconstruct type (applied to W and U fields) and set
-  // the reconstruct type to QUDA_RECONSTRUCT_NO
-  QudaReconstructType cuda_link_recon = gParam->reconstruct;
-  gParam->reconstruct = QUDA_RECONSTRUCT_NO;
+  auto force = fermion_force::computeHisqForce(param, level2_coeff, fat7_coeff, num_terms, num_naik_terms,
+                                               hisqForceCoeffs(coeff, num_terms, num_naik_terms), gParam->reconstruct,
+                                               hisqForceHostQuarks(fermion), load_link);
 
-  // Create a copy of the setup for the gauge links
-  QudaGaugeParam gParam_field;
-  memcpy(&gParam_field, gParam, sizeof(QudaGaugeParam));
+  updateHisqMomentum(milc_momentum, dt, force, *gParam);
+}
 
-  // Check reconstruct
-  if (cuda_link_recon == QUDA_RECONSTRUCT_9) {
-    warningQuda("Attempting to use recon 9 for HISQ force. Resetting to 13...");
-    cuda_link_recon = QUDA_RECONSTRUCT_13;
-  }
+void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const QudaHisqCoeffs *coeffs, void **fermion,
+                                  int num_terms, int num_naik_terms, double **coeff, QudaGaugeParam *gParam)
+{
+  auto profile = pushProfile(profileHISQForce);
+  checkGaugeParam(gParam);
 
-  if (cuda_link_recon != QUDA_RECONSTRUCT_NO && cuda_link_recon != QUDA_RECONSTRUCT_13)
-    errorQuda("Invalid reconstruct %d", cuda_link_recon);
+  if (!gaugePrecise) errorQuda("No resident gauge field");
+  std::vector<double> fat7(coeffs->fat7_coeff, coeffs->fat7_coeff + 6);
+  if (!residentHisqAuxCurrent(fat7))
+    errorQuda("HISQ auxiliary links were not built from the current resident gauge field with these coefficients");
+  if (!gaugePrecise->StaggeredPhaseApplied())
+    errorQuda("Resident gauge field does not carry the staggered phases the HISQ force expects");
 
-  logQuda(QUDA_VERBOSE, "Reconstruct type for HISQ force: %d\n", cuda_link_recon);
+  // Use a resident link as it is when its layout is the force's, otherwise copy it into the
+  // force's layout, keeping its reconstruct
+  auto resident = [](const GaugeField &link, const GaugeFieldParam &param) {
+    bool same = link.Precision() == param.Precision();
+    for (int d = 0; d < 4; d++) same = same && link.X()[d] == param.x[d] && link.R()[d] == param.r[d];
+    if (same) return const_cast<GaugeField &>(link).create_alias();
 
-  // create the device outer-product field
-  GaugeFieldParam oParam(*gParam);
-  oParam.location = QUDA_CUDA_FIELD_LOCATION;
-  oParam.nFace = 0;
-  oParam.create = QUDA_ZERO_FIELD_CREATE;
-  oParam.link_type = QUDA_GENERAL_LINKS;
-  oParam.reconstruct = QUDA_RECONSTRUCT_NO;
-  oParam.setPrecision(gParam->cpu_prec, true);
-  oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    GaugeFieldParam lParam(param);
+    lParam.reconstruct = link.Reconstruct();
+    lParam.nFace = link.Nface();
+    lParam.anisotropy = link.Anisotropy();
+    lParam.tadpole = link.Tadpole();
+    lParam.setPrecision(param.Precision(), true);
+    GaugeField field(lParam);
+    field.copy(link);
+    field.exchangeExtendedGhost(field.R(), profileHISQForce);
+    return field;
+  };
 
-  GaugeField stapleOprod(oParam);
-  GaugeField oneLinkOprod(oParam);
-  GaugeField naikOprod(oParam);
+  auto load_link = [&](fermion_force::HisqForceLink link, const GaugeFieldParam &param) {
+    switch (link) {
+    case fermion_force::HisqForceLink::W: return resident(hisqAuxW, param);
+    case fermion_force::HisqForceLink::V: return resident(hisqAuxV, param);
+    case fermion_force::HisqForceLink::U: {
+      // U is copied from the resident gauge field, which holds the same data as the host field the
+      // force is otherwise given, read with that field's metadata
+      GaugeFieldParam aParam(*gaugePrecise);
+      aParam.link_type = param.link_type;
+      aParam.t_boundary = param.t_boundary;
+      aParam.staggeredPhaseType = param.staggeredPhaseType;
+      aParam.staggeredPhaseApplied = param.staggeredPhaseApplied;
+      aParam.fixed = param.fixed;
+      aParam.nFace = param.nFace;
+      aParam.anisotropy = param.anisotropy;
+      aParam.tadpole = param.tadpole;
+      GaugeField u_alias = gaugePrecise->create_alias(aParam);
 
-  double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
-  // You have to look at the MILC routine to understand the following
-  // Basically, I have already absorbed the one-link coefficient
-
-  { // do outer-product computation
-    ColorSpinorParam qParam;
-    qParam.nColor = 3;
-    qParam.nSpin = 1;
-    qParam.siteSubset = QUDA_FULL_SITE_SUBSET;
-    qParam.siteOrder = QUDA_EVEN_ODD_SITE_ORDER;
-    qParam.nDim = 4;
-    qParam.pc_type = QUDA_4D_PC;
-    qParam.setPrecision(oParam.Precision(), oParam.Precision(), true);
-    qParam.pad = 0;
-    for (int dir=0; dir<4; ++dir) qParam.x[dir] = oParam.x[dir];
-
-    // create the device quark field
-    qParam.create = QUDA_NULL_FIELD_CREATE;
-    qParam.location = QUDA_CUDA_FIELD_LOCATION;
-    ColorSpinorField cudaQuark(qParam);
-
-    // create the host quark field
-    qParam.location = QUDA_CPU_FIELD_LOCATION;
-    qParam.create = QUDA_REFERENCE_FIELD_CREATE;
-    qParam.fieldOrder = QUDA_SPACE_COLOR_SPIN_FIELD_ORDER;
-    qParam.v = fermion[0];
-
-    { // regular terms
-      GaugeField *oprod[2] = {&stapleOprod, &naikOprod};
-
-      // loop over different quark fields
-      for (int i = 0; i < num_terms; ++i) {
-
-        // Wrap the MILC quark field
-        qParam.v = fermion[i];
-        ColorSpinorField cpuQuark(qParam); // create host quark field
-
-        cudaQuark = cpuQuark;
-        computeStaggeredOprod(oprod, cudaQuark, coeff[i], 3);
-      }
+      GaugeField u(param);
+      u.copy(u_alias);
+      u.exchangeExtendedGhost(u.R(), profileHISQForce);
+      return u;
     }
-
-    { // naik terms
-      oneLinkOprod.copy(stapleOprod, level2_coeff[0]);
-      GaugeField *oprod[2] = {&oneLinkOprod, &naikOprod};
-
-      // loop over different quark fields
-      for (int i = 0; i < num_naik_terms; ++i) {
-
-        // Wrap the MILC quark field
-        qParam.v = fermion[i + num_terms - num_naik_terms];
-        ColorSpinorField cpuQuark(qParam); // create host quark field
-
-        cudaQuark = cpuQuark;
-        computeStaggeredOprod(oprod, cudaQuark, coeff[i + num_terms], 3);
-      }
     }
-  }
+    return GaugeField();
+  };
 
-  // Copy outer product fields into input force fields
-  oParam.create = QUDA_NULL_FIELD_CREATE;
-  oParam.nFace = 1;
-  oParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  lat_dim_t R = {2 * comm_dim_partitioned(0), 2 * comm_dim_partitioned(1), 2 * comm_dim_partitioned(2),
-                 2 * comm_dim_partitioned(3)};
-  for (int dir = 0; dir < 4; ++dir) {
-    oParam.x[dir] += 2 * R[dir];
-    oParam.r[dir] = R[dir];
-  }
+  auto force = fermion_force::computeHisqForce(hisqForceParam(*gParam), coeffs->level2_coeff, coeffs->fat7_coeff,
+                                               num_terms, num_naik_terms,
+                                               hisqForceCoeffs(coeff, num_terms, num_naik_terms), gParam->reconstruct,
+                                               hisqForceHostQuarks(fermion), load_link);
 
-  GaugeField cudaInForce(oParam);
-  copyExtendedGauge(cudaInForce, stapleOprod, QUDA_CUDA_FIELD_LOCATION);
-  stapleOprod = GaugeField();
-
-  GaugeField cudaOutForce(oParam);
-  copyExtendedGauge(cudaOutForce, oneLinkOprod, QUDA_CUDA_FIELD_LOCATION);
-  oneLinkOprod = GaugeField();
-
-  // Create CPU momentum fields, prepare GPU momentum param
-  GaugeFieldParam param(*gParam);
-  param.location = QUDA_CPU_FIELD_LOCATION;
-  param.create = QUDA_REFERENCE_FIELD_CREATE;
-  param.link_type = QUDA_ASQTAD_MOM_LINKS;
-  param.reconstruct = QUDA_RECONSTRUCT_10;
-  param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-  param.gauge = milc_momentum;
-  GaugeField cpuMom = (!gParam->use_resident_mom) ? GaugeField(param) : GaugeField();
-
-  param.location = QUDA_CUDA_FIELD_LOCATION;
-  param.create = QUDA_ZERO_FIELD_CREATE;
-  param.setPrecision(param.Precision(), true);
-  GaugeFieldParam momParam(param);
-
-  // Create CPU W, V, and U fields
-  gParam_field.type = QUDA_GENERAL_LINKS;
-  gParam_field.t_boundary = QUDA_ANTI_PERIODIC_T;
-  gParam_field.staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
-  gParam_field.staggered_phase_applied = true;
-  gParam_field.gauge_fix = QUDA_GAUGE_FIXED_NO;
-
-  GaugeFieldParam wParam(gParam_field);
-  wParam.location = QUDA_CPU_FIELD_LOCATION;
-  wParam.create = QUDA_REFERENCE_FIELD_CREATE;
-  wParam.link_type = QUDA_GENERAL_LINKS;
-  wParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-  wParam.gauge = (void *)w_link;
-  GaugeField cpuWLink(wParam);
-
-  GaugeFieldParam vParam(wParam);
-  vParam.gauge = (void *)v_link;
-  GaugeField cpuVLink(vParam);
-
-  GaugeFieldParam uParam(vParam);
-  uParam.gauge = (void *)u_link;
-  GaugeField cpuULink(uParam);
-
-  // Load the W field, which contains U(3) matrices, to the device
-  wParam = GaugeFieldParam(gParam_field);
-  for (int dir = 0; dir < 4; dir++) {
-    wParam.x[dir] += 2 * R[dir];
-    wParam.r[dir] = R[dir];
-  }
-  wParam.location = QUDA_CUDA_FIELD_LOCATION;
-  wParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  wParam.reconstruct = cuda_link_recon;
-  wParam.create = QUDA_NULL_FIELD_CREATE;
-  wParam.setPrecision(gParam->cpu_prec, true);
-
-  GaugeField cudaWLink(wParam);
-
-  cudaWLink.copy(cpuWLink);
-
-  cudaWLink.exchangeExtendedGhost(cudaWLink.R(), profileHISQForce);
-
-  cudaInForce.exchangeExtendedGhost(R, profileHISQForce);
-  cudaWLink.exchangeExtendedGhost(cudaWLink.R(), profileHISQForce);
-  cudaOutForce.exchangeExtendedGhost(R, profileHISQForce);
-
-  // Compute level two term
-  hisqStaplesForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff);
-
-  // Load naik outer product
-  copyExtendedGauge(cudaInForce, naikOprod, QUDA_CUDA_FIELD_LOCATION);
-  cudaInForce.exchangeExtendedGhost(cudaWLink.R(), profileHISQForce);
-  naikOprod = GaugeField();
-
-  // Compute Naik three-link term contribution
-  hisqLongLinkForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff[1]);
-
-  cudaOutForce.exchangeExtendedGhost(R, profileHISQForce);
-
-  // Load the V field, which contains general matrices, to the device
-  cudaWLink = GaugeField();
-
-  for (int dir = 0; dir < 4; ++dir) {
-    vParam.x[dir] += 2 * R[dir];
-    vParam.r[dir] = R[dir];
-  }
-  vParam.location = QUDA_CUDA_FIELD_LOCATION;
-  vParam.link_type = QUDA_GENERAL_LINKS;
-  vParam.reconstruct = QUDA_RECONSTRUCT_NO;
-  vParam.create = QUDA_NULL_FIELD_CREATE;
-  vParam.setPrecision(gParam->cpu_prec, true);
-  vParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  GaugeField cudaVLink(vParam);
-
-  cudaVLink.copy(cpuVLink);
-  cudaVLink.exchangeExtendedGhost(cudaVLink.R(), profileHISQForce);
-
-  *num_failures_h = 0;
-  unitarizeForce(cudaInForce, cudaOutForce, cudaVLink, num_failures_d);
-
-  if (*num_failures_h>0) errorQuda("Error in the unitarization component of the hisq fermion force: %d failures\n", *num_failures_h);
-
-  // Load the U field, which contains U(3) matrices, to the device
-  // TODO: in theory these should just be SU(3) matrices with MILC phases?
-  cudaVLink = GaugeField();
-
-  for (int dir = 0; dir < 4; ++dir) {
-    uParam.x[dir] += 2 * R[dir];
-    uParam.r[dir] = R[dir];
-  }
-  uParam.location = QUDA_CUDA_FIELD_LOCATION;
-  uParam.link_type = QUDA_GENERAL_LINKS;
-  uParam.reconstruct = cuda_link_recon;
-  uParam.create = QUDA_NULL_FIELD_CREATE;
-  uParam.setPrecision(gParam->cpu_prec, true);
-  uParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  GaugeField cudaULink(uParam);
-
-  cudaULink.copy(cpuULink);
-  cudaULink.exchangeExtendedGhost(cudaULink.R(), profileHISQForce);
-
-  // Compute Fat7-staple term
-  cudaOutForce.zero();
-  hisqStaplesForce(cudaOutForce, cudaInForce, cudaULink, fat7_coeff);
-
-  cudaInForce = GaugeField();
-
-  hisqCompleteForce(cudaOutForce, cudaULink);
-
-  if (gParam->use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
-  GaugeField mom = gParam->use_resident_mom ? momResident.create_alias() : GaugeField(momParam);
-  updateMomentum(mom, dt, cudaOutForce, "hisq");
-
-  // Close the paths, make anti-hermitian, and store in compressed format
-  if (gParam->return_result_mom) cpuMom.copy(mom);
-
-  if (gParam->make_resident_mom && !gParam->use_resident_mom)
-    std::exchange(momResident, mom);
-  else if (!gParam->make_resident_mom)
-    momResident = GaugeField();
+  updateHisqMomentum(milc_momentum, dt, force, *gParam);
 }
 
 void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double *coeff, double kappa2, double ck,

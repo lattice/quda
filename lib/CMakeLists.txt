@@ -92,7 +92,7 @@ set (QUDA_OBJS
   copy_gauge.cpp copy_gauge_offset.cpp copy_clover.cu
   copy_color_spinor_offset.cpp copy_clover_offset.cu
   staggered_oprod.cu clover_trace_quda.cu
-  hisq_paths_force.cpp
+  hisq_paths_force.cpp hisq_force.cpp
   unitarize_force_quda.cu unitarize_links_quda.cu milc_interface.cpp milc_interface_internal.cpp
   tune.cpp
   device_vector.cu

@@ -3,7 +3,8 @@
 // and long links in every precision.  With W uncompressed and no Naik correction the two paths run
 // the same kernels on the same data, so they must agree bitwise.  With W in recon 13 or a Naik
 // correction (built here as one coefficient set instead of the host's fn0 + epsilon * fn_deps) they
-// agree to rounding.
+// agree to rounding.  Also checks the HISQ fermion force from the resident links against the force
+// from host links, which must agree bitwise.
 
 #include <cstring>
 #include <vector>
@@ -258,6 +259,111 @@ INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentLinkTest,
                                             ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9),
                                             ::testing::Values(0.0, -0.1)),
                          getName);
+
+// HISQ fermion force: host links (V and W returned by computeKSLinkQuda, U from the host) against the
+// resident links (V and W from computeHisqAuxResidentQuda, U the resident gauge field).  Both paths
+// read the same data in the same layouts, so the momenta must agree bitwise.
+static const int num_terms = 3;
+static const int num_naik_terms = 1;
+
+static std::vector<std::vector<double>> makeQuarks()
+{
+  std::vector<std::vector<double>> quarks(num_terms, std::vector<double>(V * stag_spinor_site_size));
+  for (int i = 0; i < num_terms; i++)
+    for (size_t j = 0; j < quarks[i].size(); j++)
+      quarks[i][j] = 2.0 * rand() / RAND_MAX - 1.0 + 0.001 * (comm_rank() + 1) * (i + 1);
+  return quarks;
+}
+
+static QudaGaugeParam forceParam(QudaReconstructType recon)
+{
+  QudaGaugeParam p = gauge_param;
+  p.type = QUDA_GENERAL_LINKS;
+  p.cpu_prec = p.cuda_prec = QUDA_DOUBLE_PRECISION;
+  p.reconstruct = recon;
+  p.gauge_order = QUDA_MILC_GAUGE_ORDER;
+  p.use_resident_mom = false;
+  p.make_resident_mom = false;
+  p.return_result_mom = true;
+  return p;
+}
+
+static std::vector<double> hostForce(QudaReconstructType recon, std::vector<std::vector<double>> &quarks,
+                                     double **coeff)
+{
+  std::vector<double> v(4 * V * gauge_site_size), w(v.size()), mom(4 * V * mom_site_size, 0.0);
+  QudaGaugeParam p = gauge_param;
+  p.type = QUDA_GENERAL_LINKS;
+  computeKSLinkQuda(v.data(), nullptr, w.data(), milc_sitelink, coeffs.fat7_coeff, &p);
+
+  void *fermion[num_terms];
+  for (int i = 0; i < num_terms; i++) fermion[i] = quarks[i].data();
+  QudaGaugeParam f = forceParam(recon);
+  computeHISQForceQuda(mom.data(), 0.37, coeffs.level2_coeff, coeffs.fat7_coeff, w.data(), v.data(), milc_sitelink,
+                       fermion, num_terms, num_naik_terms, coeff, &f);
+  return mom;
+}
+
+static std::vector<double> residentForce(QudaReconstructType recon, std::vector<std::vector<double>> &quarks,
+                                         double **coeff)
+{
+  QudaGaugeParam u_param = gauge_param;
+  u_param.type = QUDA_WILSON_LINKS;
+  u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
+  u_param.staggered_phase_applied = 1;
+  u_param.reconstruct = u_param.reconstruct_sloppy = u_param.reconstruct_precondition = QUDA_RECONSTRUCT_NO;
+  u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
+  u_param.cuda_prec_sloppy = u_param.cuda_prec_precondition = QUDA_DOUBLE_PRECISION;
+  u_param.cuda_prec_refinement_sloppy = u_param.cuda_prec_eigensolver = QUDA_DOUBLE_PRECISION;
+  loadGaugeQuda(milc_sitelink, &u_param);
+
+  QudaGaugeParam aux_param = gauge_param;
+  aux_param.reconstruct = recon;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+
+  std::vector<double> mom(4 * V * mom_site_size, 0.0);
+  void *fermion[num_terms];
+  for (int i = 0; i < num_terms; i++) fermion[i] = quarks[i].data();
+  QudaGaugeParam f = forceParam(recon);
+  computeHISQForceResidentQuda(mom.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f);
+
+  freeGaugeQuda();
+  return mom;
+}
+
+class HisqResidentForceTest : public ::testing::TestWithParam<QudaReconstructType>
+{
+};
+
+TEST_P(HisqResidentForceTest, momentum)
+{
+  auto recon = GetParam();
+  auto quarks = makeQuarks();
+  double c[num_terms + num_naik_terms][2] = {{0.625, -0.058}, {0.21, 0.013}, {-0.44, 0.087}, {0.3125, -0.029}};
+  double *coeff[num_terms + num_naik_terms] = {c[0], c[1], c[2], c[3]};
+
+  auto ref = hostForce(recon, quarks, coeff);
+  auto res = residentForce(recon, quarks, coeff);
+
+  double max_diff = 0.0, max_ref = 0.0, n = 0.0;
+  for (size_t j = 0; j < ref.size(); j++) {
+    if (memcmp(&ref[j], &res[j], sizeof(double)) != 0) n++;
+    max_diff = std::max(max_diff, std::abs(ref[j] - res[j]));
+    max_ref = std::max(max_ref, std::abs(ref[j]));
+  }
+  comm_allreduce_max(max_diff);
+  comm_allreduce_max(max_ref);
+  comm_allreduce_sum(n);
+  printfQuda("force recon %2d: %8.0f of %zu momentum values differ, max |diff| / max |x| = %.3e (max |x| = %.3e)\n",
+             recon, n, ref.size(), max_diff / max_ref, max_ref);
+  EXPECT_GT(max_ref, 0.0) << "zero force";
+  EXPECT_EQ(n, 0.0) << "resident and host forces differ";
+}
+
+INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentForceTest, ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
+                         [](testing::TestParamInfo<QudaReconstructType> info) {
+                           return std::string("recon") + std::to_string(info.param);
+                         });
 
 int main(int argc, char **argv)
 {

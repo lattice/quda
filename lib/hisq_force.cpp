@@ -1,0 +1,187 @@
+#include <gauge_field.h>
+#include <color_spinor_field.h>
+#include <ks_improved_force.h>
+#include <staggered_oprod.h>
+#include <malloc_quda.h>
+
+namespace quda
+{
+
+  namespace fermion_force
+  {
+
+    GaugeField computeHisqForce(const GaugeFieldParam &param, const double level2_coeff[6],
+                                const double fat7_coeff[6], int num_terms, int num_naik_terms,
+                                const std::vector<std::array<double, 2>> &coeff, QudaReconstructType link_recon,
+                                const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link)
+    {
+      if (coeff.size() != static_cast<size_t>(num_terms + num_naik_terms))
+        errorQuda("Expected %d coefficients, got %lu", num_terms + num_naik_terms, coeff.size());
+
+      {
+        // default settings for the unitarization
+        const double unitarize_eps = 1e-14;
+        const double hisq_force_filter = 5e-5;
+        const double max_det_error = 1e-10;
+        const bool allow_svd = true;
+        const bool svd_only = false;
+        const double svd_rel_err = 1e-8;
+        const double svd_abs_err = 1e-8;
+
+        setUnitarizeForceConstants(unitarize_eps, hisq_force_filter, max_det_error, allow_svd, svd_only, svd_rel_err,
+                                   svd_abs_err);
+      }
+
+      // Check reconstruct
+      if (link_recon == QUDA_RECONSTRUCT_9) {
+        warningQuda("Attempting to use recon 9 for HISQ force. Resetting to 13...");
+        link_recon = QUDA_RECONSTRUCT_13;
+      }
+
+      if (link_recon != QUDA_RECONSTRUCT_NO && link_recon != QUDA_RECONSTRUCT_13)
+        errorQuda("Invalid reconstruct %d", link_recon);
+
+      logQuda(QUDA_VERBOSE, "Reconstruct type for HISQ force: %d\n", link_recon);
+
+      // create the device outer-product field
+      GaugeFieldParam oParam(param);
+      oParam.location = QUDA_CUDA_FIELD_LOCATION;
+      oParam.nFace = 0;
+      oParam.create = QUDA_ZERO_FIELD_CREATE;
+      oParam.link_type = QUDA_GENERAL_LINKS;
+      oParam.reconstruct = QUDA_RECONSTRUCT_NO;
+      oParam.setPrecision(param.Precision(), true);
+      oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+
+      GaugeField stapleOprod(oParam);
+      GaugeField oneLinkOprod(oParam);
+      GaugeField naikOprod(oParam);
+
+      double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
+      // You have to look at the MILC routine to understand the following
+      // Basically, I have already absorbed the one-link coefficient
+
+      { // do outer-product computation
+        ColorSpinorParam qParam;
+        qParam.nColor = 3;
+        qParam.nSpin = 1;
+        qParam.siteSubset = QUDA_FULL_SITE_SUBSET;
+        qParam.siteOrder = QUDA_EVEN_ODD_SITE_ORDER;
+        qParam.nDim = 4;
+        qParam.pc_type = QUDA_4D_PC;
+        qParam.setPrecision(oParam.Precision(), oParam.Precision(), true);
+        qParam.pad = 0;
+        for (int dir = 0; dir < 4; ++dir) qParam.x[dir] = oParam.x[dir];
+        qParam.create = QUDA_NULL_FIELD_CREATE;
+        qParam.location = QUDA_CUDA_FIELD_LOCATION;
+
+        { // regular terms
+          GaugeField *oprod[2] = {&stapleOprod, &naikOprod};
+
+          // loop over different quark fields
+          for (int i = 0; i < num_terms; ++i) {
+            ColorSpinorField quark = load_quark(i, qParam);
+            computeStaggeredOprod(oprod, quark, coeff[i].data(), 3);
+          }
+        }
+
+        { // naik terms
+          oneLinkOprod.copy(stapleOprod, level2_coeff[0]);
+          GaugeField *oprod[2] = {&oneLinkOprod, &naikOprod};
+
+          // loop over different quark fields
+          for (int i = 0; i < num_naik_terms; ++i) {
+            ColorSpinorField quark = load_quark(i + num_terms - num_naik_terms, qParam);
+            computeStaggeredOprod(oprod, quark, coeff[i + num_terms].data(), 3);
+          }
+        }
+      }
+
+      // Copy outer product fields into input force fields
+      oParam.create = QUDA_NULL_FIELD_CREATE;
+      oParam.nFace = 1;
+      oParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+      lat_dim_t R = {2 * comm_dim_partitioned(0), 2 * comm_dim_partitioned(1), 2 * comm_dim_partitioned(2),
+                     2 * comm_dim_partitioned(3)};
+      for (int dir = 0; dir < 4; ++dir) {
+        oParam.x[dir] += 2 * R[dir];
+        oParam.r[dir] = R[dir];
+      }
+
+      GaugeField cudaInForce(oParam);
+      copyExtendedGauge(cudaInForce, stapleOprod, QUDA_CUDA_FIELD_LOCATION);
+      stapleOprod = GaugeField();
+
+      GaugeField cudaOutForce(oParam);
+      copyExtendedGauge(cudaOutForce, oneLinkOprod, QUDA_CUDA_FIELD_LOCATION);
+      oneLinkOprod = GaugeField();
+
+      // Parameters of the device fields the links are loaded into
+      auto linkParam = [&](QudaReconstructType recon) {
+        GaugeFieldParam lParam(param);
+        for (int dir = 0; dir < 4; dir++) {
+          lParam.x[dir] += 2 * R[dir];
+          lParam.r[dir] = R[dir];
+        }
+        lParam.location = QUDA_CUDA_FIELD_LOCATION;
+        lParam.link_type = QUDA_GENERAL_LINKS;
+        lParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+        lParam.reconstruct = recon;
+        lParam.create = QUDA_NULL_FIELD_CREATE;
+        lParam.setPrecision(param.Precision(), true);
+        return lParam;
+      };
+
+      // device counter for unitarization failures
+      int *fails_h = static_cast<int *>(host_pinned_malloc(sizeof(int)));
+      int *fails_d = static_cast<int *>(get_mapped_device_pointer(fails_h));
+
+      // Load the W field, which contains U(3) matrices, to the device
+      GaugeField cudaWLink = load_link(HisqForceLink::W, linkParam(link_recon));
+
+      cudaInForce.exchangeExtendedGhost(R);
+      cudaOutForce.exchangeExtendedGhost(R);
+
+      // Compute level two term
+      hisqStaplesForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff);
+
+      // Load naik outer product
+      copyExtendedGauge(cudaInForce, naikOprod, QUDA_CUDA_FIELD_LOCATION);
+      cudaInForce.exchangeExtendedGhost(R);
+      naikOprod = GaugeField();
+
+      // Compute Naik three-link term contribution
+      hisqLongLinkForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff[1]);
+
+      cudaOutForce.exchangeExtendedGhost(R);
+
+      // Load the V field, which contains general matrices, to the device
+      cudaWLink = GaugeField();
+      GaugeField cudaVLink = load_link(HisqForceLink::V, linkParam(QUDA_RECONSTRUCT_NO));
+
+      *fails_h = 0;
+      unitarizeForce(cudaInForce, cudaOutForce, cudaVLink, fails_d);
+
+      int fails = *fails_h;
+      host_free(fails_h);
+      if (fails > 0) errorQuda("Error in the unitarization component of the hisq fermion force: %d failures\n", fails);
+
+      // Load the U field, which contains U(3) matrices, to the device
+      // TODO: in theory these should just be SU(3) matrices with MILC phases?
+      cudaVLink = GaugeField();
+      GaugeField cudaULink = load_link(HisqForceLink::U, linkParam(link_recon));
+
+      // Compute Fat7-staple term
+      cudaOutForce.zero();
+      hisqStaplesForce(cudaOutForce, cudaInForce, cudaULink, fat7_coeff);
+
+      cudaInForce = GaugeField();
+
+      hisqCompleteForce(cudaOutForce, cudaULink);
+
+      return cudaOutForce;
+    }
+
+  } // namespace fermion_force
+
+} // namespace quda
