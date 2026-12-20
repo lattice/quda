@@ -67,6 +67,7 @@ void checkBLASParam(QudaBLASParam &param) { checkBLASParam(&param); }
 #include <contract_quda.h>
 #include <exact_current.h>
 #include <momentum.h>
+#include <resident_gauge_state.h>
 
 using namespace quda;
 
@@ -830,6 +831,7 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
   switch (param->type) {
     case QUDA_WILSON_LINKS:
       gaugePrecise = precise;
+      bumpResidentGaugeVersion();
       gaugeSloppy = sloppy;
       gaugePrecondition = precondition;
       gaugeRefinement = refinement;
@@ -839,6 +841,8 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
       updateExtendedGaugeResident(true, R, profileGauge);
       break;
     case QUDA_ASQTAD_FAT_LINKS:
+      // host-loaded links replace any resident build of X
+      if (!param->use_resident_gauge) invalidateResidentKSLink();
       gaugeFatPrecise = precise;
       gaugeFatSloppy = sloppy;
       gaugeFatPrecondition = precondition;
@@ -851,6 +855,7 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
       }
       break;
     case QUDA_ASQTAD_LONG_LINKS:
+      if (!param->use_resident_gauge) invalidateResidentKSLink();
       gaugeLongPrecise = precise;
       gaugeLongSloppy = sloppy;
       gaugeLongPrecondition = precondition;
@@ -1223,14 +1228,17 @@ void freeUniqueGaugeQuda(QudaLinkType link_type)
   case QUDA_WILSON_LINKS:
     freeUniqueGaugeUtility(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
                            gaugeExtended, false);
+    bumpResidentGaugeVersion();
     break;
   case QUDA_ASQTAD_FAT_LINKS:
     freeUniqueGaugeUtility(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
                            gaugeFatEigensolver, gaugeFatExtended, false);
+    invalidateResidentKSLink();
     break;
   case QUDA_ASQTAD_LONG_LINKS:
     freeUniqueGaugeUtility(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
                            gaugeLongEigensolver, gaugeLongExtended, false);
+    invalidateResidentKSLink();
     break;
   case QUDA_SMEARED_LINKS:
     if (gaugeSmeared) delete gaugeSmeared;
@@ -1528,6 +1536,7 @@ void endQuda(void)
     momResident = GaugeField();
     momResidentSaved = GaugeField();
     mom_resident_saved = false;
+    resetResidentGaugeState();
     if (gaugePreciseSaved) {
       delete gaugePreciseSaved;
       gaugePreciseSaved = nullptr;
@@ -4197,6 +4206,7 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
     if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaSiteLink);
+    bumpResidentGaugeVersion();
   }
 
   if (qudaGaugeParam->make_resident_gauge) {
@@ -4266,6 +4276,7 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
     if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaSiteLink);
+    bumpResidentGaugeVersion();
   }
 
   if (qudaGaugeParam->make_resident_gauge) {
@@ -4318,6 +4329,7 @@ void restoreResidentGaugeQuda(void)
   if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
   gaugePrecise = gaugePreciseSaved;
   gaugePreciseSaved = nullptr;
+  bumpResidentGaugeVersion();
   updateExtendedGaugeResident(true, R, profileGaugeUpdate);
 }
 
@@ -5035,6 +5047,7 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
     if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, u_out);
+    bumpResidentGaugeVersion();
     updateExtendedGaugeResident(true, R, profileGaugeUpdate);
   }
 
@@ -5073,12 +5086,16 @@ void projectSU3Quda(void *gauge_h, double tol, QudaGaugeParam *param)
 
   if (*num_failures_h > 0) errorQuda("Error in the SU(3) unitarization: %d failures\n", *num_failures_h);
 
+  // the resident field was projected in place
+  if (param->use_resident_gauge) bumpResidentGaugeVersion();
+
   if (param->return_result_gauge) cpuGauge.copy(cudaGauge);
 
   if (param->make_resident_gauge && !param->use_resident_gauge) {
     if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaGauge);
+    bumpResidentGaugeVersion();
   }
 
   if (param->make_resident_gauge) { updateExtendedGaugeResident(true, R, profileProject); }
@@ -5112,12 +5129,16 @@ void staggeredPhaseQuda(void *gauge_h, QudaGaugeParam *param)
   else
     cudaGauge.removeStaggeredPhase();
 
+  // the resident field's phase was changed in place
+  if (param->use_resident_gauge) bumpResidentGaugeVersion();
+
   if (param->return_result_gauge) cpuGauge.copy(cudaGauge);
 
   if (param->make_resident_gauge && !param->use_resident_gauge) {
     if (gaugePrecise) freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaGauge);
+    bumpResidentGaugeVersion();
   }
 
   if (param->make_resident_gauge) { updateExtendedGaugeResident(true, R, profilePhase); }
@@ -5161,6 +5182,7 @@ void gaussGaugeQuda(unsigned long long seed, double sigma)
 
   if (!gaugePrecise) errorQuda("Cannot generate Gauss GaugeField as there is no resident gauge field");
   quda::gaugeGauss(*gaugePrecise, seed, sigma);
+  bumpResidentGaugeVersion();
 
   updateExtendedGaugeResident(true, R, profileGauss);
 }
@@ -6240,6 +6262,7 @@ int computeGaugeFixingOVRQuda(void *gauge, const unsigned int gauge_dir, const u
     freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaInGauge);
+    bumpResidentGaugeVersion();
     updateExtendedGaugeResident(cudaInGaugeEx);
   } else {
     delete cudaInGaugeEx;
@@ -6278,6 +6301,7 @@ int computeGaugeFixingFFTQuda(void *gauge, const unsigned int gauge_dir, const u
     freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, cudaInGauge);
+    bumpResidentGaugeVersion();
     updateExtendedGaugeResident(true, R, GaugeFixFFTQuda);
   }
 
