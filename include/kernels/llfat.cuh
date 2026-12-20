@@ -8,12 +8,18 @@
 
 namespace quda {
 
-  template <typename Float_, int nColor_, QudaReconstructType recon>
+  /**
+     @tparam recon Reconstruct of the input links
+     @tparam recon_out Reconstruct of the output links
+     @tparam phase_out Staggered phase convention of the output accessor (matters for reconstruct 9)
+   */
+  template <typename Float_, int nColor_, QudaReconstructType recon,
+            QudaReconstructType recon_out = QUDA_RECONSTRUCT_NO, QudaStaggeredPhase phase_out = QUDA_STAGGERED_PHASE_NO>
   struct LinkArg : kernel_param<> {
     using Float = Float_;
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
-    typedef typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type Link;
+    typedef typename gauge_mapper<Float, recon_out, 18, phase_out>::type Link;
     typedef typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type Gauge;
 
     Link link;

@@ -4182,8 +4182,8 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
   GaugeField *u_ex = createExtendedGauge(*u, R, profileFatLink);
   u_prec = GaugeField();
 
-  // V and W are computed as computeKSLinkQuda does, into fields with the metadata of their resident
-  // layout, then copied into it
+  // V is computed as computeKSLinkQuda does, into a field with the metadata of its resident layout,
+  // and copied into that layout; W is unitarized from it straight into its resident layout
   GaugeFieldParam gParam = hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO);
   for (int d = 0; d < 4; d++) {
     gParam.x[d] = gaugePrecise->X()[d];
@@ -4205,20 +4205,16 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
   quda::setUnitarizeLinksConstants(unitarize_eps, max_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
                                    svd_abs_error);
 
-  GaugeField unitarized(gParam);
+  hisqAuxW = GaugeField(hisqAuxParam(fat, param->cuda_prec, w_recon));
   *num_failures_h = 0;
-  quda::unitarizeLinks(unitarized, fat, num_failures_d);
+  quda::unitarizeLinks(hisqAuxW, fat, num_failures_d);
   if (*num_failures_h > 0)
     errorQuda("Error in unitarization component of the hisq fattening: %d failures", *num_failures_h);
+  hisqAuxW.exchangeExtendedGhost(hisqAuxW.R(), profileFatLink);
 
   hisqAuxV = GaugeField(hisqAuxParam(fat, param->cuda_prec, QUDA_RECONSTRUCT_NO));
   hisqAuxV.copy(fat);
   hisqAuxV.exchangeExtendedGhost(hisqAuxV.R(), profileFatLink);
-  fat = GaugeField();
-
-  hisqAuxW = GaugeField(hisqAuxParam(unitarized, param->cuda_prec, w_recon));
-  hisqAuxW.copy(unitarized);
-  hisqAuxW.exchangeExtendedGhost(hisqAuxW.R(), profileFatLink);
 
   setResidentHisqAuxBuilt(coeff);
 }
@@ -4255,15 +4251,33 @@ static GaugeFieldParam preciseLinkParam(const QudaGaugeParam *param)
 }
 
 /**
-   @brief Create the precise field for a link type from a device field, as loadGaugeQuda creates it
-   from a host field, and install it with its sloppy copies
+   @brief Build the precise field for a link type on the device and install it with its sloppy
+   copies.  When the precise field is in the build precision, build computes into it directly, in
+   its reconstruct; otherwise build computes into a reconstruct-18 field in the build precision,
+   with the precise field's metadata, which is then copied into it as loadGaugeQuda copies a host
+   field.
+   @param[in] param The link type's parameters
+   @param[in] build_prec The precision of the computation
+   @param[in] build The computation, writing into the field it is given
  */
-static void installFromDevice(const GaugeField &src, QudaGaugeParam *param)
+template <typename Build> static void buildAndInstall(QudaGaugeParam *param, QudaPrecision build_prec, Build &&build)
 {
   auto gauge_param = preciseLinkParam(param);
+  gauge_param.create = QUDA_ZERO_FIELD_CREATE;
   auto precise = new GaugeField(gauge_param);
-  precise->copy(src);
+  if (precise->Precision() == build_prec) {
+    build(*precise);
+  } else {
+    auto build_param = gauge_param;
+    build_param.reconstruct = QUDA_RECONSTRUCT_NO;
+    build_param.setPrecision(build_prec, true);
+    build_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    GaugeField src(build_param);
+    build(src);
+    precise->copy(src);
+  }
   precise->exchangeGhost();
+  gauge_param.create = QUDA_NULL_FIELD_CREATE;
   installGaugeField(precise, param, gauge_param);
 }
 
@@ -4308,28 +4322,9 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
     w = &w_no;
   }
 
-  // X is computed in W's precision, as computeKSLinkQuda does, into a field with the metadata of
-  // the host field loadGaugeQuda would read, then installed from that copy
-  auto buildParam = [&](const QudaGaugeParam *param) {
-    auto gParam = preciseLinkParam(param);
-    gParam.create = QUDA_ZERO_FIELD_CREATE;
-    gParam.reconstruct = QUDA_RECONSTRUCT_NO;
-    gParam.setPrecision(w->Precision(), true);
-    gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-    return gParam;
-  };
-
-  {
-    GaugeField lng(buildParam(long_param));
-    longKSLink(lng, *w, coeff.data());
-    installFromDevice(lng, long_param);
-  }
-
-  {
-    GaugeField fat(buildParam(fat_param));
-    fatKSLink(fat, *w, coeff.data());
-    installFromDevice(fat, fat_param);
-  }
+  // X is computed in W's precision, as computeKSLinkQuda does
+  buildAndInstall(long_param, w->Precision(), [&](GaugeField &lng) { longKSLink(lng, *w, coeff.data()); });
+  buildAndInstall(fat_param, w->Precision(), [&](GaugeField &fat) { fatKSLink(fat, *w, coeff.data()); });
 
   setResidentKSLinkBuilt(coeff, naik_epsilon);
 }

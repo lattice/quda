@@ -10,16 +10,28 @@
 
 namespace quda {
 
-  template <typename Float, int nColor_, QudaReconstructType recon_>
+  /**
+     @tparam recon_ Reconstruct of the input field
+     @tparam recon_out_ Reconstruct of the output field
+     @tparam extended_out Whether the output is an extended field whose interior is the input's
+     lattice; if false the two fields have the same lattice
+   */
+  template <typename Float, int nColor_, QudaReconstructType recon_, QudaReconstructType recon_out_ = recon_,
+            bool extended_out_ = false>
   struct UnitarizeArg : kernel_param<> {
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     static constexpr QudaReconstructType recon = recon_;
-    typedef typename gauge_mapper<Float,recon>::type Gauge;
-    Gauge out;
+    static constexpr QudaReconstructType recon_out = recon_out_;
+    static constexpr bool extended_out = extended_out_;
+    typedef typename gauge_mapper<Float, recon_out>::type GaugeOut;
+    typedef typename gauge_mapper<Float, recon>::type Gauge;
+    GaugeOut out;
     const Gauge in;
 
     int X[4]; // grid dimensions
+    int E[4]; // output grid dimensions
+    int border[4]; // output border width
     int *fails;
     const int max_iter;
     const double unitarize_eps;
@@ -45,7 +57,11 @@ namespace quda {
       svd_rel_error(svd_rel_error),
       svd_abs_error(svd_abs_error)
     {
-      for (int dir=0; dir<4; ++dir) X[dir] = in.X()[dir];
+      for (int dir = 0; dir < 4; ++dir) {
+        X[dir] = in.X()[dir];
+        E[dir] = out.X()[dir];
+        border[dir] = (E[dir] - X[dir]) / 2;
+      }
     }
   };
 
@@ -186,7 +202,19 @@ namespace quda {
       }
       tmp = result;
 
-      arg.out(mu, x_cb, parity) = tmp;
+      if constexpr (Arg::extended_out) {
+        int x[4];
+        getCoords(x, x_cb, arg.X, parity);
+        int out_parity = parity;
+#pragma unroll
+        for (int d = 0; d < 4; d++) {
+          x[d] += arg.border[d];
+          out_parity ^= arg.border[d] & 1;
+        }
+        arg.out(mu, linkIndex(x, arg.E), out_parity) = tmp;
+      } else {
+        arg.out(mu, x_cb, parity) = tmp;
+      }
     }
   };
 

@@ -9,15 +9,19 @@
 namespace quda
 {
 
-  template <typename Float, int nColor, QudaReconstructType recon> class LongLink : public TunableKernel3D
+  template <typename Float, int nColor, QudaReconstructType recon,
+            QudaReconstructType recon_out = QUDA_RECONSTRUCT_NO, QudaStaggeredPhase phase_out = QUDA_STAGGERED_PHASE_NO>
+  class LongLink : public TunableKernel3D
   {
-    LinkArg<Float, nColor, recon> arg;
+    LinkArg<Float, nColor, recon, recon_out, phase_out> arg;
     unsigned int minThreads() const { return arg.threads.x; }
 
   public:
     LongLink(const GaugeField &u, GaugeField &lng, double coeff) : TunableKernel3D(lng, 2, 4), arg(lng, u, coeff)
     {
       strcat(aux, comm_dim_partitioned_string());
+      if constexpr (recon_out != QUDA_RECONSTRUCT_NO)
+        strcat(aux, recon_out == QUDA_RECONSTRUCT_13 ? ",out_recon=13" : ",out_recon=9");
       apply(device::get_default_stream());
     }
 
@@ -31,10 +35,37 @@ namespace quda
     long long bytes() const { return 2 * 4 * arg.threads.x * (3 * arg.u.Bytes() + arg.link.Bytes()); }
   };
 
+  /**
+     @brief Compute the long links into lng, in lng's reconstruct: 18, or 13 or 9 when the input
+     is reconstruct 18.  The compressed outputs are written through the accessors copyGauge uses
+  */
   template <typename Float, QudaReconstructType recon>
   void applyLongLink(const GaugeField &u, GaugeField &lng, double coeff)
   {
-    LongLink<Float, 3, recon>(u, lng, coeff);
+    if (lng.Reconstruct() == QUDA_RECONSTRUCT_NO) {
+      LongLink<Float, 3, recon>(u, lng, coeff);
+      return;
+    }
+    if constexpr (recon == QUDA_RECONSTRUCT_NO) {
+      if (lng.Reconstruct() == QUDA_RECONSTRUCT_13) {
+        if constexpr (is_enabled<QUDA_RECONSTRUCT_13>()) {
+          LongLink<Float, 3, recon, QUDA_RECONSTRUCT_13>(u, lng, coeff);
+          return;
+        }
+      } else if (lng.Reconstruct() == QUDA_RECONSTRUCT_9) {
+        if constexpr (is_enabled<QUDA_RECONSTRUCT_9>()) {
+          if (lng.StaggeredPhase() == QUDA_STAGGERED_PHASE_MILC) {
+            LongLink<Float, 3, recon, QUDA_RECONSTRUCT_9, QUDA_STAGGERED_PHASE_MILC>(u, lng, coeff);
+            return;
+          } else if (lng.StaggeredPhase() == QUDA_STAGGERED_PHASE_NO) {
+            LongLink<Float, 3, recon, QUDA_RECONSTRUCT_9>(u, lng, coeff);
+            return;
+          }
+          errorQuda("Staggered phase type %d not supported for reconstruct-9 long links", lng.StaggeredPhase());
+        }
+      }
+    }
+    errorQuda("Long-link reconstruct %d not supported for input reconstruct %d", lng.Reconstruct(), u.Reconstruct());
   }
 
   template <typename Float, int nColor, QudaReconstructType recon> class OneLink : public TunableKernel3D
