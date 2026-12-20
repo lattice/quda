@@ -12,13 +12,21 @@ namespace quda
 
   bool residentHisqAuxCurrent() { return state.vw_version != 0 && state.vw_version == state.u_version; }
 
-  void setResidentHisqAuxBuilt()
+  bool residentHisqAuxCurrent(const std::vector<double> &coeff)
+  { return residentHisqAuxCurrent() && state.vw_coeff == coeff; }
+
+  void setResidentHisqAuxBuilt(const std::vector<double> &coeff)
   {
     if (state.u_version == 0) errorQuda("No resident gauge field to build the HISQ auxiliary links from");
     state.vw_version = state.u_version;
+    state.vw_coeff = coeff;
   }
 
-  void invalidateResidentHisqAux() { state.vw_version = 0; }
+  void invalidateResidentHisqAux()
+  {
+    state.vw_version = 0;
+    state.vw_coeff.clear();
+  }
 
   bool residentKSLinkCurrent(const std::vector<double> &coeff, double naik_epsilon)
   {

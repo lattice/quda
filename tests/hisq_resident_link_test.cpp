@@ -1,0 +1,289 @@
+// Checks the resident HISQ link build (computeHisqAuxResidentQuda + loadKSLinkResidentQuda) against
+// the host path it replaces (computeKSLinkQuda + loadGaugeQuda), comparing the solver's installed fat
+// and long links in every precision.  With W uncompressed and no Naik correction the two paths run
+// the same kernels on the same data, so they must agree bitwise.  With W in recon 13 or a Naik
+// correction (built here as one coefficient set instead of the host's fn0 + epsilon * fn_deps) they
+// agree to rounding.
+
+#include <cstring>
+#include <vector>
+
+#include <quda.h>
+#include <gauge_field.h>
+#include <malloc_quda.h>
+
+#include <gtest/gtest.h>
+
+#include "host_utils.h"
+#include "command_line_params.h"
+#include "gauge_utils.h"
+#include "misc.h"
+
+using namespace quda;
+
+// the solver's installed links (interface_quda.cpp)
+extern GaugeField *gaugeFatPrecise, *gaugeFatSloppy, *gaugeFatPrecondition, *gaugeFatRefinement, *gaugeFatEigensolver;
+extern GaugeField *gaugeLongPrecise, *gaugeLongSloppy, *gaugeLongPrecondition, *gaugeLongRefinement,
+  *gaugeLongEigensolver;
+
+static QudaGaugeParam gauge_param;
+static QudaHisqCoeffs coeffs;
+static void *milc_sitelink = nullptr;
+static int test_argc = 0;
+static char **test_argv = nullptr;
+static const double u0 = 0.89;
+
+// each installed slot downloaded to double MILC order, plus the metadata that shapes its copies
+struct Slot {
+  std::vector<double> data;
+  QudaPrecision prec;
+  QudaReconstructType recon;
+  double link_max;
+  double scale;
+};
+
+static Slot download(const GaugeField *f)
+{
+  if (!f) errorQuda("Missing installed link field");
+  GaugeFieldParam p(*f);
+  p.location = QUDA_CPU_FIELD_LOCATION;
+  p.order = QUDA_MILC_GAUGE_ORDER;
+  p.reconstruct = QUDA_RECONSTRUCT_NO;
+  p.setPrecision(QUDA_DOUBLE_PRECISION);
+  p.create = QUDA_NULL_FIELD_CREATE;
+  p.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+  GaugeField h(p);
+  h.copy(*f);
+  size_t n = h.Volume() * 4 * gauge_site_size;
+  Slot s;
+  s.data.assign(static_cast<double *>(h.data()), static_cast<double *>(h.data()) + n);
+  s.prec = f->Precision();
+  s.recon = f->Reconstruct();
+  s.link_max = f->LinkMax();
+  s.scale = f->Scale();
+  return s;
+}
+
+static std::vector<Slot> downloadInstalled()
+{
+  return {download(gaugeFatPrecise),     download(gaugeFatSloppy),        download(gaugeFatPrecondition),
+          download(gaugeFatRefinement),  download(gaugeFatEigensolver),   download(gaugeLongPrecise),
+          download(gaugeLongSloppy),     download(gaugeLongPrecondition), download(gaugeLongRefinement),
+          download(gaugeLongEigensolver)};
+}
+
+static const char *slot_name[]
+  = {"fat precise",  "fat sloppy",  "fat precondition",  "fat refinement",  "fat eigensolver",
+     "long precise", "long sloppy", "long precondition", "long refinement", "long eigensolver"};
+
+static void setLinkParams(QudaGaugeParam &fat, QudaGaugeParam &lng, QudaReconstructType long_recon, double eps)
+{
+  // as the MILC interface sets them for the solver
+  fat = gauge_param;
+  fat.type = QUDA_ASQTAD_FAT_LINKS;
+  fat.cpu_prec = QUDA_DOUBLE_PRECISION;
+  fat.cuda_prec = QUDA_DOUBLE_PRECISION;
+  fat.cuda_prec_sloppy = QUDA_SINGLE_PRECISION;
+  fat.cuda_prec_precondition = QUDA_HALF_PRECISION;
+  fat.cuda_prec_refinement_sloppy = QUDA_HALF_PRECISION;
+  fat.cuda_prec_eigensolver = QUDA_SINGLE_PRECISION;
+  fat.reconstruct = fat.reconstruct_sloppy = fat.reconstruct_precondition = QUDA_RECONSTRUCT_NO;
+  fat.reconstruct_refinement_sloppy = fat.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
+  fat.t_boundary = QUDA_PERIODIC_T;
+  fat.staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
+  fat.staggered_phase_applied = 0;
+  fat.gauge_order = QUDA_MILC_GAUGE_ORDER;
+  fat.scale = 1.0;
+  fat.tadpole_coeff = 1.0;
+
+  lng = fat;
+  lng.type = QUDA_ASQTAD_LONG_LINKS;
+  lng.tadpole_coeff = u0;
+  lng.scale = -(1.0 + eps) / (24.0 * u0 * u0);
+  lng.reconstruct = lng.reconstruct_sloppy = lng.reconstruct_precondition = long_recon;
+  lng.reconstruct_refinement_sloppy = lng.reconstruct_eigensolver = long_recon;
+}
+
+static void init()
+{
+  gauge_param = newQudaGaugeParam();
+  setStaggeredGaugeParam(gauge_param);
+  gauge_param.cpu_prec = gauge_param.cuda_prec = QUDA_DOUBLE_PRECISION;
+  gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
+  setDims(gauge_param.X);
+
+  double u1 = 1.0 / u0, u2 = u1 * u1, u4 = u2 * u2, u6 = u4 * u2;
+  double fat7[6]
+    = {1.0 / 8.0, 0.0, u2 * (-1.0 / 8.0) * 0.5, u4 * (1.0 / 8.0) * 0.25 * 0.5, u6 * (-1.0 / 8.0) * 0.125 * (1.0 / 6.0),
+       0.0};
+  double level2[6] = {(1.0 / 8.0) + (2.0 * 6.0 / 16.0) + (1.0 / 8.0),
+                      -1.0 / 24.0,
+                      (-1.0 / 8.0) * 0.5,
+                      (1.0 / 8.0) * 0.25 * 0.5,
+                      (-1.0 / 8.0) * 0.125 * (1.0 / 6.0),
+                      -2.0 / 16.0};
+  double naik[6] = {1.0 / 8.0, -1.0 / 24.0, 0.0, 0.0, 0.0, 0.0};
+  memcpy(coeffs.fat7_coeff, fat7, sizeof(fat7));
+  memcpy(coeffs.level2_coeff, level2, sizeof(level2));
+  memcpy(coeffs.naik_coeff, naik, sizeof(naik));
+
+  // links carry the MILC staggered phases, as HISQ inputs from MILC do
+  void *qdp[4];
+  for (int d = 0; d < 4; d++) qdp[d] = safe_malloc(V * gauge_site_size * sizeof(double));
+  constructHostGaugeInputField(qdp, gauge_param, test_argc, test_argv, GaugeInputMode::GAUSSIAN_SU3,
+                               QUDA_STAGGERED_PHASE_MILC);
+  milc_sitelink = safe_malloc(4 * V * gauge_site_size * sizeof(double));
+  reorderQDPtoMILC(milc_sitelink, qdp, V, gauge_site_size, QUDA_DOUBLE_PRECISION, QUDA_DOUBLE_PRECISION);
+  for (int d = 0; d < 4; d++) host_free(qdp[d]);
+}
+
+// host path, as MILC runs it today: V, W and X built on the device and returned, X loaded back
+static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps)
+{
+  size_t bytes = 4 * V * gauge_site_size * sizeof(double);
+  std::vector<double> v(bytes / sizeof(double)), w(v.size()), fat(v.size()), lng(v.size());
+  std::vector<double> fat_eps(v.size()), lng_eps(v.size());
+
+  QudaGaugeParam p = gauge_param;
+  p.type = QUDA_GENERAL_LINKS;
+  computeKSLinkQuda(v.data(), nullptr, w.data(), milc_sitelink, coeffs.fat7_coeff, &p);
+  p.staggered_phase_applied = 1;
+  computeKSLinkQuda(fat.data(), lng.data(), nullptr, w.data(), coeffs.level2_coeff, &p);
+  if (eps != 0.0) {
+    computeKSLinkQuda(fat_eps.data(), lng_eps.data(), nullptr, w.data(), coeffs.naik_coeff, &p);
+    for (size_t i = 0; i < v.size(); i++) {
+      fat[i] += eps * fat_eps[i];
+      lng[i] += eps * lng_eps[i];
+    }
+  }
+
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, long_recon, eps);
+  loadGaugeQuda(fat.data(), &fat_param);
+  loadGaugeQuda(lng.data(), &long_param);
+  auto slots = downloadInstalled();
+  freeGaugeQuda();
+  return slots;
+}
+
+// resident path: U loaded once, V and W kept on the device, X installed from there
+static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstructType long_recon, double eps)
+{
+  QudaGaugeParam u_param = gauge_param;
+  u_param.type = QUDA_WILSON_LINKS;
+  u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
+  u_param.staggered_phase_applied = 1;
+  u_param.reconstruct = u_param.reconstruct_sloppy = u_param.reconstruct_precondition = QUDA_RECONSTRUCT_NO;
+  u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
+  u_param.cuda_prec_sloppy = u_param.cuda_prec_precondition = QUDA_DOUBLE_PRECISION;
+  u_param.cuda_prec_refinement_sloppy = u_param.cuda_prec_eigensolver = QUDA_DOUBLE_PRECISION;
+  loadGaugeQuda(milc_sitelink, &u_param);
+
+  QudaGaugeParam aux_param = gauge_param;
+  aux_param.reconstruct = w_recon;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, long_recon, eps);
+  loadKSLinkResidentQuda(&coeffs, eps, &fat_param, &long_param);
+
+  // a second request with the same key must keep the installed links
+  GaugeField *fat_before = gaugeFatPrecise, *long_before = gaugeLongPrecise;
+  loadKSLinkResidentQuda(&coeffs, eps, &fat_param, &long_param);
+  EXPECT_EQ(fat_before, gaugeFatPrecise) << "installed fat links were rebuilt for an unchanged key";
+  EXPECT_EQ(long_before, gaugeLongPrecise) << "installed long links were rebuilt for an unchanged key";
+
+  auto slots = downloadInstalled();
+  freeGaugeQuda();
+  return slots;
+}
+
+using test_t = std::tuple<QudaReconstructType, QudaReconstructType, double>;
+
+class HisqResidentLinkTest : public ::testing::TestWithParam<test_t>
+{
+};
+
+TEST_P(HisqResidentLinkTest, installed_links)
+{
+  auto [w_recon, long_recon, eps] = GetParam();
+  auto ref = hostPath(long_recon, eps);
+  auto res = residentPath(w_recon, long_recon, eps);
+  const bool bitwise = w_recon == QUDA_RECONSTRUCT_NO && eps == 0.0;
+
+  for (size_t i = 0; i < ref.size(); i++) {
+    SCOPED_TRACE(slot_name[i]);
+    EXPECT_EQ(ref[i].prec, res[i].prec);
+    EXPECT_EQ(ref[i].recon, res[i].recon);
+    EXPECT_EQ(ref[i].scale, res[i].scale);
+    double max_diff = 0.0, max_ref = 0.0;
+    size_t n_diff = 0;
+    for (size_t j = 0; j < ref[i].data.size(); j++) {
+      double d = std::abs(ref[i].data[j] - res[i].data[j]);
+      if (memcmp(&ref[i].data[j], &res[i].data[j], sizeof(double)) != 0) n_diff++;
+      max_diff = std::max(max_diff, d);
+      max_ref = std::max(max_ref, std::abs(ref[i].data[j]));
+    }
+    comm_allreduce_max(max_diff);
+    comm_allreduce_max(max_ref);
+    double n = n_diff;
+    comm_allreduce_sum(n);
+    printfQuda("%-18s prec %d recon %2d: %8.0f values differ, max |diff| / max |x| = %.3e\n", slot_name[i], res[i].prec,
+               res[i].recon, n, max_diff / max_ref);
+    if (bitwise) {
+      EXPECT_EQ(ref[i].link_max, res[i].link_max);
+      EXPECT_EQ(n, 0.0) << "resident and host links differ";
+    } else {
+      // rounding in the coefficient combination or the recon-13 W, amplified by recon-9 reconstruction
+      // and by reduced-precision storage
+      double tol = res[i].prec == QUDA_HALF_PRECISION ? 2e-3 :
+        res[i].prec == QUDA_SINGLE_PRECISION          ? 1e-6 :
+        res[i].recon == QUDA_RECONSTRUCT_9            ? 1e-12 :
+                                                        1e-13;
+      EXPECT_LE(max_diff / max_ref, tol);
+    }
+  }
+}
+
+std::string getName(testing::TestParamInfo<test_t> param)
+{
+  auto [w_recon, long_recon, eps] = param.param;
+  std::stringstream ss;
+  ss << "w" << w_recon << "_long" << long_recon << (eps != 0.0 ? "_naik" : "");
+  return ss.str();
+}
+
+INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentLinkTest,
+                         ::testing::Combine(::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
+                                            ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9),
+                                            ::testing::Values(0.0, -0.1)),
+                         getName);
+
+int main(int argc, char **argv)
+{
+  ::testing::InitGoogleTest(&argc, argv);
+  auto app = make_app();
+  try {
+    app->parse(argc, argv);
+  } catch (const CLI::ParseError &e) {
+    return app->exit(e);
+  }
+
+  cpu_prec = prec = QUDA_DOUBLE_PRECISION;
+  setVerbosity(verbosity);
+  initComms(argc, argv, gridsize_from_cmdline);
+  initQuda(device_ordinal);
+  test_argc = argc;
+  test_argv = argv;
+
+  ::testing::TestEventListeners &listeners = ::testing::UnitTest::GetInstance()->listeners();
+  if (comm_rank() != 0) { delete listeners.Release(listeners.default_result_printer()); }
+
+  init();
+  int test_rc = RUN_ALL_TESTS();
+
+  host_free(milc_sitelink);
+  endQuda();
+  finalizeComms();
+  return test_rc;
+}

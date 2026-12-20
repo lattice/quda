@@ -1401,6 +1401,53 @@ extern "C" {
 
   void computeKSLinkQuda(void* fatlink, void* longlink, void* ulink, void* inlink,
                          double *path_coeff, QudaGaugeParam *param);
+
+  /**
+   * HISQ path coefficients for building links from the resident gauge
+   * field.  Each set is ordered as computeKSLinkQuda's path_coeff: one
+   * link, Naik, three staple, five staple, seven staple, Lepage.
+   */
+  typedef struct {
+    double fat7_coeff[6];   /**< First level: U -> V (fat7) */
+    double level2_coeff[6]; /**< Second level: W -> X, the base set */
+    double naik_coeff[6];   /**< Second level: the Naik-correction set, scaled by naik_epsilon (zeros if unused) */
+  } QudaHisqCoeffs;
+
+  /**
+   * Build the HISQ auxiliary links from the resident gauge field
+   * (which must carry the staggered phases, as MILC's links do): the
+   * fat7 link V and its U(3) projection W, both kept resident for the
+   * resident link build and fermion force.  Does nothing if V and W
+   * were already built from the current resident gauge field with the
+   * same coefficients, precision and reconstruct.
+   * @param coeffs Path coefficients (fat7_coeff is used)
+   * @param param Gauge parameters: cuda_prec is the precision of V and
+   *        W, and reconstruct the reconstruct of W (18, or 13; 9 is
+   *        treated as 13)
+   */
+  void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *param);
+
+  /**
+   * Build the fat and long links with coefficients level2_coeff +
+   * naik_epsilon * naik_coeff from the resident W, and install them as
+   * the solver's fat and long links (all precisions), exactly as
+   * loadGaugeQuda would install them from the host.  Does nothing if
+   * the installed links were already built this way from the current
+   * resident gauge field.
+   * @param coeffs Path coefficients (level2_coeff and naik_coeff are used)
+   * @param naik_epsilon Naik epsilon of the links to build
+   * @param fat_param Gauge parameters for the fat links, as for loadGaugeQuda
+   * @param long_param Gauge parameters for the long links, as for loadGaugeQuda
+   */
+  void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, QudaGaugeParam *fat_param,
+                              QudaGaugeParam *long_param);
+
+  /**
+   * Free the solver's fat and long links, e.g. before the fermion force
+   * to lower the memory high-water mark.  The HISQ auxiliary links are
+   * kept.
+   */
+  void freeKSLinkResidentQuda(void);
                          
   /**
    * Compute two-link field

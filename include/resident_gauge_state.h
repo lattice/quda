@@ -28,10 +28,11 @@ namespace quda
     uint64_t u_version = 0; /** Changes on every write to, or free of, gaugePrecise */
 
     // HISQ derived fields
-    uint64_t vw_version = 0;     /** u_version that V and W were built from (0: none) */
-    uint64_t x_version = 0;      /** u_version that the installed X was built from (0: none) */
-    double x_naik_epsilon = 0.0; /** Naik epsilon of the installed X */
-    std::vector<double> x_coeff; /** Path coefficients of the installed X */
+    uint64_t vw_version = 0;      /** u_version that V and W were built from (0: none) */
+    std::vector<double> vw_coeff; /** Path coefficients V was built with */
+    uint64_t x_version = 0;       /** u_version that the installed X was built from (0: none) */
+    double x_naik_epsilon = 0.0;  /** Naik epsilon of the installed X */
+    std::vector<double> x_coeff;  /** Path coefficients of the installed X */
   };
 
   /**
@@ -53,9 +54,17 @@ namespace quda
   bool residentHisqAuxCurrent();
 
   /**
-     @brief Record that V and W were just built from the current resident U
+     @param[in] coeff Path coefficients V would be built with
+     @return Whether V and W were built from the current resident U with
+     exactly these coefficients
    */
-  void setResidentHisqAuxBuilt();
+  bool residentHisqAuxCurrent(const std::vector<double> &coeff);
+
+  /**
+     @brief Record that V and W were just built from the current resident
+     U with these coefficients
+   */
+  void setResidentHisqAuxBuilt(const std::vector<double> &coeff);
 
   /**
      @brief Record that V and W are no longer held

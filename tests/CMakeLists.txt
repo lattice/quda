@@ -288,6 +288,11 @@ if(QUDA_DIRAC_STAGGERED)
   quda_checkbuildtest(hisq_end_to_end_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS hisq_end_to_end_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  add_executable(hisq_resident_link_test hisq_resident_link_test.cpp)
+  target_link_libraries(hisq_resident_link_test ${TEST_LIBS})
+  quda_checkbuildtest(hisq_resident_link_test QUDA_BUILD_ALL_TESTS)
+  install(TARGETS hisq_resident_link_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
   add_executable(staggered_oprod_test staggered_oprod_test.cpp)
   target_link_libraries(staggered_oprod_test ${TEST_LIBS})
   quda_checkbuildtest(staggered_oprod_test QUDA_BUILD_ALL_TESTS)
@@ -1682,6 +1687,11 @@ if(QUDA_DIRAC_STAGGERED)
            COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_end_to_end_test> ${MPIEXEC_POSTFLAGS}
                    --dim 8 8 8 8
                    --gtest_output=xml:hisq_end_to_end_test.xml)
+
+  add_test(NAME hisq_resident_link
+           COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_resident_link_test> ${MPIEXEC_POSTFLAGS}
+                   --dim 8 8 8 8
+                   --gtest_output=xml:hisq_resident_link_test.xml)
 
   add_test(NAME staggered_oprod
            COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_oprod_ctest> ${MPIEXEC_POSTFLAGS}

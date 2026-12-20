@@ -113,6 +113,12 @@ GaugeField momResident;
 static GaugeField momResidentSaved; // saveResidentMomQuda
 static bool mom_resident_saved = false;
 static GaugeField *gaugePreciseSaved = nullptr; // saveResidentGaugeQuda
+
+// Resident HISQ auxiliary links, built from gaugePrecise by computeHisqAuxResidentQuda.  Both are
+// extended by R with their halos filled, in the layout the HISQ fermion force uses: V in recon 18,
+// W in recon 18 or 13.
+static GaugeField hisqAuxV;
+static GaugeField hisqAuxW;
 GaugeField *extendedGaugeResident = nullptr;
 
 /**
@@ -673,6 +679,126 @@ void updateExtendedGaugeResident(GaugeField *extendedGauge)
   extendedGaugeResident = extendedGauge;
 }
 
+/**
+   @brief Install a device gauge field as the precise field of its link
+   type, creating the sloppy, preconditioner, refinement and eigensolver
+   copies (and the overlap-extended field) from it as loadGaugeQuda does.
+   Takes ownership of precise.  The slots for this link type must already
+   have been freed.
+   @param[in] precise The precise field, ghost zone filled
+   @param[in] param The gauge parameters (link type, precisions, reconstructs)
+   @param[in] gauge_param The field parameters precise was created with
+ */
+static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, GaugeFieldParam gauge_param)
+{
+  // creating sloppy fields isn't really compute, but it is work done on the gpu
+  profileGauge.TPSTART(QUDA_PROFILE_COMPUTE);
+
+  // switch the parameters for creating the mirror sloppy cuda gauge field
+  gauge_param.reconstruct = param->reconstruct_sloppy;
+  gauge_param.setPrecision(param->cuda_prec_sloppy, true);
+  GaugeField *sloppy = nullptr;
+  if (param->cuda_prec == param->cuda_prec_sloppy && param->reconstruct == param->reconstruct_sloppy) {
+    sloppy = precise;
+  } else {
+    sloppy = new GaugeField(gauge_param);
+    sloppy->copy(*precise);
+  }
+
+  // switch the parameters for creating the mirror preconditioner cuda gauge field
+  gauge_param.reconstruct = param->reconstruct_precondition;
+  gauge_param.setPrecision(param->cuda_prec_precondition, true);
+  GaugeField *precondition = nullptr;
+  if (param->cuda_prec == param->cuda_prec_precondition && param->reconstruct == param->reconstruct_precondition) {
+    precondition = precise;
+  } else if (param->cuda_prec_sloppy == param->cuda_prec_precondition
+             && param->reconstruct_sloppy == param->reconstruct_precondition) {
+    precondition = sloppy;
+  } else {
+    precondition = new GaugeField(gauge_param);
+    precondition->copy(*precise);
+  }
+
+  // switch the parameters for creating the refinement cuda gauge field
+  gauge_param.reconstruct = param->reconstruct_refinement_sloppy;
+  gauge_param.setPrecision(param->cuda_prec_refinement_sloppy, true);
+  GaugeField *refinement = nullptr;
+  if (param->cuda_prec_sloppy == param->cuda_prec_refinement_sloppy
+      && param->reconstruct_sloppy == param->reconstruct_refinement_sloppy) {
+    refinement = sloppy;
+  } else {
+    refinement = new GaugeField(gauge_param);
+    refinement->copy(*sloppy);
+  }
+
+  // switch the parameters for creating the eigensolver cuda gauge field
+  gauge_param.reconstruct = param->reconstruct_eigensolver;
+  gauge_param.setPrecision(param->cuda_prec_eigensolver, true);
+  GaugeField *eigensolver = nullptr;
+  if (param->cuda_prec == param->cuda_prec_eigensolver && param->reconstruct == param->reconstruct_eigensolver) {
+    eigensolver = precise;
+  } else if (param->cuda_prec_precondition == param->cuda_prec_eigensolver
+             && param->reconstruct_precondition == param->reconstruct_eigensolver) {
+    eigensolver = precondition;
+  } else if (param->cuda_prec_sloppy == param->cuda_prec_eigensolver
+             && param->reconstruct_sloppy == param->reconstruct_eigensolver) {
+    eigensolver = sloppy;
+  } else {
+    eigensolver = new GaugeField(gauge_param);
+    eigensolver->copy(*precise);
+  }
+
+  profileGauge.TPSTOP(QUDA_PROFILE_COMPUTE);
+
+  // create an extended preconditioning field
+  GaugeField *extended = nullptr;
+  if (param->overlap){
+    lat_dim_t R; // domain-overlap widths in different directions
+    for (int i=0; i<4; ++i) R[i] = param->overlap*commDimPartitioned(i);
+    extended = createExtendedGauge(*precondition, R, profileGauge);
+  }
+
+  switch (param->type) {
+    case QUDA_WILSON_LINKS:
+      gaugePrecise = precise;
+      gaugeSloppy = sloppy;
+      gaugePrecondition = precondition;
+      gaugeRefinement = refinement;
+      gaugeEigensolver = eigensolver;
+
+      if(param->overlap) gaugeExtended = extended;
+      updateExtendedGaugeResident(true, R, profileGauge);
+      break;
+    case QUDA_ASQTAD_FAT_LINKS:
+      gaugeFatPrecise = precise;
+      gaugeFatSloppy = sloppy;
+      gaugeFatPrecondition = precondition;
+      gaugeFatRefinement = refinement;
+      gaugeFatEigensolver = eigensolver;
+
+      if(param->overlap){
+        if(gaugeFatExtended) errorQuda("Extended gauge fat field already allocated");
+	gaugeFatExtended = extended;
+      }
+      break;
+    case QUDA_ASQTAD_LONG_LINKS:
+      gaugeLongPrecise = precise;
+      gaugeLongSloppy = sloppy;
+      gaugeLongPrecondition = precondition;
+      gaugeLongRefinement = refinement;
+      gaugeLongEigensolver = eigensolver;
+
+      if(param->overlap){
+        if(gaugeLongExtended) errorQuda("Extended gauge long field already allocated");
+   	gaugeLongExtended = extended;
+      }
+      break;
+    default:
+      errorQuda("Invalid gauge type %d", param->type);
+  }
+
+}
+
 void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
 {
   auto profile = pushProfile(profileGauge);
@@ -765,114 +891,12 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
     return;
   }
 
-  // creating sloppy fields isn't really compute, but it is work done on the gpu
-  profileGauge.TPSTART(QUDA_PROFILE_COMPUTE);
+  installGaugeField(precise, param, gauge_param);
 
-  // switch the parameters for creating the mirror sloppy cuda gauge field
-  gauge_param.reconstruct = param->reconstruct_sloppy;
-  gauge_param.setPrecision(param->cuda_prec_sloppy, true);
-  GaugeField *sloppy = nullptr;
-  if (param->cuda_prec == param->cuda_prec_sloppy && param->reconstruct == param->reconstruct_sloppy) {
-    sloppy = precise;
-  } else {
-    sloppy = new GaugeField(gauge_param);
-    sloppy->copy(*precise);
-  }
-
-  // switch the parameters for creating the mirror preconditioner cuda gauge field
-  gauge_param.reconstruct = param->reconstruct_precondition;
-  gauge_param.setPrecision(param->cuda_prec_precondition, true);
-  GaugeField *precondition = nullptr;
-  if (param->cuda_prec == param->cuda_prec_precondition && param->reconstruct == param->reconstruct_precondition) {
-    precondition = precise;
-  } else if (param->cuda_prec_sloppy == param->cuda_prec_precondition
-             && param->reconstruct_sloppy == param->reconstruct_precondition) {
-    precondition = sloppy;
-  } else {
-    precondition = new GaugeField(gauge_param);
-    precondition->copy(*precise);
-  }
-
-  // switch the parameters for creating the refinement cuda gauge field
-  gauge_param.reconstruct = param->reconstruct_refinement_sloppy;
-  gauge_param.setPrecision(param->cuda_prec_refinement_sloppy, true);
-  GaugeField *refinement = nullptr;
-  if (param->cuda_prec_sloppy == param->cuda_prec_refinement_sloppy
-      && param->reconstruct_sloppy == param->reconstruct_refinement_sloppy) {
-    refinement = sloppy;
-  } else {
-    refinement = new GaugeField(gauge_param);
-    refinement->copy(*sloppy);
-  }
-
-  // switch the parameters for creating the eigensolver cuda gauge field
-  gauge_param.reconstruct = param->reconstruct_eigensolver;
-  gauge_param.setPrecision(param->cuda_prec_eigensolver, true);
-  GaugeField *eigensolver = nullptr;
-  if (param->cuda_prec == param->cuda_prec_eigensolver && param->reconstruct == param->reconstruct_eigensolver) {
-    eigensolver = precise;
-  } else if (param->cuda_prec_precondition == param->cuda_prec_eigensolver
-             && param->reconstruct_precondition == param->reconstruct_eigensolver) {
-    eigensolver = precondition;
-  } else if (param->cuda_prec_sloppy == param->cuda_prec_eigensolver
-             && param->reconstruct_sloppy == param->reconstruct_eigensolver) {
-    eigensolver = sloppy;
-  } else {
-    eigensolver = new GaugeField(gauge_param);
-    eigensolver->copy(*precise);
-  }
-
-  profileGauge.TPSTOP(QUDA_PROFILE_COMPUTE);
-
-  // create an extended preconditioning field
-  GaugeField *extended = nullptr;
-  if (param->overlap){
-    lat_dim_t R; // domain-overlap widths in different directions
-    for (int i=0; i<4; ++i) R[i] = param->overlap*commDimPartitioned(i);
-    extended = createExtendedGauge(*precondition, R, profileGauge);
-  }
-
-  switch (param->type) {
-    case QUDA_WILSON_LINKS:
-      gaugePrecise = precise;
-      if (!param->use_resident_gauge) bumpResidentGaugeVersion();
-      gaugeSloppy = sloppy;
-      gaugePrecondition = precondition;
-      gaugeRefinement = refinement;
-      gaugeEigensolver = eigensolver;
-
-      if(param->overlap) gaugeExtended = extended;
-      updateExtendedGaugeResident(true, R, profileGauge);
-      break;
-    case QUDA_ASQTAD_FAT_LINKS:
-      // host-loaded links replace any resident build of X
-      if (!param->use_resident_gauge) invalidateResidentKSLink();
-      gaugeFatPrecise = precise;
-      gaugeFatSloppy = sloppy;
-      gaugeFatPrecondition = precondition;
-      gaugeFatRefinement = refinement;
-      gaugeFatEigensolver = eigensolver;
-
-      if(param->overlap){
-        if(gaugeFatExtended) errorQuda("Extended gauge fat field already allocated");
-	gaugeFatExtended = extended;
-      }
-      break;
-    case QUDA_ASQTAD_LONG_LINKS:
-      if (!param->use_resident_gauge) invalidateResidentKSLink();
-      gaugeLongPrecise = precise;
-      gaugeLongSloppy = sloppy;
-      gaugeLongPrecondition = precondition;
-      gaugeLongRefinement = refinement;
-      gaugeLongEigensolver = eigensolver;
-
-      if(param->overlap){
-        if(gaugeLongExtended) errorQuda("Extended gauge long field already allocated");
-   	gaugeLongExtended = extended;
-      }
-      break;
-    default:
-      errorQuda("Invalid gauge type %d", param->type);
+  // host-loaded links replace any resident build of X; reloading U from its resident copy leaves it unchanged
+  if (!param->use_resident_gauge) {
+    if (param->type == QUDA_WILSON_LINKS) bumpResidentGaugeVersion();
+    if (param->type == QUDA_ASQTAD_FAT_LINKS || param->type == QUDA_ASQTAD_LONG_LINKS) invalidateResidentKSLink();
   }
 
   delete in;
@@ -1540,6 +1564,8 @@ void endQuda(void)
     momResident = GaugeField();
     momResidentSaved = GaugeField();
     mom_resident_saved = false;
+    hisqAuxV = GaugeField();
+    hisqAuxW = GaugeField();
     resetResidentGaugeState();
     if (gaugePreciseSaved) {
       delete gaugePreciseSaved;
@@ -4091,6 +4117,227 @@ void computeKSLinkQuda(void *fatlink, void *longlink, void *ulink, void *inlink,
   }
 
   delete cudaInLinkEx;
+}
+
+/**
+   @brief Parameters for a resident HISQ auxiliary link (V or W), as the HISQ fermion force lays
+   them out: general links with the staggered phases in the data, extended by R
+ */
+static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, QudaReconstructType recon)
+{
+  GaugeFieldParam param(u);
+  param.location = QUDA_CUDA_FIELD_LOCATION;
+  param.create = QUDA_NULL_FIELD_CREATE;
+  param.link_type = QUDA_GENERAL_LINKS;
+  param.t_boundary = QUDA_ANTI_PERIODIC_T;
+  param.staggeredPhaseType = QUDA_STAGGERED_PHASE_NO;
+  param.staggeredPhaseApplied = true;
+  param.fixed = QUDA_GAUGE_FIXED_NO;
+  param.reconstruct = recon;
+  param.setPrecision(prec, true);
+  for (int d = 0; d < 4; d++) {
+    param.x[d] = u.X()[d] + 2 * R[d];
+    param.r[d] = R[d];
+  }
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+  return param;
+}
+
+void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *param)
+{
+  auto profile = pushProfile(profileFatLink);
+  checkGaugeParam(param);
+
+  if (!gaugePrecise) errorQuda("No resident gauge field to build the HISQ auxiliary links from");
+  if (gaugePrecise->Reconstruct() != QUDA_RECONSTRUCT_NO)
+    errorQuda("Resident gauge field has reconstruct %d; the HISQ link build needs it uncompressed",
+              gaugePrecise->Reconstruct());
+  if (!gaugePrecise->StaggeredPhaseApplied())
+    errorQuda("Resident gauge field does not carry the staggered phases the HISQ link build expects");
+
+  QudaReconstructType w_recon = param->reconstruct == QUDA_RECONSTRUCT_9 ? QUDA_RECONSTRUCT_13 : param->reconstruct;
+  if (w_recon != QUDA_RECONSTRUCT_NO && w_recon != QUDA_RECONSTRUCT_13)
+    errorQuda("Reconstruct %d not supported for the resident W", param->reconstruct);
+
+  std::vector<double> coeff(coeffs->fat7_coeff, coeffs->fat7_coeff + 6);
+  if (residentHisqAuxCurrent(coeff) && hisqAuxW.Precision() == param->cuda_prec && hisqAuxW.Reconstruct() == w_recon)
+    return;
+
+  // release the previous V and W before building new ones
+  hisqAuxV = GaugeField();
+  hisqAuxW = GaugeField();
+  invalidateResidentHisqAux();
+
+  // U in the build precision, extended for the fat7 smearing
+  GaugeField u_prec;
+  const GaugeField *u = gaugePrecise;
+  if (gaugePrecise->Precision() != param->cuda_prec) {
+    GaugeFieldParam u_param(*gaugePrecise);
+    u_param.create = QUDA_NULL_FIELD_CREATE;
+    u_param.setPrecision(param->cuda_prec, true);
+    u_prec = GaugeField(u_param);
+    u_prec.copy(*gaugePrecise);
+    u = &u_prec;
+  }
+  GaugeField *u_ex = createExtendedGauge(*u, R, profileFatLink);
+  u_prec = GaugeField();
+
+  // V and W are computed as computeKSLinkQuda does, into fields with the metadata of their resident
+  // layout, then copied into it
+  GaugeFieldParam gParam = hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO);
+  for (int d = 0; d < 4; d++) {
+    gParam.x[d] = gaugePrecise->X()[d];
+    gParam.r[d] = 0;
+  }
+  gParam.create = QUDA_ZERO_FIELD_CREATE;
+  gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+
+  GaugeField fat(gParam);
+  fatKSLink(fat, *u_ex, coeff.data());
+  delete u_ex;
+
+  const double unitarize_eps = 1e-14;
+  const double max_error = 1e-10;
+  const int reunit_allow_svd = 1;
+  const int reunit_svd_only = 0;
+  const double svd_rel_error = 1e-6;
+  const double svd_abs_error = 1e-6;
+  quda::setUnitarizeLinksConstants(unitarize_eps, max_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
+                                   svd_abs_error);
+
+  GaugeField unitarized(gParam);
+  *num_failures_h = 0;
+  quda::unitarizeLinks(unitarized, fat, num_failures_d);
+  if (*num_failures_h > 0)
+    errorQuda("Error in unitarization component of the hisq fattening: %d failures", *num_failures_h);
+
+  hisqAuxV = GaugeField(hisqAuxParam(fat, param->cuda_prec, QUDA_RECONSTRUCT_NO));
+  hisqAuxV.copy(fat);
+  hisqAuxV.exchangeExtendedGhost(hisqAuxV.R(), profileFatLink);
+  fat = GaugeField();
+
+  hisqAuxW = GaugeField(hisqAuxParam(unitarized, param->cuda_prec, w_recon));
+  hisqAuxW.copy(unitarized);
+  hisqAuxW.exchangeExtendedGhost(hisqAuxW.R(), profileFatLink);
+
+  setResidentHisqAuxBuilt(coeff);
+}
+
+/**
+   @return Whether the installed precise..eigensolver fields of a link type have the precisions and
+   reconstructs installGaugeField would give them for param
+ */
+static bool installedMatches(const GaugeField *precise, const GaugeField *sloppy, const GaugeField *precondition,
+                             const GaugeField *refinement, const GaugeField *eigensolver, const QudaGaugeParam &param)
+{
+  auto matches = [](const GaugeField *f, QudaPrecision prec, QudaReconstructType recon) {
+    return f && f->Precision() == prec && f->Reconstruct() == recon;
+  };
+  return matches(precise, param.cuda_prec, param.reconstruct)
+    && matches(sloppy, param.cuda_prec_sloppy, param.reconstruct_sloppy)
+    && matches(precondition, param.cuda_prec_precondition, param.reconstruct_precondition)
+    && matches(refinement, param.cuda_prec_refinement_sloppy, param.reconstruct_refinement_sloppy)
+    && matches(eigensolver, param.cuda_prec_eigensolver, param.reconstruct_eigensolver);
+}
+
+/**
+   @brief Parameters of the precise device field loadGaugeQuda creates for a link type
+ */
+static GaugeFieldParam preciseLinkParam(const QudaGaugeParam *param)
+{
+  GaugeFieldParam gauge_param(*param, nullptr);
+  gauge_param.create = QUDA_NULL_FIELD_CREATE;
+  gauge_param.reconstruct = param->reconstruct;
+  gauge_param.setPrecision(param->cuda_prec, true);
+  gauge_param.ghostExchange = QUDA_GHOST_EXCHANGE_PAD;
+  gauge_param.location = QUDA_CUDA_FIELD_LOCATION;
+  return gauge_param;
+}
+
+/**
+   @brief Create the precise field for a link type from a device field, as loadGaugeQuda creates it
+   from a host field, and install it with its sloppy copies
+ */
+static void installFromDevice(const GaugeField &src, QudaGaugeParam *param)
+{
+  auto gauge_param = preciseLinkParam(param);
+  auto precise = new GaugeField(gauge_param);
+  precise->copy(src);
+  precise->exchangeGhost();
+  installGaugeField(precise, param, gauge_param);
+}
+
+void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, QudaGaugeParam *fat_param,
+                            QudaGaugeParam *long_param)
+{
+  auto profile = pushProfile(profileFatLink);
+  checkGaugeParam(fat_param);
+  checkGaugeParam(long_param);
+  if (fat_param->type != QUDA_ASQTAD_FAT_LINKS) errorQuda("Invalid fat link type %d", fat_param->type);
+  if (long_param->type != QUDA_ASQTAD_LONG_LINKS) errorQuda("Invalid long link type %d", long_param->type);
+
+  // the coefficients of X: level2 + epsilon * naik, exactly level2 when epsilon is zero
+  std::vector<double> coeff(coeffs->level2_coeff, coeffs->level2_coeff + 6);
+  if (naik_epsilon != 0.0)
+    for (int i = 0; i < 6; i++) coeff[i] += naik_epsilon * coeffs->naik_coeff[i];
+
+  if (residentKSLinkCurrent(coeff, naik_epsilon)
+      && installedMatches(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
+                          gaugeFatEigensolver, *fat_param)
+      && installedMatches(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
+                          gaugeLongEigensolver, *long_param)
+      && gaugeLongPrecise->Scale() == long_param->scale)
+    return;
+
+  if (!residentHisqAuxCurrent()) errorQuda("HISQ auxiliary links were not built from the current resident gauge field");
+
+  // free the current fat and long links before new allocations to reduce memory overhead
+  freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);
+  freeUniqueGaugeQuda(QUDA_ASQTAD_LONG_LINKS);
+
+  // the link build reads W uncompressed
+  GaugeField w_no;
+  const GaugeField *w = &hisqAuxW;
+  if (hisqAuxW.Reconstruct() != QUDA_RECONSTRUCT_NO) {
+    GaugeFieldParam w_param(hisqAuxW);
+    w_param.create = QUDA_NULL_FIELD_CREATE;
+    w_param.reconstruct = QUDA_RECONSTRUCT_NO;
+    w_no = GaugeField(w_param);
+    w_no.copy(hisqAuxW);
+    w_no.exchangeExtendedGhost(w_no.R(), profileFatLink);
+    w = &w_no;
+  }
+
+  // X is computed in W's precision, as computeKSLinkQuda does, into a field with the metadata of
+  // the host field loadGaugeQuda would read, then installed from that copy
+  auto buildParam = [&](const QudaGaugeParam *param) {
+    auto gParam = preciseLinkParam(param);
+    gParam.create = QUDA_ZERO_FIELD_CREATE;
+    gParam.reconstruct = QUDA_RECONSTRUCT_NO;
+    gParam.setPrecision(w->Precision(), true);
+    gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+    return gParam;
+  };
+
+  {
+    GaugeField lng(buildParam(long_param));
+    longKSLink(lng, *w, coeff.data());
+    installFromDevice(lng, long_param);
+  }
+
+  {
+    GaugeField fat(buildParam(fat_param));
+    fatKSLink(fat, *w, coeff.data());
+    installFromDevice(fat, fat_param);
+  }
+
+  setResidentKSLinkBuilt(coeff, naik_epsilon);
+}
+
+void freeKSLinkResidentQuda(void)
+{
+  freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);
+  freeUniqueGaugeQuda(QUDA_ASQTAD_LONG_LINKS);
 }
 
 void computeTwoLinkQuda(void *twolink, void *inlink, QudaGaugeParam *param)
