@@ -16,6 +16,7 @@
 #include <invert_quda.h>
 #include <spin_taste.h>
 #include <contract_quda.h>
+#include <resident_gauge_state.h>
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
@@ -60,9 +61,21 @@ static int localDim[4];
 static bool invalidate_quda_gauge = true;
 static bool create_quda_gauge = false;
 
-static bool have_resident_gauge = false;
+// Version of QUDA's resident gauge field that matches MILC's host links, or 0 if none.  The
+// resident field is usable only while this is still QUDA's current version: any other write
+// to the resident field (or freeing it) makes it stale.
+static uint64_t milc_gauge_version = 0;
 
-static bool invalidate_quda_mom = true;
+static bool haveResidentGauge()
+{
+  return milc_gauge_version != 0 && milc_gauge_version == quda::residentGaugeState().u_version;
+}
+
+// Record that QUDA's current resident gauge field matches MILC's host links
+static void markResidentGauge() { milc_gauge_version = quda::residentGaugeState().u_version; }
+
+// Stop using the resident gauge field, so the next call loads the host links
+static void dropResidentGauge() { milc_gauge_version = 0; }
 
 static bool invalidate_quda_mg = true;
 
@@ -253,7 +266,7 @@ static  void invalidateGaugeQuda() {
   qudamilc_called<true>(__func__);
   freeGaugeQuda();
   invalidate_quda_gauge = true;
-  have_resident_gauge = false;
+  dropResidentGauge();
   qudamilc_called<false>(__func__);
 }
 
@@ -363,7 +376,7 @@ void qudaHisqForce(int prec, int num_terms, int num_naik_terms, double dt, doubl
   // Use to specify the reconstruct for the HISQ force calculation
   getReconstruct(gParam.reconstruct, gParam.reconstruct_sloppy);
 
-  if (!invalidate_quda_mom) {
+  if (quda::residentMomPresent()) {
     gParam.use_resident_mom = true;
     gParam.make_resident_mom = true;
     gParam.return_result_mom = false;
@@ -378,7 +391,7 @@ void qudaHisqForce(int prec, int num_terms, int num_naik_terms, double dt, doubl
                        quark_field, num_terms, num_naik_terms, coeff,
                        &gParam);
 
-  have_resident_gauge = false;
+  dropResidentGauge();
   qudamilc_called<false>(__func__);
   return;
 }
@@ -412,16 +425,15 @@ void qudaUpdateUPhasedPipeline(int prec, double eps, QudaMILCSiteArg_t *arg, int
   if (want_gaugepipe) {
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.return_result_gauge = true;
-    if (!have_resident_gauge) {
+    if (!haveResidentGauge()) {
       qudaGaugeParam.use_resident_gauge = false;
-      have_resident_gauge = true;
       if (getVerbosity() >= QUDA_VERBOSE) { printfQuda("QUDA_MILC_INTERFACE: Using gauge pipeline \n"); }
     } else {
       qudaGaugeParam.use_resident_gauge = true;
     }
   }
 
-  if (!invalidate_quda_mom) {
+  if (quda::residentMomPresent()) {
     qudaGaugeParam.use_resident_mom = true;
     qudaGaugeParam.make_resident_mom = true;
   } else {
@@ -430,6 +442,8 @@ void qudaUpdateUPhasedPipeline(int prec, double eps, QudaMILCSiteArg_t *arg, int
   }
 
   updateGaugeFieldQuda(gauge, mom, eps, 0, 0, &qudaGaugeParam);
+  // the updated field is resident and was also returned to MILC
+  if (want_gaugepipe) markResidentGauge();
   qudamilc_called<false>(__func__);
   return;
 }
@@ -472,7 +486,7 @@ void qudaUnitarizeSU3Phased(int prec, double tol, QudaMILCSiteArg_t *arg, int ph
   // when we take care of phases in QUDA we need to respect MILC boundary conditions.
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
 
-  if (!have_resident_gauge) {
+  if (!haveResidentGauge()) {
     qudaGaugeParam.make_resident_gauge = false;
     qudaGaugeParam.use_resident_gauge = false;
   } else {
@@ -480,7 +494,7 @@ void qudaUnitarizeSU3Phased(int prec, double tol, QudaMILCSiteArg_t *arg, int ph
     qudaGaugeParam.make_resident_gauge = true;
   }
   qudaGaugeParam.return_result_gauge = true;
-  have_resident_gauge = false;
+  dropResidentGauge();
 
   projectSU3Quda(gauge, tol, &qudaGaugeParam);
   invalidateGaugeQuda();
@@ -506,7 +520,6 @@ void qudaMomLoad(int prec, QudaMILCSiteArg_t *arg)
   param.return_result_mom = 0;
 
   momResidentQuda(mom, &param);
-  invalidate_quda_mom = false;
 
   qudamilc_called<false>(__func__);
 }
@@ -527,17 +540,14 @@ void qudaMomSave(int prec, QudaMILCSiteArg_t *arg)
   param.return_result_mom = 1;
 
   momResidentQuda(mom, &param);
-  invalidate_quda_mom = true;
 
   qudamilc_called<false>(__func__);
 }
 
-static bool fg_gauge_saved = false;
-
 void qudaMomResidentSave(int zero)
 {
   qudamilc_called<true>(__func__);
-  if (invalidate_quda_mom) errorQuda("No resident momentum (call qudaMomLoad first)");
+  if (!quda::residentMomPresent()) errorQuda("No resident momentum (call qudaMomLoad first)");
   saveResidentMomQuda(zero);
   qudamilc_called<false>(__func__);
 }
@@ -552,26 +562,22 @@ void qudaMomResidentRestore(void)
 void qudaGaugeResidentSave(void)
 {
   qudamilc_called<true>(__func__);
-  if (fg_gauge_saved) errorQuda("Resident gauge field is already saved");
-  if (have_resident_gauge) {
-    saveResidentGaugeQuda();
-    fg_gauge_saved = true;
-  }
+  if (quda::residentGaugeSaved()) errorQuda("Resident gauge field is already saved");
+  if (haveResidentGauge()) saveResidentGaugeQuda();
   qudamilc_called<false>(__func__);
 }
 
 void qudaGaugeResidentRestore(void)
 {
   qudamilc_called<true>(__func__);
-  if (fg_gauge_saved) {
+  if (quda::residentGaugeSaved()) {
     restoreResidentGaugeQuda();
-    have_resident_gauge = true;
-    fg_gauge_saved = false;
+    markResidentGauge();
   } else {
     // nothing was resident at the save; if a field became resident
     // during the excursion, stop using it so the next call loads the
     // host field
-    have_resident_gauge = false;
+    dropResidentGauge();
   }
   qudamilc_called<false>(__func__);
 }
@@ -589,14 +595,12 @@ double qudaMomAction(int prec, QudaMILCSiteArg_t *arg)
   param.gauge_order = arg->site ? QUDA_MILC_SITE_GAUGE_ORDER : QUDA_MILC_GAUGE_ORDER;
   param.make_resident_mom = 0;
 
-  if (!invalidate_quda_mom) {
+  if (quda::residentMomPresent()) {
     param.use_resident_mom = true;
     param.make_resident_mom = true;
-    invalidate_quda_mom = false;
   } else { // no momentum residency
     param.use_resident_mom = false;
     param.make_resident_mom = false;
-    invalidate_quda_mom = true;
   }
 
   double action = momActionQuda(mom, &param);
@@ -694,10 +698,9 @@ void qudaGaugeForcePhased(int precision, int num_loop_types, double milc_loop_co
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
   if (phase_in) qudaGaugeParam.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  if (!have_resident_gauge) {
+  if (!haveResidentGauge()) {
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.use_resident_gauge = false;
-    // have_resident_gauge = true;
   } else {
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.use_resident_gauge = true;
@@ -728,7 +731,7 @@ void qudaGaugeForcePhased(int precision, int num_loop_types, double milc_loop_co
     createGaugeForcePaths(input_path_buf[dir], dir, num_loop_types);
   }
 
-  if (!invalidate_quda_mom) {
+  if (quda::residentMomPresent()) {
     qudaGaugeParam.use_resident_mom = true;
     qudaGaugeParam.make_resident_mom = true;
     qudaGaugeParam.return_result_mom = false;
@@ -792,7 +795,7 @@ QudaGaugeParam createGaugeParamForObservables(int precision, QudaMILCSiteArg_t *
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
   if (phase_in) qudaGaugeParam.reconstruct_sloppy = qudaGaugeParam.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  if (!have_resident_gauge) {
+  if (!haveResidentGauge()) {
     qudaGaugeParam.make_resident_gauge = false;
     qudaGaugeParam.use_resident_gauge = false;
   } else {

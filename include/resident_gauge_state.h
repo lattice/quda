@@ -84,6 +84,17 @@ namespace quda
   void invalidateResidentKSLink();
 
   /**
+     @return Whether a resident momentum field is held
+   */
+  bool residentMomPresent();
+
+  /**
+     @return Whether a copy of the resident gauge field is saved
+     (saveResidentGaugeQuda) and not yet restored
+   */
+  bool residentGaugeSaved();
+
+  /**
      @brief Reset all versions, e.g. at endQuda
    */
   void resetResidentGaugeState();

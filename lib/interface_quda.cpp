@@ -746,7 +746,11 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
     // copy rather than point at to ensure that the padded region is filled in
     precise->copy(*gaugePrecise);
     precise->exchangeGhost();
-    freeUniqueGaugeQuda(QUDA_WILSON_LINKS);
+    // reloading U from its resident copy (even with a change of precision or reconstruct) leaves
+    // U unchanged; loading it into another link type consumes it
+    freeUniqueGaugeUtility(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver,
+                           gaugeExtended, false);
+    if (param->type != QUDA_WILSON_LINKS) bumpResidentGaugeVersion();
   } else {
     precise->copy(*in);
   }
@@ -831,7 +835,7 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
   switch (param->type) {
     case QUDA_WILSON_LINKS:
       gaugePrecise = precise;
-      bumpResidentGaugeVersion();
+      if (!param->use_resident_gauge) bumpResidentGaugeVersion();
       gaugeSloppy = sloppy;
       gaugePrecondition = precondition;
       gaugeRefinement = refinement;
@@ -4332,6 +4336,10 @@ void restoreResidentGaugeQuda(void)
   bumpResidentGaugeVersion();
   updateExtendedGaugeResident(true, R, profileGaugeUpdate);
 }
+
+bool quda::residentMomPresent() { return !momResident.empty(); }
+
+bool quda::residentGaugeSaved() { return gaugePreciseSaved != nullptr; }
 
 void momResidentQuda(void *mom, QudaGaugeParam *param)
 {
