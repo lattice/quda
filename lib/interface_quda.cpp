@@ -4153,6 +4153,11 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
   if (residentHisqAuxCurrent(coeff) && hisqAuxW.Precision() == param->cuda_prec && hisqAuxW.Reconstruct() == w_recon)
     return;
 
+  { // fat/long links built from an earlier U are stale: free them so they are not held during the build
+    const auto &st = residentGaugeState();
+    if (st.x_version != 0 && st.x_version != st.u_version) freeKSLinkResidentQuda();
+  }
+
   // release the previous V and W before building new ones
   hisqAuxV = GaugeField();
   hisqAuxW = GaugeField();
