@@ -411,8 +411,9 @@ void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double le
     = newMILCGaugeParam(localDim, (prec == 1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION, QUDA_GENERAL_LINKS);
 
   // make the resident gauge field hold MILC's links: the gauge pipeline leaves it so, otherwise they
-  // are uploaded.  An upload is not marked as matching MILC's links, since MILC may next update
-  // them on the host, so each link build outside the pipeline uploads them again.
+  // are uploaded.  The upload is marked as matching MILC's links, so the gauge action and force use
+  // it instead of uploading them again, until MILC changes its links and calls
+  // qudaHisqLinksResidentInvalidate.
   if (!haveResidentGauge()) {
     QudaGaugeParam u_param = param;
     u_param.type = QUDA_WILSON_LINKS;
@@ -423,6 +424,7 @@ void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double le
     u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
     u_param.t_boundary = QUDA_ANTI_PERIODIC_T;
     loadGaugeQuda(arg->site ? arg->site : arg->link, &u_param);
+    markResidentGauge();
   }
 
   memcpy(milc_hisq_coeffs.fat7_coeff, fat7_coeff, sizeof(milc_hisq_coeffs.fat7_coeff));
@@ -434,6 +436,13 @@ void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double le
   getReconstruct(param.reconstruct, param.reconstruct_sloppy);
   computeHisqAuxResidentQuda(&milc_hisq_coeffs, &param);
 
+  qudamilc_called<false>(__func__);
+}
+
+void qudaHisqLinksResidentInvalidate(void)
+{
+  qudamilc_called<true>(__func__);
+  dropResidentGauge();
   qudamilc_called<false>(__func__);
 }
 

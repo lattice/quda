@@ -935,7 +935,8 @@ extern "C" {
 
   /**
    * Resident HISQ link support: qudaHisqLinksResident,
-   * qudaHisqForceResident and QudaInvertArgs_t.use_resident_links.
+   * qudaHisqLinksResidentInvalidate, qudaHisqForceResident and
+   * QudaInvertArgs_t.use_resident_links.
    * QUDA_MILC_HAVE_RESIDENT_LINKS is defined when they are available.
    */
 #define QUDA_MILC_HAVE_RESIDENT_LINKS 1
@@ -947,6 +948,8 @@ extern "C" {
    * (QUDA_MILC_HISQ_RECONSTRUCT).  The coefficients are kept for the
    * solves that set QudaInvertArgs_t.use_resident_links, which build
    * the fat and long links from W, and for qudaHisqForceResident.
+   * Later calls that need the gauge field use the resident field in
+   * place of MILC's links until qudaHisqLinksResidentInvalidate.
    *
    * @param[in] precision The precision of the links (2 - double, 1 - single)
    * @param[in] fat7_coeff Path coefficients of the fat7 smearing
@@ -957,6 +960,15 @@ extern "C" {
    */
   void qudaHisqLinksResident(int precision, const double fat7_coeff[6], const double level2_coeff[6],
                              const double naik_coeff[6], QudaMILCSiteArg_t *arg, int phase_in);
+
+  /**
+   * Tell QUDA that MILC's links no longer match those the resident
+   * HISQ links were built from, so the next call that needs the gauge
+   * field loads MILC's links instead of using the resident field.
+   * MILC calls this wherever it invalidates its fermion links, which
+   * it does whenever it changes the gauge field.
+   */
+  void qudaHisqLinksResidentInvalidate(void);
 
   /**
    * Compute the fermion force for the HISQ quark action, as
