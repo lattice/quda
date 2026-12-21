@@ -767,7 +767,9 @@ static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, 
       gaugeEigensolver = eigensolver;
 
       if(param->overlap) gaugeExtended = extended;
-      updateExtendedGaugeResident(true, R, profileGauge);
+      // the extended copy of U is stale: drop it rather than rebuild it, as every user rebuilds it on demand
+      delete extendedGaugeResident;
+      extendedGaugeResident = nullptr;
       break;
     case QUDA_ASQTAD_FAT_LINKS:
       gaugeFatPrecise = precise;
