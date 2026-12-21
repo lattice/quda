@@ -44,6 +44,11 @@ extern "C" {
     double boundary_phase[4]; /** Boundary conditions */
     int make_resident_solution; /** Make the solution resident and don't copy back */
     int use_resident_solution; /** Use the resident solution */
+    int use_resident_links;    /** Use the resident fat and long links for naik_epsilon, built from the
+                                   resident gauge field by qudaHisqLinksResident; the fatlink and
+                                   longlink pointers must then be NULL.  Supported by
+                                   qudaMultishiftInvert, qudaDslash and qudaInvert(Msrc)(Deflatable)
+                                   without deflation. */
     QudaInverterType solver_type; /** Type of solver to use */
     double tadpole; /** Tadpole improvement factor - set to 1.0 for
                         HISQ fermions since the tadpole factor is
@@ -927,6 +932,42 @@ extern "C" {
       double* const final_residual,
       int* num_iters
       );
+
+  /**
+   * Make the resident gauge field hold MILC's current links, uploading
+   * them if it does not, and build the resident HISQ auxiliary links V
+   * and W from it, with W in the reconstruct the HISQ force uses
+   * (QUDA_MILC_HISQ_RECONSTRUCT).  The coefficients are kept for the
+   * solves that set QudaInvertArgs_t.use_resident_links, which build
+   * the fat and long links from W, and for qudaHisqForceResident.
+   *
+   * @param[in] precision The precision of the links (2 - double, 1 - single)
+   * @param[in] fat7_coeff Path coefficients of the fat7 smearing
+   * @param[in] level2_coeff Path coefficients of the second level of smearing
+   * @param[in] naik_coeff Path coefficients of the Naik correction, scaled by naik_epsilon
+   * @param[in] arg MILC's links; they must carry the MILC staggered phases
+   * @param[in] phase_in Whether the links carry the staggered phases (must be 1)
+   */
+  void qudaHisqLinksResident(int precision, const double fat7_coeff[6], const double level2_coeff[6],
+                             const double naik_coeff[6], QudaMILCSiteArg_t *arg, int phase_in);
+
+  /**
+   * Compute the fermion force for the HISQ quark action, as
+   * qudaHisqForce does, from the resident links built by
+   * qudaHisqLinksResident instead of host links.  The resident fat
+   * and long links are freed first; the next solve that uses them
+   * rebuilds them.
+   *
+   * @param[in] precision The precision of the fields
+   * @param[in] num_terms The number of quark fields
+   * @param[in] num_naik_terms The number of naik contributions
+   * @param[in] dt Integrating step size
+   * @param[in] coeff The coefficients multiplying the fermion fields in the outer product
+   * @param[in] quark_field The input fermion fields (host, MILC order)
+   * @param[in,out] milc_momentum The momentum, updated in place or kept resident as for qudaHisqForce
+   */
+  void qudaHisqForceResident(int precision, int num_terms, int num_naik_terms, double dt, double **coeff,
+                             void **quark_field, void *const milc_momentum);
 
   /**
    * Compute the fermion force for the HISQ quark action.  All fields

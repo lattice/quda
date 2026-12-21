@@ -77,6 +77,11 @@ static void markResidentGauge() { milc_gauge_version = quda::residentGaugeState(
 // Stop using the resident gauge field, so the next call loads the host links
 static void dropResidentGauge() { milc_gauge_version = 0; }
 
+// The path coefficients qudaHisqLinksResident was last called with, for the resident fat and long
+// links and the resident HISQ force
+static QudaHisqCoeffs milc_hisq_coeffs;
+static bool have_milc_hisq_coeffs = false;
+
 static bool invalidate_quda_mg = true;
 
 static void *df_preconditioner = nullptr;
@@ -394,6 +399,75 @@ void qudaHisqForce(int prec, int num_terms, int num_naik_terms, double dt, doubl
   dropResidentGauge();
   qudamilc_called<false>(__func__);
   return;
+}
+
+void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double level2_coeff[6],
+                           const double naik_coeff[6], QudaMILCSiteArg_t *arg, int phase_in)
+{
+  qudamilc_called<true>(__func__);
+  if (!phase_in) errorQuda("The resident HISQ link build needs links that carry the staggered phases");
+
+  QudaGaugeParam param
+    = newMILCGaugeParam(localDim, (prec == 1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION, QUDA_GENERAL_LINKS);
+
+  // make the resident gauge field hold MILC's links: the gauge pipeline leaves it so, otherwise they
+  // are uploaded.  An upload is not marked as matching MILC's links, since MILC may next update
+  // them on the host, so each link build outside the pipeline uploads them again.
+  if (!haveResidentGauge()) {
+    QudaGaugeParam u_param = param;
+    u_param.type = QUDA_WILSON_LINKS;
+    u_param.gauge_offset = arg->link_offset;
+    u_param.site_size = arg->size;
+    u_param.gauge_order = arg->site ? QUDA_MILC_SITE_GAUGE_ORDER : QUDA_MILC_GAUGE_ORDER;
+    u_param.staggered_phase_applied = 1;
+    u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
+    u_param.t_boundary = QUDA_ANTI_PERIODIC_T;
+    loadGaugeQuda(arg->site ? arg->site : arg->link, &u_param);
+  }
+
+  memcpy(milc_hisq_coeffs.fat7_coeff, fat7_coeff, sizeof(milc_hisq_coeffs.fat7_coeff));
+  memcpy(milc_hisq_coeffs.level2_coeff, level2_coeff, sizeof(milc_hisq_coeffs.level2_coeff));
+  memcpy(milc_hisq_coeffs.naik_coeff, naik_coeff, sizeof(milc_hisq_coeffs.naik_coeff));
+  have_milc_hisq_coeffs = true;
+
+  // W in the reconstruct the HISQ force uses
+  getReconstruct(param.reconstruct, param.reconstruct_sloppy);
+  computeHisqAuxResidentQuda(&milc_hisq_coeffs, &param);
+
+  qudamilc_called<false>(__func__);
+}
+
+void qudaHisqForceResident(int prec, int num_terms, int num_naik_terms, double dt, double **coeff, void **quark_field,
+                           void *const milc_momentum)
+{
+  qudamilc_called<true>(__func__);
+  if (!have_milc_hisq_coeffs) errorQuda("qudaHisqLinksResident has not been called");
+
+  QudaGaugeParam gParam
+    = newMILCGaugeParam(localDim, (prec == 1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION, QUDA_GENERAL_LINKS);
+
+  // Use to specify the reconstruct for the HISQ force calculation
+  getReconstruct(gParam.reconstruct, gParam.reconstruct_sloppy);
+
+  if (quda::residentMomPresent()) {
+    gParam.use_resident_mom = true;
+    gParam.make_resident_mom = true;
+    gParam.return_result_mom = false;
+  } else {
+    gParam.use_resident_mom = false;
+    gParam.make_resident_mom = false;
+    gParam.return_result_mom = true;
+  }
+
+  // free the fat and long links to lower the force's memory high-water mark; the next solve that
+  // uses them rebuilds them
+  freeKSLinkResidentQuda();
+  invalidate_quda_gauge = true;
+
+  computeHISQForceResidentQuda(milc_momentum, dt, &milc_hisq_coeffs, quark_field, num_terms, num_naik_terms, coeff,
+                               &gParam);
+
+  qudamilc_called<false>(__func__);
 }
 
 void qudaAsqtadForce(int, const double[6], const void *const[4], const void *const[4], const void *const, void *const)
@@ -1010,9 +1084,9 @@ static void setInvertParams(QudaPrecision cpu_prec, QudaPrecision cuda_prec, Qud
   }
 }
 
-static void setGaugeParams(QudaGaugeParam &fat_param, QudaGaugeParam &long_param, const void *const longlink,
-                           const int dim[4], QudaPrecision cpu_prec, QudaPrecision cuda_prec,
-                           QudaPrecision cuda_prec_sloppy, double tadpole, double naik_epsilon)
+static void setGaugeParams(QudaGaugeParam &fat_param, QudaGaugeParam &long_param, bool improved, const int dim[4],
+                           QudaPrecision cpu_prec, QudaPrecision cuda_prec, QudaPrecision cuda_prec_sloppy,
+                           double tadpole, double naik_epsilon)
 {
   for (int dir = 0; dir < 4; ++dir) fat_param.X[dir] = dim[dir];
 
@@ -1028,7 +1102,7 @@ static void setGaugeParams(QudaGaugeParam &fat_param, QudaGaugeParam &long_param
   fat_param.t_boundary = QUDA_PERIODIC_T; // anti-periodic boundary conditions are built into the gauge field
   fat_param.gauge_order = QUDA_MILC_GAUGE_ORDER;
 
-  if (longlink != nullptr) {
+  if (improved) {
     // improved staggered parameters
     fat_param.type = QUDA_ASQTAD_FAT_LINKS;
 
@@ -1044,7 +1118,61 @@ static void setGaugeParams(QudaGaugeParam &fat_param, QudaGaugeParam &long_param
     fat_param.type = QUDA_SU3_LINKS;
     fat_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   }
+}
 
+/**
+   @brief Whether a solve uses the resident fat and long links, checking that the call is consistent
+ */
+static bool useResidentLinks(const QudaInvertArgs_t &inv_args, const void *fatlink, const void *longlink)
+{
+  if (!inv_args.use_resident_links) return false;
+  if (fatlink != nullptr || longlink != nullptr)
+    errorQuda("use_resident_links is set, but host fat or long links were passed");
+  if (!have_milc_hisq_coeffs) errorQuda("use_resident_links is set, but qudaHisqLinksResident has not been called");
+  return true;
+}
+
+/**
+   @brief Error if a solve that does not support resident links is asked to use them
+ */
+static void rejectResidentLinks(const QudaInvertArgs_t &inv_args, const char *func)
+{
+  if (inv_args.use_resident_links) errorQuda("%s does not support use_resident_links", func);
+}
+
+/**
+   @brief Install the solver's fat and long links: the resident links for inv_args.naik_epsilon,
+   built from the resident W if they are not already installed, or MILC's host links as before
+   @return Whether the resident links are used
+ */
+static bool loadSolverLinks(const QudaInvertArgs_t &inv_args, const void *fatlink, const void *longlink,
+                            QudaGaugeParam &fat_param, QudaGaugeParam &long_param, QudaInvertParam &invertParam,
+                            int num_iters)
+{
+  if (useResidentLinks(inv_args, fatlink, longlink)) {
+    loadKSLinkResidentQuda(&milc_hisq_coeffs, inv_args.naik_epsilon, &fat_param, &long_param);
+    // a later solve given host links loads them
+    invalidate_quda_gauge = true;
+    return true;
+  }
+
+  // dirty hack to invalidate the cached gauge field without breaking interface compatability
+  if (num_iters == -1 || !canReuseResidentGauge(&invertParam)) invalidateGaugeQuda();
+
+  if (invalidate_quda_gauge || !create_quda_gauge) {
+    loadGaugeQuda(const_cast<void *>(fatlink), &fat_param);
+    if (longlink != nullptr) loadGaugeQuda(const_cast<void *>(longlink), &long_param);
+    invalidate_quda_gauge = false;
+  }
+  return false;
+}
+
+/**
+   @brief Release the solver's links after a solve as before, unless they are the resident links
+ */
+static void releaseSolverLinks(bool resident_links)
+{
+  if (!resident_links && !create_quda_gauge) invalidateGaugeQuda();
 }
 
 static void setEigensolverParams(QudaEigensolverArgs_t eig_args, QudaEigParam *qep)
@@ -1172,8 +1300,8 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
 
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr || inv_args.use_resident_links, localDim, host_precision,
+                 device_precision, device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
 
   QudaInvertParam invertParam = newQudaInvertParam();
 
@@ -1194,17 +1322,10 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
   ColorSpinorParam csParam;
   setColorSpinorParams(localDim, host_precision, &csParam);
 
-  // dirty hack to invalidate the cached gauge field without breaking interface compatability
-  if (*num_iters == -1 || !canReuseResidentGauge(&invertParam)) invalidateGaugeQuda();
-
   // set the solver
-  if (invalidate_quda_gauge || !create_quda_gauge) {
-    loadGaugeQuda(const_cast<void *>(fatlink), &fat_param);
-    if (longlink != nullptr) loadGaugeQuda(const_cast<void *>(longlink), &long_param);
-    invalidate_quda_gauge = false;
-  }
+  bool resident_links = loadSolverLinks(inv_args, fatlink, longlink, fat_param, long_param, invertParam, *num_iters);
 
-  if (longlink == nullptr) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
+  if (longlink == nullptr && !resident_links) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
 
   void **sln_pointer = (void **)safe_malloc(num_offsets * sizeof(void *));
   int quark_offset = getColorVectorOffset(local_parity, false, localDim) * host_precision;
@@ -1222,7 +1343,7 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
     final_fermilab_residual[i] = invertParam.true_res_hq_offset[i];
   } // end loop over number of offsets
 
-  if (!create_quda_gauge) invalidateGaugeQuda();
+  releaseSolverLinks(resident_links);
 
   qudamilc_called<false>(__func__, verbosity);
 } // qudaMultiShiftInvert
@@ -1345,6 +1466,7 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  rejectResidentLinks(inv_args, __func__);
 
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
   QudaPrecision device_precision = (quda_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
@@ -1367,8 +1489,8 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
   if (invalidate_quda_gauge || !create_quda_gauge) {
     QudaGaugeParam fat_param = newQudaGaugeParam();
     QudaGaugeParam long_param = newQudaGaugeParam();
-    setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                   inv_args.tadpole, inv_args.naik_epsilon);
+    setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
+                   device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
     // Keep the eigensolver gauge at the genuine eigensolver precision even when forceOuterDouble()
     // has promoted the precise gauge to double. The deflation eigenvectors and every operator that
     // consumes them downstream run at the eigensolver precision, so the eigensolver gauge must match that.
@@ -1603,6 +1725,7 @@ void qudaExactCurrent(int external_precision, int quda_precision, const void *co
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  rejectResidentLinks(inv_args, __func__);
 
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
   // The exact current is built entirely from the deflation eigenvectors so the gauge field and the
@@ -1626,8 +1749,8 @@ void qudaExactCurrent(int external_precision, int quda_precision, const void *co
   if (reload) invalidateGaugeQuda();
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
+                 device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
   if (invalidate_quda_gauge || !create_quda_gauge) {
     loadGaugeQuda(const_cast<void *>(fatlink), &fat_param);
     if (longlink != nullptr) loadGaugeQuda(const_cast<void *>(longlink), &long_param);
@@ -1724,8 +1847,8 @@ void qudaDslash(int external_precision, int quda_precision, QudaInvertArgs_t inv
   QudaPrecision device_precision_sloppy = device_precision;
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr || inv_args.use_resident_links, localDim, host_precision,
+                 device_precision, device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
   QudaInvertParam invertParam = newQudaInvertParam();
 
   QudaParity local_parity = inv_args.evenodd;
@@ -1735,21 +1858,14 @@ void qudaDslash(int external_precision, int quda_precision, QudaInvertArgs_t inv
                   QUDA_CG_INVERTER, &invertParam);
   ColorSpinorParam csParam;
   setColorSpinorParams(localDim, host_precision, &csParam);
-  // dirty hack to invalidate the cached gauge field without breaking interface compatability
-  if (*num_iters == -1 || !canReuseResidentGauge(&invertParam)) invalidateGaugeQuda();
+  bool resident_links = loadSolverLinks(inv_args, fatlink, longlink, fat_param, long_param, invertParam, *num_iters);
 
-  if (invalidate_quda_gauge || !create_quda_gauge) {
-    loadGaugeQuda(const_cast<void *>(fatlink), &fat_param);
-    if (longlink != nullptr) loadGaugeQuda(const_cast<void *>(longlink), &long_param);
-    invalidate_quda_gauge = false;
-  }
-
-  if (longlink == nullptr) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
+  if (longlink == nullptr && !resident_links) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
   int src_offset = getColorVectorOffset(other_parity, false, localDim);
   int dst_offset = getColorVectorOffset(local_parity, false, localDim);
   dslashQuda(static_cast<char *>(dst) + dst_offset * host_precision,
              static_cast<char *>(src) + src_offset * host_precision, &invertParam, local_parity);
-  if (!create_quda_gauge) invalidateGaugeQuda();
+  releaseSolverLinks(resident_links);
 
   qudamilc_called<false>(__func__, verbosity);
 } // qudaDslash
@@ -1768,7 +1884,7 @@ void qudaShift(int external_precision, int quda_precision, const void *const lin
   QudaGaugeParam gparam = newQudaGaugeParam();
   QudaGaugeParam dparam = newQudaGaugeParam();
 
-  setGaugeParams(gparam, dparam, nullptr, localDim, host_precision, device_precision, device_precision_sloppy, 1.0, 0.0);
+  setGaugeParams(gparam, dparam, false, localDim, host_precision, device_precision, device_precision_sloppy, 1.0, 0.0);
   gparam.type = QUDA_WILSON_LINKS;
   gparam.make_resident_gauge = true;
   QudaInvertParam invertParam = newQudaInvertParam();
@@ -1818,7 +1934,7 @@ void qudaSpinTaste(int external_precision, int quda_precision, const void *const
   QudaGaugeParam gparam = newQudaGaugeParam();
   QudaGaugeParam dparam = newQudaGaugeParam();
 
-  setGaugeParams(gparam, dparam, nullptr, localDim, host_precision, device_precision, device_precision_sloppy, 1.0, 0.0);
+  setGaugeParams(gparam, dparam, false, localDim, host_precision, device_precision, device_precision_sloppy, 1.0, 0.0);
   gparam.type = QUDA_WILSON_LINKS;
   gparam.make_resident_gauge = true;
   QudaInvertParam invertParam = newQudaInvertParam();
@@ -1909,8 +2025,8 @@ void qudaInvertMsrcDeflatable(int external_precision, int quda_precision, double
 
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr || inv_args.use_resident_links, localDim, host_precision,
+                 device_precision, device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
 
   QudaParity local_parity = inv_args.evenodd;
   QudaParity other_parity = local_parity == QUDA_EVEN_PARITY ? QUDA_ODD_PARITY : QUDA_EVEN_PARITY;
@@ -1925,6 +2041,8 @@ void qudaInvertMsrcDeflatable(int external_precision, int quda_precision, double
 
   // Deflation parameters
   invertParam.eig_param = (qep.n_ev_deflate > 0) ? &qep : nullptr;
+  if (invertParam.eig_param && inv_args.use_resident_links)
+    errorQuda("Deflation is not supported with use_resident_links");
   invertParam.tol_restart = eig_args.tol_restart;
   invertParam.cuda_prec_eigensolver = eig_args.prec_eigensolver;
 
@@ -1976,16 +2094,9 @@ void qudaInvertMsrcDeflatable(int external_precision, int quda_precision, double
     }
   }
 
-  // dirty hack to invalidate the cached gauge field without breaking interface compatability
-  if (*num_iters == -1 || !canReuseResidentGauge(&invertParam)) invalidateGaugeQuda();
+  bool resident_links = loadSolverLinks(inv_args, fatlink, longlink, fat_param, long_param, invertParam, *num_iters);
 
-  if (invalidate_quda_gauge || !create_quda_gauge) {
-    loadGaugeQuda(const_cast<void *>(fatlink), &fat_param);
-    if (longlink != nullptr) loadGaugeQuda(const_cast<void *>(longlink), &long_param);
-    invalidate_quda_gauge = false;
-  }
-
-  if (longlink == nullptr) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
+  if (longlink == nullptr && !resident_links) invertParam.dslash_type = QUDA_STAGGERED_DSLASH;
 
   int quark_offset = getColorVectorOffset(local_parity, false, localDim) * host_precision;
   void **sln_pointer = (void **)safe_malloc(num_src * sizeof(void *));
@@ -2035,7 +2146,7 @@ void qudaInvertMsrcDeflatable(int external_precision, int quda_precision, double
   *final_residual = invertParam.true_res[num_src - 1];
   *final_fermilab_residual = invertParam.true_res_hq[num_src - 1];
 
-  if (!create_quda_gauge) invalidateGaugeQuda();
+  releaseSolverLinks(resident_links);
 
   qudamilc_called<false>(__func__, verbosity);
 } // qudaInvertMsrcDeflatable
@@ -2052,6 +2163,7 @@ void qudaEigCGInvert(int external_precision, int quda_precision, double mass, Qu
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  rejectResidentLinks(inv_args, __func__);
 
   if (target_fermilab_residual == 0 && target_residual == 0) errorQuda("qudaInvert: requesting zero residual\n");
 
@@ -2067,8 +2179,8 @@ void qudaEigCGInvert(int external_precision, int quda_precision, double mass, Qu
 
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
+                 device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
 
   QudaInvertParam invertParam = newQudaInvertParam();
 
@@ -2181,6 +2293,7 @@ void *qudaMultigridCreate(int external_precision, int quda_precision, double mas
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  rejectResidentLinks(inv_args, __func__);
 
   // Flip the sign of the mass to fix a consistency issue between MILC, QUDA full
   // parity dslash operator
@@ -2193,8 +2306,8 @@ void *qudaMultigridCreate(int external_precision, int quda_precision, double mas
 
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
+                 device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
 
   // Set some other smart defaults
   fat_param.type = QUDA_ASQTAD_FAT_LINKS;
@@ -2261,6 +2374,7 @@ void qudaInvertMsrcMG(int external_precision, int quda_precision, double mass, Q
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  rejectResidentLinks(inv_args, __func__);
 
   // FIXME: Flip the sign of the mass to fix a consistency issue between
   // MILC, QUDA full parity dslash operator
@@ -2277,8 +2391,8 @@ void qudaInvertMsrcMG(int external_precision, int quda_precision, double mass, Q
 
   QudaGaugeParam fat_param = newQudaGaugeParam();
   QudaGaugeParam long_param = newQudaGaugeParam();
-  setGaugeParams(fat_param, long_param, longlink, localDim, host_precision, device_precision, device_precision_sloppy,
-                 inv_args.tadpole, inv_args.naik_epsilon);
+  setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
+                 device_precision_sloppy, inv_args.tadpole, inv_args.naik_epsilon);
 
   fat_param.cuda_prec_refinement_sloppy = fat_param.cuda_prec_sloppy;
   fat_param.cuda_prec_precondition = mg_pack->preconditioner_precision;
@@ -2929,8 +3043,8 @@ void qudaTwoLinkGaussianSmear( int external_precision, int quda_precision, void 
   // dummies
   double tadpole = 0;
   double naik_epsilon = 0;
-  
-  setGaugeParams( gaugeParam, gaugeParam, nullptr, dim, cpu_prec, cuda_prec, cuda_prec_sloppy, tadpole, naik_epsilon );
+
+  setGaugeParams(gaugeParam, gaugeParam, false, dim, cpu_prec, cuda_prec, cuda_prec_sloppy, tadpole, naik_epsilon);
 
   gaugeParam.reconstruct = QUDA_RECONSTRUCT_NO; // need to fix
   gaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
