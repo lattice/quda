@@ -1763,6 +1763,12 @@ add_test(NAME gauge_exchange
   --dim 4 6 8 10
   --gtest_output=xml:gauge_exchange_test.xml)
 
+# a local T of 2 with a halo of 2 wraps the extended field around the global lattice more than once
+add_test(NAME gauge_exchange_small_t
+  COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:gauge_exchange_test> ${MPIEXEC_POSTFLAGS}
+  --dim 4 6 8 2 --gtest_filter=TBoundaryExtended*
+  --gtest_output=xml:gauge_exchange_small_t_test.xml)
+
 if (TARGET dilution_test)
   add_test(NAME dilution_test
     COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:dilution_test> ${MPIEXEC_POSTFLAGS}

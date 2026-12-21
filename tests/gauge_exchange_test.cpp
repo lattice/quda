@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include <quda.h>
 #include <comm_quda.h>
@@ -415,6 +416,82 @@ void GaugeExchangeTest::run()
 TEST_P(GaugeExchangeTest, extended) { run(); }
 
 /**
+ * @brief Test of GaugeField::applyTBoundary on an extended, possibly reconstructed field: fill and exchange an extended
+ * field as GaugeExchangeTest does, put the antiperiodic t sign into its links, and check every site, halo included,
+ * against the host links with the sign of the last global t slice.  Run with --tdim 2 to make the halo wrap around the
+ * global lattice more than once.
+ */
+class GaugeTBoundaryExchangeTest : public GaugeExchangeTest
+{
+};
+
+TEST_P(GaugeTBoundaryExchangeTest, apply_extended)
+{
+  uint64_t global_volume = 1;
+  for (int d = 0; d < 4; d++) global_volume *= comm_dim(d) * X[d];
+  const matrix sentinel = linkValue(global_volume, 0, geometry, su3());
+  const int global_t = comm_dim(3) * X[3];
+  auto link = [&](const int x[4], int dir) { return linkValue(globalIndex(x), dir, geometry, su3()); };
+  // the t links of the last global time slice carry the sign
+  auto sign = [&](const int x[4], int dir) {
+    const int t = ((comm_coord(3) * X[3] + x[3]) % global_t + global_t) % global_t;
+    return dir == 3 && t == global_t - 1 ? -1.0 : 1.0;
+  };
+
+  GaugeField staging(
+    fieldParam(QUDA_CPU_FIELD_LOCATION, host_order, QUDA_RECONSTRUCT_NO, R, QUDA_GHOST_EXCHANGE_EXTENDED));
+  GaugeField reference(
+    fieldParam(QUDA_CPU_FIELD_LOCATION, host_order, QUDA_RECONSTRUCT_NO, R, QUDA_GHOST_EXCHANGE_EXTENDED));
+  for (int parity = 0; parity < 2; parity++) {
+    for (size_t cb = 0; cb < staging.VolumeCB(); cb++) {
+      int x[4];
+      localCoords(x, cb, parity, staging);
+      const size_t i = parity * staging.VolumeCB() + cb;
+      for (int dir = 0; dir < geometry; dir++) {
+        setLink(staging, i, dir, interior(x) ? link(x, dir) : sentinel);
+        setLink(reference, i, dir, expectLink(x) ? sign(x, dir) * link(x, dir) : sentinel);
+      }
+    }
+  }
+
+  GaugeField field(fieldParam(location, host_order, recon, R, QUDA_GHOST_EXCHANGE_EXTENDED));
+  field.copy(staging);
+  field.exchangeExtendedGhost(R, no_comms_fill);
+  field.applyTBoundary();
+  EXPECT_EQ(field.TBoundary(), QUDA_ANTI_PERIODIC_T);
+
+  // the host copy reconstructs the links under the field's antiperiodic label
+  auto result_param = fieldParam(QUDA_CPU_FIELD_LOCATION, host_order, QUDA_RECONSTRUCT_NO, R, QUDA_GHOST_EXCHANGE_EXTENDED);
+  result_param.t_boundary = QUDA_ANTI_PERIODIC_T;
+  GaugeField result(result_param);
+  result.copy(field);
+
+  const double tol = (recon == QUDA_RECONSTRUCT_NO ? 1.0 : 10.0) * getTolerance(test_prec);
+  std::vector<int> bad_per_slice(X[3] + 2 * R[3], 0);
+  int failures = 0;
+  for (int parity = 0; parity < 2; parity++) {
+    for (size_t cb = 0; cb < result.VolumeCB(); cb++) {
+      int x[4];
+      localCoords(x, cb, parity, result);
+      const size_t i = parity * result.VolumeCB() + cb;
+      for (int dir = 0; dir < geometry; dir++) {
+        if (linkDeviation(result, reference, i, dir) <= tol) continue;
+        failures++;
+        bad_per_slice[x[3] + R[3]]++;
+      }
+    }
+  }
+  if (failures) {
+    std::stringstream ss;
+    ss << "rank " << comm_rank() << ": links that differ per extended t slice:";
+    for (size_t t = 0; t < bad_per_slice.size(); t++) ss << " " << bad_per_slice[t];
+    printf("%s\n", ss.str().c_str());
+  }
+  comm_allreduce_int(failures);
+  EXPECT_EQ(failures, 0) << failures << " links differ from the reference after applyTBoundary";
+}
+
+/**
  * @brief Return the name of a test case, built from its parameters.
  *
  * @param[in] param Test parameters
@@ -503,6 +580,18 @@ INSTANTIATE_TEST_SUITE_P(DeviceScalar, GaugeExchangeTest,
                                             ::testing::Values(QUDA_SCALAR_GEOMETRY), radii, ::testing::Bool(),
                                             ::testing::Bool(), ::testing::Values(false),
                                             ::testing::Range(0, n_partitions)),
+                         getGaugeExchangeTestName);
+
+// only time is partitioned (forced loopback on one rank), so the halo is a time halo; reconstruct NO is the control
+INSTANTIATE_TEST_SUITE_P(TBoundaryExtended, GaugeTBoundaryExchangeTest,
+                         ::testing::Combine(::testing::Values(QUDA_SINGLE_PRECISION),
+                                            ::testing::Values(QUDA_CUDA_FIELD_LOCATION),
+                                            ::testing::Values(QUDA_QDP_GAUGE_ORDER),
+                                            ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12,
+                                                              QUDA_RECONSTRUCT_8),
+                                            ::testing::Values(QUDA_VECTOR_GEOMETRY), radii, ::testing::Values(false),
+                                            ::testing::Values(false), ::testing::Values(false),
+                                            ::testing::Values(8)),
                          getGaugeExchangeTestName);
 
 int main(int argc, char **argv)
