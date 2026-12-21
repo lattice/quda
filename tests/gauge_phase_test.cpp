@@ -433,14 +433,16 @@ class GaugeTBoundaryTest : public ::testing::TestWithParam<t_boundary_test_t>
 // applyTBoundary puts the antiperiodic sign into the links of a field without phases and records it, and
 // removeTBoundary takes it out again, as the test utilities apply the sign.  Reconstruct NO stores the links exactly,
 // so the fields must agree exactly; the others rebuild part of each link, so the fields agree within the tests'
-// usual tolerance, getTolerance.  Long links take reconstruct NO, 13 or 9: 12 and 8 rebuild the sign on one time
+// usual tolerance, getTolerance, or ten times it for the 8 parameter forms.  Long links take reconstruct NO, 13 or 9: 12 and 8 rebuild the sign on one time
 // slice, not three.
 TEST_P(GaugeTBoundaryTest, apply_remove)
 {
   const auto [prec, recon, link_type] = GetParam();
   if (!quda::is_enabled(prec) || (QUDA_RECONSTRUCT & getReconstructNibble(recon)) == 0) GTEST_SKIP();
   if (link_type == QUDA_THREE_LINKS && (recon == QUDA_RECONSTRUCT_12 || recon == QUDA_RECONSTRUCT_8)) GTEST_SKIP();
-  const double tol = recon == QUDA_RECONSTRUCT_NO ? 0.0 : getTolerance(prec);
+  // the 8 parameter forms rebuild more of each link than 12 and 13, and lose accuracy in single precision
+  const bool eight_parameter = recon == QUDA_RECONSTRUCT_8 || recon == QUDA_RECONSTRUCT_9;
+  const double tol = recon == QUDA_RECONSTRUCT_NO ? 0.0 : (eight_parameter ? 10 : 1) * getTolerance(prec);
   const auto u = random_field(prec, QUDA_PERIODIC_T, link_type);
   quda::GaugeField host_signed(u);
   applyGaugeTemporalBCs(host_signed, QUDA_ANTI_PERIODIC_T);
