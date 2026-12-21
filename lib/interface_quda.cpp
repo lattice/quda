@@ -4388,8 +4388,10 @@ void createCloverQuda(QudaInvertParam* invertParam)
   computeFmunu(Fmunu, *ex);
   computeClover(*cloverPrecise, Fmunu, invertParam->clover_coeff);
 
+  // with dynamic inverse the inverse aliases the clover field: only compute trlog
+  cloverInvert(*cloverPrecise, cloverPrecise->Reconstruct() || clover::dynamic_inverse());
   // if the clover reconstruction is enabled then we just compute the trace log
-  cloverInvert(*cloverPrecise, cloverPrecise->Reconstruct());
+  //cloverInvert(*cloverPrecise, cloverPrecise->Reconstruct());
 
   if (ex != gauge) delete ex;
 }
