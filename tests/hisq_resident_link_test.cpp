@@ -4,7 +4,9 @@
 // the same kernels on the same data, so they must agree bitwise.  With W in recon 13 or a Naik
 // correction (built here as one coefficient set instead of the host's fn0 + epsilon * fn_deps) they
 // agree to rounding.  Also checks the HISQ fermion force from the resident links against the force
-// from host links, which must agree bitwise.
+// from host links, which must agree bitwise, and that after the resident gauge field changes (gauge
+// force, update, reunitarization, as an MD step runs them) the links, force and gauge observables are
+// those of the new field.
 
 #include <cstring>
 #include <vector>
@@ -139,7 +141,7 @@ static void init()
 }
 
 // host path, as MILC runs it today: V, W and X built on the device and returned, X loaded back
-static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps)
+static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps, void *u = milc_sitelink)
 {
   size_t bytes = 4 * V * gauge_site_size * sizeof(double);
   std::vector<double> v(bytes / sizeof(double)), w(v.size()), fat(v.size()), lng(v.size());
@@ -147,7 +149,7 @@ static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps)
 
   QudaGaugeParam p = gauge_param;
   p.type = QUDA_GENERAL_LINKS;
-  computeKSLinkQuda(v.data(), nullptr, w.data(), milc_sitelink, coeffs.fat7_coeff, &p);
+  computeKSLinkQuda(v.data(), nullptr, w.data(), u, coeffs.fat7_coeff, &p);
   p.staggered_phase_applied = 1;
   computeKSLinkQuda(fat.data(), lng.data(), nullptr, w.data(), coeffs.level2_coeff, &p);
   if (eps != 0.0) {
@@ -167,10 +169,8 @@ static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps)
   return slots;
 }
 
-// resident path: U loaded once, V and W kept on the device, X installed from there.  With
-// eps_from, X is first installed for that Naik epsilon and then changed to eps.
-static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstructType long_recon, double eps,
-                                      const double *eps_from = nullptr)
+// parameters of the resident gauge field as MILC loads it: phases applied, uncompressed, double
+static QudaGaugeParam residentUParam()
 {
   QudaGaugeParam u_param = gauge_param;
   u_param.type = QUDA_WILSON_LINKS;
@@ -180,6 +180,15 @@ static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstru
   u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
   u_param.cuda_prec_sloppy = u_param.cuda_prec_precondition = QUDA_DOUBLE_PRECISION;
   u_param.cuda_prec_refinement_sloppy = u_param.cuda_prec_eigensolver = QUDA_DOUBLE_PRECISION;
+  return u_param;
+}
+
+// resident path: U loaded once, V and W kept on the device, X installed from there.  With
+// eps_from, X is first installed for that Naik epsilon and then changed to eps.
+static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstructType long_recon, double eps,
+                                      const double *eps_from = nullptr)
+{
+  QudaGaugeParam u_param = residentUParam();
   loadGaugeQuda(milc_sitelink, &u_param);
 
   QudaGaugeParam aux_param = gauge_param;
@@ -306,32 +315,25 @@ static QudaGaugeParam forceParam(QudaReconstructType recon)
 }
 
 static std::vector<double> hostForce(QudaReconstructType recon, std::vector<std::vector<double>> &quarks,
-                                     double **coeff)
+                                     double **coeff, void *u = milc_sitelink)
 {
   std::vector<double> v(4 * V * gauge_site_size), w(v.size()), mom(4 * V * mom_site_size, 0.0);
   QudaGaugeParam p = gauge_param;
   p.type = QUDA_GENERAL_LINKS;
-  computeKSLinkQuda(v.data(), nullptr, w.data(), milc_sitelink, coeffs.fat7_coeff, &p);
+  computeKSLinkQuda(v.data(), nullptr, w.data(), u, coeffs.fat7_coeff, &p);
 
   void *fermion[num_terms];
   for (int i = 0; i < num_terms; i++) fermion[i] = quarks[i].data();
   QudaGaugeParam f = forceParam(recon);
-  computeHISQForceQuda(mom.data(), 0.37, coeffs.level2_coeff, coeffs.fat7_coeff, w.data(), v.data(), milc_sitelink,
-                       fermion, num_terms, num_naik_terms, coeff, &f);
+  computeHISQForceQuda(mom.data(), 0.37, coeffs.level2_coeff, coeffs.fat7_coeff, w.data(), v.data(), u, fermion,
+                       num_terms, num_naik_terms, coeff, &f);
   return mom;
 }
 
 static std::vector<double> residentForce(QudaReconstructType recon, std::vector<std::vector<double>> &quarks,
                                          double **coeff)
 {
-  QudaGaugeParam u_param = gauge_param;
-  u_param.type = QUDA_WILSON_LINKS;
-  u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
-  u_param.staggered_phase_applied = 1;
-  u_param.reconstruct = u_param.reconstruct_sloppy = u_param.reconstruct_precondition = QUDA_RECONSTRUCT_NO;
-  u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
-  u_param.cuda_prec_sloppy = u_param.cuda_prec_precondition = QUDA_DOUBLE_PRECISION;
-  u_param.cuda_prec_refinement_sloppy = u_param.cuda_prec_eigensolver = QUDA_DOUBLE_PRECISION;
+  QudaGaugeParam u_param = residentUParam();
   loadGaugeQuda(milc_sitelink, &u_param);
 
   QudaGaugeParam aux_param = gauge_param;
@@ -378,6 +380,212 @@ TEST_P(HisqResidentForceTest, momentum)
 }
 
 INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentForceTest, ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
+                         [](testing::TestParamInfo<QudaReconstructType> info) {
+                           return std::string("recon") + std::to_string(info.param);
+                         });
+
+// The resident gauge field changing, in the order an MD step runs it: the gauge force (which keeps an
+// extended copy of U with the staggered phases removed), the update of U, its reunitarization, then the
+// HISQ links and force rebuilt for the new U.  The installed links and the force must be bitwise those
+// of the host path on the new U, and the gauge observables computed from the resident field, whatever
+// extended copy of it is held, must be bitwise those of a freshly loaded field.
+static const double force_coeff[num_terms + num_naik_terms][2]
+  = {{0.625, -0.058}, {0.21, 0.013}, {-0.44, 0.087}, {0.3125, -0.029}};
+
+static int opp(int d) { return 7 - d; }
+
+struct Observables {
+  double ploop[2];
+  std::vector<double> traces; // complex, interleaved
+};
+
+// the Polyakov loop and the traces of the six plaquettes at each site, from the resident field
+static Observables residentObservables()
+{
+  const int num_paths = 6, length = 4;
+  std::vector<std::vector<int>> loops;
+  for (int mu = 0; mu < 4; mu++)
+    for (int nu = mu + 1; nu < 4; nu++) loops.push_back({mu, nu, opp(mu), opp(nu)});
+  int *paths[num_paths], lengths[num_paths];
+  double loop_coeff[num_paths];
+  for (int i = 0; i < num_paths; i++) {
+    paths[i] = loops[i].data();
+    lengths[i] = length;
+    loop_coeff[i] = 1.0;
+  }
+
+  Observables o;
+  polyakovLoopQuda(o.ploop, 3);
+  o.traces.resize(2 * num_paths);
+  computeGaugeLoopTraceQuda(reinterpret_cast<double _Complex *>(o.traces.data()), paths, lengths, loop_coeff, num_paths,
+                            length, 1.0);
+  return o;
+}
+
+static void expectSameObservables(const Observables &ref, const Observables &res, const char *when)
+{
+  SCOPED_TRACE(when);
+  EXPECT_EQ(ref.ploop[0], res.ploop[0]) << "Polyakov loop";
+  EXPECT_EQ(ref.ploop[1], res.ploop[1]) << "Polyakov loop";
+  for (size_t i = 0; i < ref.traces.size(); i++) EXPECT_EQ(ref.traces[i], res.traces[i]) << "loop trace " << i / 2;
+}
+
+static Observables freshObservables(void *u)
+{
+  QudaGaugeParam u_param = residentUParam();
+  loadGaugeQuda(u, &u_param);
+  auto o = residentObservables();
+  freeGaugeQuda();
+  return o;
+}
+
+static size_t countDiffs(const std::vector<double> &a, const std::vector<double> &b)
+{
+  double n = 0;
+  for (size_t j = 0; j < a.size(); j++)
+    if (memcmp(&a[j], &b[j], sizeof(double)) != 0) n++;
+  comm_allreduce_sum(n);
+  return static_cast<size_t>(n);
+}
+
+class HisqResidentUpdateTest : public ::testing::TestWithParam<QudaReconstructType>
+{
+};
+
+TEST_P(HisqResidentUpdateTest, u_changes)
+{
+  const auto recon = GetParam();
+  auto quarks = makeQuarks();
+  double c[num_terms + num_naik_terms][2];
+  memcpy(c, force_coeff, sizeof(c));
+  double *coeff[num_terms + num_naik_terms] = {c[0], c[1], c[2], c[3]};
+  void *fermion[num_terms];
+  for (int i = 0; i < num_terms; i++) fermion[i] = quarks[i].data();
+
+  // the gauge field the step starts from, with HISQ links built and installed from it
+  const size_t n_link = 4 * V * gauge_site_size;
+  std::vector<double> u(static_cast<double *>(milc_sitelink), static_cast<double *>(milc_sitelink) + n_link);
+  QudaGaugeParam u_param = residentUParam();
+  loadGaugeQuda(u.data(), &u_param);
+  QudaGaugeParam aux_param = gauge_param;
+  aux_param.reconstruct = recon;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, recon, 0.0);
+  loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
+
+  // gauge force from the resident field, as the MILC interface runs it with a resident field: it keeps
+  // its extended copy of U, with the phases removed
+  const int num_paths = 6, max_length = 3;
+  std::vector<int> path_data(4 * num_paths * max_length);
+  int *path_ptr[4][num_paths], **input_path_buf[4], length[num_paths];
+  double loop_coeff[num_paths];
+  for (int dir = 0; dir < 4; dir++) {
+    int index = 0;
+    for (int i = 0; i < num_paths; i++) path_ptr[dir][i] = &path_data[(dir * num_paths + i) * max_length];
+    for (int i = 0; i < 4; ++i) {
+      if (i == dir) continue;
+      int *p = path_ptr[dir][index++];
+      p[0] = i, p[1] = opp(dir), p[2] = opp(i);
+      p = path_ptr[dir][index++];
+      p[0] = opp(i), p[1] = opp(dir), p[2] = i;
+    }
+    input_path_buf[dir] = path_ptr[dir];
+  }
+  for (int i = 0; i < num_paths; i++) {
+    length[i] = max_length;
+    loop_coeff[i] = 1.0;
+  }
+
+  QudaGaugeParam step_param = residentUParam();
+  step_param.use_resident_gauge = 1;
+  step_param.make_resident_gauge = 1;
+  // the momentum is kept resident, as MILC keeps it across a step
+  step_param.use_resident_mom = 0;
+  step_param.make_resident_mom = 1;
+  step_param.return_result_mom = 0;
+  step_param.overwrite_mom = 1;
+  computeGaugeForceQuda(nullptr, nullptr, input_path_buf, length, loop_coeff, num_paths, max_length, 0.1, &step_param);
+  step_param.use_resident_mom = 1;
+
+  // observables from the resident field with that extended copy held
+  auto before = residentObservables();
+
+  // the resident field's links, force and observables after a change of U, with the field as returned
+  // to the host to compute their references from
+  struct Stage {
+    const char *name;
+    std::vector<double> u;
+    Observables obs;
+    std::vector<Slot> links;
+    std::vector<double> force;
+  };
+  std::vector<Stage> stages;
+  auto measure = [&](const char *name) {
+    Stage st {name, u, residentObservables(), {}, std::vector<double>(4 * V * mom_site_size, 0.0)};
+    // V and W for the new U: the links installed from the previous U are freed before they are built
+    computeHisqAuxResidentQuda(&coeffs, &aux_param);
+    EXPECT_EQ(nullptr, gaugeFatPrecise) << name << ": fat links of the previous U still held";
+    EXPECT_EQ(nullptr, gaugeLongPrecise) << name << ": long links of the previous U still held";
+    loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
+    st.links = downloadInstalled();
+    QudaGaugeParam f = forceParam(recon);
+    computeHISQForceResidentQuda(st.force.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f);
+    stages.push_back(std::move(st));
+  };
+
+  // update U with that momentum, then reunitarize it, each result returned to the host as MILC has it.
+  // The links are rebuilt after each: MILC rebuilds them after updates that are not followed by a
+  // reunitarization too.
+  step_param.return_result_gauge = 1;
+  updateGaugeFieldQuda(u.data(), nullptr, 0.05, 0, 0, &step_param);
+  ASSERT_NE(0,
+            countDiffs(
+              u, std::vector<double>(static_cast<double *>(milc_sitelink), static_cast<double *>(milc_sitelink) + n_link)))
+    << "the update left U unchanged";
+  measure("after the update");
+  projectSU3Quda(u.data(), 1e-6, &step_param);
+  measure("after the reunitarization");
+  freeGaugeQuda();
+
+  // references from freshly loaded fields and the host path
+  expectSameObservables(freshObservables(milc_sitelink), before, "before the update");
+  for (auto &st : stages) {
+    SCOPED_TRACE(st.name);
+    expectSameObservables(freshObservables(st.u.data()), st.obs, st.name);
+
+    auto ref_links = hostPath(recon, 0.0, st.u.data());
+    for (size_t i = 0; i < ref_links.size(); i++) {
+      SCOPED_TRACE(slot_name[i]);
+      const auto &res = st.links[i];
+      auto n = countDiffs(ref_links[i].data, res.data);
+      double max_diff = 0.0, max_ref = 0.0;
+      for (size_t j = 0; j < ref_links[i].data.size(); j++) {
+        max_diff = std::max(max_diff, std::abs(ref_links[i].data[j] - res.data[j]));
+        max_ref = std::max(max_ref, std::abs(ref_links[i].data[j]));
+      }
+      comm_allreduce_max(max_diff);
+      comm_allreduce_max(max_ref);
+      printfQuda("%s, %-18s prec %d recon %2d: %8zu values differ, max |diff| / max |x| = %.3e\n", st.name,
+                 slot_name[i], res.prec, res.recon, n, max_diff / max_ref);
+      if (recon == QUDA_RECONSTRUCT_NO)
+        EXPECT_EQ(0u, n) << "links differ from the host path on the new U";
+      else // W in recon 13 rounds differently from the host path's recon-18 W
+        EXPECT_LE(max_diff / max_ref,
+                  res.prec == QUDA_HALF_PRECISION     ? 2e-3 :
+                    res.prec == QUDA_SINGLE_PRECISION ? 1e-6 :
+                                                        1e-13)
+          << "links differ from the host path on the new U";
+    }
+
+    auto ref_force = hostForce(recon, quarks, coeff, st.u.data());
+    auto n = countDiffs(ref_force, st.force);
+    printfQuda("%s, force recon %2d: %zu of %zu momentum values differ\n", st.name, recon, n, ref_force.size());
+    EXPECT_EQ(0u, n) << "force differs from the host path on the new U";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentUpdateTest, ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
                          [](testing::TestParamInfo<QudaReconstructType> info) {
                            return std::string("recon") + std::to_string(info.param);
                          });
