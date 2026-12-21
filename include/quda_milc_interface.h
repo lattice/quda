@@ -934,6 +934,13 @@ extern "C" {
       );
 
   /**
+   * Resident HISQ link support: qudaHisqLinksResident,
+   * qudaHisqForceResident and QudaInvertArgs_t.use_resident_links.
+   * QUDA_MILC_HAVE_RESIDENT_LINKS is defined when they are available.
+   */
+#define QUDA_MILC_HAVE_RESIDENT_LINKS 1
+
+  /**
    * Make the resident gauge field hold MILC's current links, uploading
    * them if it does not, and build the resident HISQ auxiliary links V
    * and W from it, with W in the reconstruct the HISQ force uses
