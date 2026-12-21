@@ -66,17 +66,13 @@ namespace quda {
       // (Ghost() method) not set (this is temporary work around)
       void *ghost[8] = {};
       for (int dim = 0; dim < 4; dim++) {
-        for (int dir = 0; dir < 2; dir++) {
-          ghost[2 * dim + dir] = (char *)x_halo.Ghost2() + x_halo.GhostOffset(dim, dir);
-        }
+        for (int dir = 0; dir < 2; dir++) { ghost[2 * dim + dir] = x_halo.GhostFace(dim, dir); }
       }
       this->x_halo.resetGhost(ghost, x_halo.SiteSubset());
       ColorSpinorField::bufferIndex = (1 - ColorSpinorField::bufferIndex);
 
       for (int dim = 0; dim < 4; dim++) {
-        for (int dir = 0; dir < 2; dir++) {
-          ghost[2 * dim + dir] = (char *)p_halo.Ghost2() + p_halo.GhostOffset(dim, dir);
-        }
+        for (int dir = 0; dir < 2; dir++) { ghost[2 * dim + dir] = p_halo.GhostFace(dim, dir); }
       }
       this->p_halo.resetGhost(ghost, x_halo.SiteSubset());
       ColorSpinorField::bufferIndex = (1 - ColorSpinorField::bufferIndex);

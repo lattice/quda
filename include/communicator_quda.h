@@ -329,7 +329,13 @@ namespace quda
           for (int dim = 0; dim < 4; ++dim) {
             int neighbor_rank = comm_neighbor_rank(dir, dim);
             if (neighbor_rank == comm_rank()) continue;
-            if constexpr (!device::is_enabled_mnnvl_comms()) {
+#ifdef MNNVL_COMMS
+            // POSIX file-descriptor handles only reach ranks on the same node, like the non-MNNVL path
+            const bool node_local_p2p = !comm_fabric_handles_enabled();
+#else
+            const bool node_local_p2p = true;
+#endif
+            if (node_local_p2p) {
               const int gpuid = comm_gpuid();
               char *hostname = comm_hostname();
 
@@ -709,7 +715,7 @@ namespace quda
     }
   }
 
-  char config_string[128];
+  char config_string[160];
   bool config_init = false;
 
   /**
@@ -756,6 +762,15 @@ namespace quda
         snprintf(suffix, sizeof(suffix), ",p2p_islands=%016llx", static_cast<unsigned long long>(hash));
         strcat(config_string, suffix);
       }
+#ifdef MNNVL_COMMS
+      if (!comm_nvshmem_enabled()) {
+        strcat(config_string, ",bufloc=");
+        strcat(config_string, comm_localize_p2p_buffers() == QUDA_LOCALIZE_DEFAULT ? "1" : "0");
+        strcat(config_string, comm_localize_gdr_buffers() == QUDA_LOCALIZE_DEFAULT ? "1" : "0");
+        strcat(config_string, ",fabric=");
+        strcat(config_string, comm_fabric_handles_enabled() ? "1" : "0");
+      }
+#endif
       config_init = true;
     }
 
