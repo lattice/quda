@@ -5227,7 +5227,10 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, u_out);
     bumpResidentGaugeVersion();
-    updateExtendedGaugeResident(true, R, profileGaugeUpdate);
+    // the extended copy of U is stale: drop it rather than rebuild it, as the next user (e.g., the
+    // gauge force) builds its own
+    delete extendedGaugeResident;
+    extendedGaugeResident = nullptr;
   }
 
   if (param->make_resident_mom && !param->use_resident_mom)
@@ -5277,7 +5280,10 @@ void projectSU3Quda(void *gauge_h, double tol, QudaGaugeParam *param)
     bumpResidentGaugeVersion();
   }
 
-  if (param->make_resident_gauge) { updateExtendedGaugeResident(true, R, profileProject); }
+  if (param->make_resident_gauge) { // the extended copy of U is stale: drop it rather than rebuild it
+    delete extendedGaugeResident;
+    extendedGaugeResident = nullptr;
+  }
 }
 
 void staggeredPhaseQuda(void *gauge_h, QudaGaugeParam *param)
@@ -5401,6 +5407,9 @@ void polyakovLoopQuda(double ploop[2], int dir)
 
   QudaGaugeObservableParam obsParam = newQudaGaugeObservableParam();
   obsParam.compute_polyakov_loop = QUDA_BOOLEAN_TRUE;
+  // the observables are computed on the extended copy of U (rebuilt here if it was dropped), so its phase
+  // state decides
+  updateExtendedGaugeResident(false, R, profileGaugeObs);
   obsParam.remove_staggered_phase
     = extendedGaugeResident->StaggeredPhaseApplied() ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   gaugeObservablesQuda(&obsParam);
@@ -5422,6 +5431,9 @@ void computeGaugeLoopTraceQuda(double _Complex *traces, int **input_path_buf, in
   obsParam.num_paths = num_paths;
   obsParam.max_length = max_length;
   obsParam.factor = factor;
+  // the observables are computed on the extended copy of U (rebuilt here if it was dropped), so its phase
+  // state decides
+  updateExtendedGaugeResident(false, R, profileGaugeObs);
   obsParam.remove_staggered_phase
     = extendedGaugeResident->StaggeredPhaseApplied() ? QUDA_BOOLEAN_TRUE : QUDA_BOOLEAN_FALSE;
   gaugeObservablesQuda(&obsParam);
