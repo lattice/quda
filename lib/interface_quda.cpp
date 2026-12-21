@@ -4065,7 +4065,9 @@ void computeKSLinkQuda(void *fatlink, void *longlink, void *ulink, void *inlink,
   GaugeField *cudaInLink = new GaugeField(gParam);
 
   cudaInLink->copy(cpuInLink);
-  GaugeField *cudaInLinkEx = createExtendedGauge(*cudaInLink, R, profileFatLink);
+  GaugeField *cudaInLinkExPtr = createExtendedGauge(*cudaInLink, R, profileFatLink);
+  GaugeField cudaInLinkEx = std::move(*cudaInLinkExPtr);
+  delete cudaInLinkExPtr;
 
   delete cudaInLink;
 
@@ -4077,30 +4079,17 @@ void computeKSLinkQuda(void *fatlink, void *longlink, void *ulink, void *inlink,
 
   if (longlink) {
     GaugeField longLink(gParam);
-    longKSLink(longLink, *cudaInLinkEx, path_coeff);
+    computeHisqLinks(nullptr, &longLink, cudaInLinkEx, path_coeff);
     cpuLongLink.copy(longLink);
   }
 
-  GaugeField fatLink(gParam);
-  fatKSLink(fatLink, *cudaInLinkEx, path_coeff);
-  if (fatlink) cpuFatLink.copy(fatLink);
-
-  if (ulink) {
-    const double unitarize_eps = 1e-14;
-    const double max_error = 1e-10;
-    const int reunit_allow_svd = 1;
-    const int reunit_svd_only = 0;
-    const double svd_rel_error = 1e-6;
-    const double svd_abs_error = 1e-6;
-    quda::setUnitarizeLinksConstants(unitarize_eps, max_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
-                                     svd_abs_error);
-
-    GaugeField unitarizedLink(gParam);
-
-    *num_failures_h = 0;
-    quda::unitarizeLinks(unitarizedLink, fatLink, num_failures_d); // unitarize on the gpu
-    if (*num_failures_h > 0)
-      errorQuda("Error in unitarization component of the hisq fattening: %d failures", *num_failures_h);
+  if (!ulink) {
+    GaugeField fatLink(gParam);
+    computeHisqLinks(&fatLink, nullptr, cudaInLinkEx, path_coeff);
+    if (fatlink) cpuFatLink.copy(fatLink);
+  } else {
+    auto [fatLink, unitarizedLink] = computeHisqAuxLinks(std::move(cudaInLinkEx), gParam, gParam, path_coeff);
+    if (fatlink) cpuFatLink.copy(fatLink);
 
     // project onto SU(3) if using the Chroma convention
     if (param->staggered_phase_type == QUDA_STAGGERED_PHASE_CHROMA) {
@@ -4115,8 +4104,6 @@ void computeKSLinkQuda(void *fatlink, void *longlink, void *ulink, void *inlink,
 
     cpuUnitarizedLink.copy(unitarizedLink);
   }
-
-  delete cudaInLinkEx;
 }
 
 /**
@@ -4154,6 +4141,9 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
               gaugePrecise->Reconstruct());
   if (!gaugePrecise->StaggeredPhaseApplied())
     errorQuda("Resident gauge field does not carry the staggered phases the HISQ link build expects");
+  if (gaugePrecise->Precision() != param->cuda_prec)
+    errorQuda("Resident gauge field precision %d does not match the requested HISQ link precision %d",
+              gaugePrecise->Precision(), param->cuda_prec);
 
   QudaReconstructType w_recon = param->reconstruct == QUDA_RECONSTRUCT_9 ? QUDA_RECONSTRUCT_13 : param->reconstruct;
   if (w_recon != QUDA_RECONSTRUCT_NO && w_recon != QUDA_RECONSTRUCT_13)
@@ -4168,53 +4158,13 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
   hisqAuxW = GaugeField();
   invalidateResidentHisqAux();
 
-  // U in the build precision, extended for the fat7 smearing
-  GaugeField u_prec;
-  const GaugeField *u = gaugePrecise;
-  if (gaugePrecise->Precision() != param->cuda_prec) {
-    GaugeFieldParam u_param(*gaugePrecise);
-    u_param.create = QUDA_NULL_FIELD_CREATE;
-    u_param.setPrecision(param->cuda_prec, true);
-    u_prec = GaugeField(u_param);
-    u_prec.copy(*gaugePrecise);
-    u = &u_prec;
-  }
-  GaugeField *u_ex = createExtendedGauge(*u, R, profileFatLink);
-  u_prec = GaugeField();
-
-  // V is computed as computeKSLinkQuda does, into a field with the metadata of its resident layout,
-  // and copied into that layout; W is unitarized from it straight into its resident layout
-  GaugeFieldParam gParam = hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO);
-  for (int d = 0; d < 4; d++) {
-    gParam.x[d] = gaugePrecise->X()[d];
-    gParam.r[d] = 0;
-  }
-  gParam.create = QUDA_ZERO_FIELD_CREATE;
-  gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-
-  GaugeField fat(gParam);
-  fatKSLink(fat, *u_ex, coeff.data());
+  // V and W are computed straight into their resident layouts
+  GaugeField *u_ex = createExtendedGauge(*gaugePrecise, R, profileFatLink);
+  auto [v, w] = computeHisqAuxLinks(std::move(*u_ex), hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO),
+                                    hisqAuxParam(*gaugePrecise, param->cuda_prec, w_recon), coeff.data());
   delete u_ex;
-
-  const double unitarize_eps = 1e-14;
-  const double max_error = 1e-10;
-  const int reunit_allow_svd = 1;
-  const int reunit_svd_only = 0;
-  const double svd_rel_error = 1e-6;
-  const double svd_abs_error = 1e-6;
-  quda::setUnitarizeLinksConstants(unitarize_eps, max_error, reunit_allow_svd, reunit_svd_only, svd_rel_error,
-                                   svd_abs_error);
-
-  hisqAuxW = GaugeField(hisqAuxParam(fat, param->cuda_prec, w_recon));
-  *num_failures_h = 0;
-  quda::unitarizeLinks(hisqAuxW, fat, num_failures_d);
-  if (*num_failures_h > 0)
-    errorQuda("Error in unitarization component of the hisq fattening: %d failures", *num_failures_h);
-  hisqAuxW.exchangeExtendedGhost(hisqAuxW.R(), profileFatLink);
-
-  hisqAuxV = GaugeField(hisqAuxParam(fat, param->cuda_prec, QUDA_RECONSTRUCT_NO));
-  hisqAuxV.copy(fat);
-  hisqAuxV.exchangeExtendedGhost(hisqAuxV.R(), profileFatLink);
+  hisqAuxV = std::move(v);
+  hisqAuxW = std::move(w);
 
   setResidentHisqAuxBuilt(coeff);
 }
@@ -4251,35 +4201,46 @@ static GaugeFieldParam preciseLinkParam(const QudaGaugeParam *param)
 }
 
 /**
-   @brief Build the precise field for a link type on the device and install it with its sloppy
-   copies.  When the precise field is in the build precision, build computes into it directly, in
-   its reconstruct; otherwise build computes into a reconstruct-18 field in the build precision,
-   with the precise field's metadata, which is then copied into it as loadGaugeQuda copies a host
-   field.
-   @param[in] param The link type's parameters
-   @param[in] build_prec The precision of the computation
-   @param[in] build The computation, writing into the field it is given
+   @brief A link type's precise device field, as loadGaugeQuda creates it, and the field X is
+   computed into for it: the precise field itself when it is in the build precision, otherwise a
+   reconstruct-18 field in the build precision with its metadata, copied into it by install()
  */
-template <typename Build> static void buildAndInstall(QudaGaugeParam *param, QudaPrecision build_prec, Build &&build)
-{
-  auto gauge_param = preciseLinkParam(param);
-  gauge_param.create = QUDA_ZERO_FIELD_CREATE;
-  auto precise = new GaugeField(gauge_param);
-  if (precise->Precision() == build_prec) {
-    build(*precise);
-  } else {
-    auto build_param = gauge_param;
-    build_param.reconstruct = QUDA_RECONSTRUCT_NO;
-    build_param.setPrecision(build_prec, true);
-    build_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
-    GaugeField src(build_param);
-    build(src);
-    precise->copy(src);
+struct ResidentLinkBuild {
+  QudaGaugeParam *param;
+  GaugeFieldParam gauge_param;
+  GaugeField *precise;
+  GaugeField transient;
+
+  ResidentLinkBuild(QudaGaugeParam *param, QudaPrecision build_prec) :
+    param(param), gauge_param(preciseLinkParam(param))
+  {
+    gauge_param.create = QUDA_ZERO_FIELD_CREATE;
+    precise = new GaugeField(gauge_param);
+    if (precise->Precision() != build_prec) {
+      auto build_param = gauge_param;
+      build_param.reconstruct = QUDA_RECONSTRUCT_NO;
+      build_param.setPrecision(build_prec, true);
+      build_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+      transient = GaugeField(build_param);
+    }
   }
-  precise->exchangeGhost();
-  gauge_param.create = QUDA_NULL_FIELD_CREATE;
-  installGaugeField(precise, param, gauge_param);
-}
+
+  GaugeField *target() { return transient.Bytes() ? &transient : precise; }
+
+  /**
+     @brief Install the precise field, with its sloppy copies, as loadGaugeQuda installs a host field
+   */
+  void install()
+  {
+    if (transient.Bytes()) {
+      precise->copy(transient);
+      transient = GaugeField();
+    }
+    precise->exchangeGhost();
+    gauge_param.create = QUDA_NULL_FIELD_CREATE;
+    installGaugeField(precise, param, gauge_param);
+  }
+};
 
 void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, QudaGaugeParam *fat_param,
                             QudaGaugeParam *long_param)
@@ -4309,22 +4270,12 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);
   freeUniqueGaugeQuda(QUDA_ASQTAD_LONG_LINKS);
 
-  // the link build reads W uncompressed
-  GaugeField w_no;
-  const GaugeField *w = &hisqAuxW;
-  if (hisqAuxW.Reconstruct() != QUDA_RECONSTRUCT_NO) {
-    GaugeFieldParam w_param(hisqAuxW);
-    w_param.create = QUDA_NULL_FIELD_CREATE;
-    w_param.reconstruct = QUDA_RECONSTRUCT_NO;
-    w_no = GaugeField(w_param);
-    w_no.copy(hisqAuxW);
-    w_no.exchangeExtendedGhost(w_no.R(), profileFatLink);
-    w = &w_no;
-  }
-
   // X is computed in W's precision, as computeKSLinkQuda does
-  buildAndInstall(long_param, w->Precision(), [&](GaugeField &lng) { longKSLink(lng, *w, coeff.data()); });
-  buildAndInstall(fat_param, w->Precision(), [&](GaugeField &fat) { fatKSLink(fat, *w, coeff.data()); });
+  ResidentLinkBuild lng(long_param, hisqAuxW.Precision());
+  ResidentLinkBuild fat(fat_param, hisqAuxW.Precision());
+  computeHisqLinks(fat.target(), lng.target(), hisqAuxW, coeff.data());
+  lng.install();
+  fat.install();
 
   setResidentKSLinkBuilt(coeff, naik_epsilon);
 }

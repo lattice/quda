@@ -1422,8 +1422,9 @@ extern "C" {
    * same coefficients, precision and reconstruct.
    * @param coeffs Path coefficients (fat7_coeff is used)
    * @param param Gauge parameters: cuda_prec is the precision of V and
-   *        W, and reconstruct the reconstruct of W (18, or 13; 9 is
-   *        treated as 13)
+   *        W, which must be that of the resident gauge field, and
+   *        reconstruct the reconstruct of W (18, or 13; 9 is treated
+   *        as 13)
    */
   void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *param);
 
