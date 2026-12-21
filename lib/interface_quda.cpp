@@ -4225,6 +4225,39 @@ struct ResidentLinkBuild {
     }
   }
 
+  /**
+     @brief Reuse the installed precise field old, whose sloppy copies are already freed.  X is
+     updated in old itself when old is a reconstruct-18 field in the build precision and the new
+     parameters keep it so; otherwise X is updated in a reconstruct-18 copy in the build
+     precision, and old is freed before the new precise field is allocated
+   */
+  ResidentLinkBuild(QudaGaugeParam *param, QudaPrecision build_prec, GaugeField *old) :
+    param(param), gauge_param(preciseLinkParam(param))
+  {
+    auto build_param = gauge_param;
+    build_param.reconstruct = QUDA_RECONSTRUCT_NO;
+    build_param.setPrecision(build_prec, true);
+    build_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+
+    if (old->Precision() == build_prec && old->Reconstruct() == QUDA_RECONSTRUCT_NO
+        && gauge_param.Precision() == build_prec && gauge_param.reconstruct == QUDA_RECONSTRUCT_NO) {
+      // the long-link scale follows the Naik epsilon; a reconstruct-18 field only carries it
+      precise = old;
+      precise->Scale(gauge_param.scale);
+      return;
+    }
+
+    if (old->Precision() == build_prec && old->Reconstruct() == QUDA_RECONSTRUCT_NO) {
+      transient = std::move(*old);
+    } else {
+      transient = GaugeField(build_param);
+      transient.copy(*old);
+    }
+    delete old;
+    gauge_param.create = QUDA_NULL_FIELD_CREATE;
+    precise = new GaugeField(gauge_param);
+  }
+
   GaugeField *target() { return transient.Bytes() ? &transient : precise; }
 
   /**
@@ -4265,6 +4298,46 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
     return;
 
   if (!residentHisqAuxCurrent()) errorQuda("HISQ auxiliary links were not built from the current resident gauge field");
+
+  // The Naik correction has only one-link and Naik terms, so if the installed X was built from the
+  // current U and W with these coefficients at another epsilon, X for this epsilon follows from it
+  // without recomputing the staples
+  double one_link_delta = 0.0, long_ratio = 0.0;
+  bool change_naik = false;
+  {
+    const auto &state = residentGaugeState();
+    std::vector<double> installed(coeffs->level2_coeff, coeffs->level2_coeff + 6);
+    if (state.x_naik_epsilon != 0.0)
+      for (int i = 0; i < 6; i++) installed[i] += state.x_naik_epsilon * coeffs->naik_coeff[i];
+    if (state.x_version != 0 && state.x_version == state.u_version && installed == state.x_coeff && gaugeFatPrecise
+        && gaugeLongPrecise && installed[1] != 0.0) {
+      change_naik = true;
+      for (int i = 2; i < 6; i++) change_naik = change_naik && coeff[i] == installed[i];
+      // as fatKSLink folds the Lepage term into the one-link term
+      one_link_delta = (coeff[0] - 6.0 * coeff[5]) - (installed[0] - 6.0 * installed[5]);
+      long_ratio = coeff[1] / installed[1];
+    }
+  }
+
+  if (change_naik) {
+    // free all but the precise fields, which are reused
+    GaugeField *fat_old = gaugeFatPrecise, *long_old = gaugeLongPrecise;
+    freeUniqueGaugeUtility(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
+                           gaugeFatEigensolver, gaugeFatExtended, true);
+    freeUniqueGaugeUtility(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
+                           gaugeLongEigensolver, gaugeLongExtended, true);
+    gaugeFatPrecise = gaugeLongPrecise = nullptr;
+    invalidateResidentKSLink();
+
+    ResidentLinkBuild lng(long_param, hisqAuxW.Precision(), long_old);
+    ResidentLinkBuild fat(fat_param, hisqAuxW.Precision(), fat_old);
+    changeHisqLinksNaik(*fat.target(), *lng.target(), hisqAuxW, one_link_delta, long_ratio);
+    lng.install();
+    fat.install();
+
+    setResidentKSLinkBuilt(coeff, naik_epsilon);
+    return;
+  }
 
   // free the current fat and long links before new allocations to reduce memory overhead
   freeUniqueGaugeQuda(QUDA_ASQTAD_FAT_LINKS);

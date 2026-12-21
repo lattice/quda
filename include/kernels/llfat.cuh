@@ -25,6 +25,7 @@ namespace quda {
     Link link;
     Gauge u;
     real coeff;
+    bool accumulate = false; /** Whether the one-link term is added to the link, rather than overwriting it */
 
     int_fastdiv X[4];
     int_fastdiv E[4];
@@ -103,7 +104,12 @@ namespace quda {
       using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
 
       Link a = arg.u(dir, linkIndex(x,arg.E), parity);
-      arg.link(dir, x_cb, parity) = arg.coeff*a;
+      Link f = arg.coeff * a;
+      if (arg.accumulate) {
+        Link f0 = arg.link(dir, x_cb, parity);
+        f += f0;
+      }
+      arg.link(dir, x_cb, parity) = f;
     }
   };
 

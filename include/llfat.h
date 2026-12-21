@@ -16,6 +16,14 @@ namespace quda {
   void fatKSLink(GaugeField &fat, const GaugeField &u, const double *coeff);
 
   /**
+     @brief Add a multiple of the one-link term to the fat links: fat += coeff * u
+     @param fat[in,out] The fat links, on u's interior lattice
+     @param u[in] The input gauge field, possibly extended
+     @param coeff[in] Coefficient of the one-link term
+  */
+  void addOneLink(GaugeField &fat, const GaugeField &u, double coeff);
+
+  /**
      @brief Compute the long links for an improved staggered (Kogut-Susskind) fermions.
      @param lng[out] The computed long link (only computed if lng!=0)
      @param u[in] The input gauge field
@@ -52,5 +60,19 @@ namespace quda {
      correction included)
   */
   void computeHisqLinks(GaugeField *fat, GaugeField *lng, const GaugeField &w, const double coeff[6]);
+
+  /**
+     @brief Change the Naik epsilon of HISQ fat and long links computed from W.  The Naik
+     correction has only one-link and Naik terms, so the links for the new epsilon follow from
+     those for the old one: the fat links gain a multiple of W, and the long links, which are
+     the Naik term alone, are rescaled.
+     @param[in,out] fat The fat links, reconstruct 18, in W's precision
+     @param[in,out] lng The long links, reconstruct 18, in W's precision
+     @param[in] w W, as given to computeHisqLinks
+     @param[in] one_link_delta Change in the effective one-link coefficient
+     @param[in] long_ratio Ratio of the new Naik coefficient to the old one
+  */
+  void changeHisqLinksNaik(GaugeField &fat, GaugeField &lng, const GaugeField &w, double one_link_delta,
+                           double long_ratio);
 
 } // namespace quda

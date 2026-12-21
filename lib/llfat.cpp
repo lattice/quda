@@ -12,7 +12,7 @@ namespace quda
   void applyLongLink(const GaugeField &u, GaugeField &lng, double coeff);
 
   template <typename Float, QudaReconstructType recon>
-  void applyOneLink(const GaugeField &u, GaugeField &fat, double coeff);
+  void applyOneLink(const GaugeField &u, GaugeField &fat, double coeff, bool accumulate);
 
   template <typename Float, QudaReconstructType recon>
   void applyStaple(const GaugeField &u, GaugeField &fat, GaugeField &staple, const GaugeField &mulink, int nu, int dir1,
@@ -25,12 +25,12 @@ namespace quda
     });
   }
 
-  void computeOneLink(GaugeField &fat, const GaugeField &u, double coeff)
+  void computeOneLink(GaugeField &fat, const GaugeField &u, double coeff, bool accumulate = false)
   {
     if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
       errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
     instantiatePrecReconNo12(
-      u, [&]<typename Float, QudaReconstructType recon>() { applyOneLink<Float, recon>(u, fat, coeff); });
+      u, [&]<typename Float, QudaReconstructType recon>() { applyOneLink<Float, recon>(u, fat, coeff, accumulate); });
   }
 
   // Compute the staple field for direction nu, excluding the directions dir1 and dir2.
@@ -50,6 +50,17 @@ namespace quda
       getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
     } else {
       errorQuda("Long-link computation requires staggered operator to be enabled");
+    }
+  }
+
+  void addOneLink(GaugeField &fat, const GaugeField &u, double coeff)
+  {
+    if constexpr (is_enabled<QUDA_STAGGERED_DSLASH>()) {
+      getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
+      computeOneLink(fat, u, coeff, true);
+      getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+    } else {
+      errorQuda("Fat-link computation requires staggered operator to be enabled");
     }
   }
 

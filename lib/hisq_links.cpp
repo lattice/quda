@@ -6,23 +6,47 @@
 namespace quda
 {
 
+  /**
+     @brief The link kernels read reconstruct 18 or 12; W in any other reconstruct is unpacked
+     into w_unpacked
+     @param[out] w_unpacked Holds the unpacked W, if one is needed
+     @param[in] w W
+     @param[in] exchange Whether the unpacked W's extended ghosts are needed
+     @return W as the link kernels read it
+   */
+  static const GaugeField &readableW(GaugeField &w_unpacked, const GaugeField &w, bool exchange)
+  {
+    if (w.Reconstruct() == QUDA_RECONSTRUCT_NO || w.Reconstruct() == QUDA_RECONSTRUCT_12) return w;
+    GaugeFieldParam param(w);
+    param.create = QUDA_NULL_FIELD_CREATE;
+    param.reconstruct = QUDA_RECONSTRUCT_NO;
+    w_unpacked = GaugeField(param);
+    w_unpacked.copy(w);
+    if (exchange) w_unpacked.exchangeExtendedGhost(w_unpacked.R());
+    return w_unpacked;
+  }
+
   void computeHisqLinks(GaugeField *fat, GaugeField *lng, const GaugeField &w, const double coeff[6])
   {
-    // the link kernels read reconstruct 18 or 12; other reconstructs are unpacked first
     GaugeField w_unpacked;
-    const GaugeField *in = &w;
-    if (w.Reconstruct() != QUDA_RECONSTRUCT_NO && w.Reconstruct() != QUDA_RECONSTRUCT_12) {
-      GaugeFieldParam param(w);
-      param.create = QUDA_NULL_FIELD_CREATE;
-      param.reconstruct = QUDA_RECONSTRUCT_NO;
-      w_unpacked = GaugeField(param);
-      w_unpacked.copy(w);
-      w_unpacked.exchangeExtendedGhost(w_unpacked.R());
-      in = &w_unpacked;
-    }
+    const GaugeField &in = readableW(w_unpacked, w, true);
 
-    if (lng) longKSLink(*lng, *in, coeff);
-    if (fat) fatKSLink(*fat, *in, coeff);
+    if (lng) longKSLink(*lng, in, coeff);
+    if (fat) fatKSLink(*fat, in, coeff);
+  }
+
+  void changeHisqLinksNaik(GaugeField &fat, GaugeField &lng, const GaugeField &w, double one_link_delta,
+                           double long_ratio)
+  {
+    for (auto f : {&fat, &lng})
+      if (f->Reconstruct() != QUDA_RECONSTRUCT_NO || f->Precision() != w.Precision())
+        errorQuda("Links must be reconstruct 18 in W's precision (have reconstruct %d precision %d, W precision %d)",
+                  f->Reconstruct(), f->Precision(), w.Precision());
+
+    // the one-link term reads only the interior of W, so no ghosts are needed
+    GaugeField w_unpacked;
+    addOneLink(fat, readableW(w_unpacked, w, false), one_link_delta);
+    ax(long_ratio, lng);
   }
 
   std::pair<GaugeField, GaugeField> computeHisqAuxLinks(GaugeField &&u, const GaugeFieldParam &v_param,

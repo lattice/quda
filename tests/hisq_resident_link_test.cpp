@@ -167,8 +167,10 @@ static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps)
   return slots;
 }
 
-// resident path: U loaded once, V and W kept on the device, X installed from there
-static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstructType long_recon, double eps)
+// resident path: U loaded once, V and W kept on the device, X installed from there.  With
+// eps_from, X is first installed for that Naik epsilon and then changed to eps.
+static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstructType long_recon, double eps,
+                                      const double *eps_from = nullptr)
 {
   QudaGaugeParam u_param = gauge_param;
   u_param.type = QUDA_WILSON_LINKS;
@@ -185,8 +187,21 @@ static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstru
   computeHisqAuxResidentQuda(&coeffs, &aux_param);
 
   QudaGaugeParam fat_param, long_param;
-  setLinkParams(fat_param, long_param, long_recon, eps);
-  loadKSLinkResidentQuda(&coeffs, eps, &fat_param, &long_param);
+  if (eps_from) {
+    setLinkParams(fat_param, long_param, long_recon, *eps_from);
+    loadKSLinkResidentQuda(&coeffs, *eps_from, &fat_param, &long_param);
+    // double reconstruct-18 links are changed in place, so an unchanged pointer shows the installed X
+    // was changed rather than rebuilt
+    GaugeField *fat_from = gaugeFatPrecise, *long_from = gaugeLongPrecise;
+    setLinkParams(fat_param, long_param, long_recon, eps);
+    loadKSLinkResidentQuda(&coeffs, eps, &fat_param, &long_param);
+    EXPECT_EQ(fat_from, gaugeFatPrecise) << "installed fat links were rebuilt for a Naik epsilon change";
+    if (long_recon == QUDA_RECONSTRUCT_NO)
+      EXPECT_EQ(long_from, gaugeLongPrecise) << "installed long links were rebuilt for a Naik epsilon change";
+  } else {
+    setLinkParams(fat_param, long_param, long_recon, eps);
+    loadKSLinkResidentQuda(&coeffs, eps, &fat_param, &long_param);
+  }
 
   // a second request with the same key must keep the installed links
   GaugeField *fat_before = gaugeFatPrecise, *long_before = gaugeLongPrecise;
@@ -199,7 +214,7 @@ static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstru
   return slots;
 }
 
-using test_t = std::tuple<QudaReconstructType, QudaReconstructType, double>;
+using test_t = std::tuple<QudaReconstructType, QudaReconstructType, double, bool>;
 
 class HisqResidentLinkTest : public ::testing::TestWithParam<test_t>
 {
@@ -207,10 +222,12 @@ class HisqResidentLinkTest : public ::testing::TestWithParam<test_t>
 
 TEST_P(HisqResidentLinkTest, installed_links)
 {
-  auto [w_recon, long_recon, eps] = GetParam();
+  auto [w_recon, long_recon, eps, switched] = GetParam();
+  // a switched X is first installed for the other tested epsilon
+  const double eps_from = eps == 0.0 ? -0.1 : 0.0;
   auto ref = hostPath(long_recon, eps);
-  auto res = residentPath(w_recon, long_recon, eps);
-  const bool bitwise = w_recon == QUDA_RECONSTRUCT_NO && eps == 0.0;
+  auto res = residentPath(w_recon, long_recon, eps, switched ? &eps_from : nullptr);
+  const bool bitwise = w_recon == QUDA_RECONSTRUCT_NO && eps == 0.0 && !switched;
 
   for (size_t i = 0; i < ref.size(); i++) {
     SCOPED_TRACE(slot_name[i]);
@@ -235,8 +252,8 @@ TEST_P(HisqResidentLinkTest, installed_links)
       EXPECT_EQ(ref[i].link_max, res[i].link_max);
       EXPECT_EQ(n, 0.0) << "resident and host links differ";
     } else {
-      // rounding in the coefficient combination or the recon-13 W, amplified by recon-9 reconstruction
-      // and by reduced-precision storage
+      // rounding in the coefficient combination, the Naik epsilon change or the recon-13 W, amplified
+      // by recon-9 reconstruction and by reduced-precision storage
       double tol = res[i].prec == QUDA_HALF_PRECISION ? 2e-3 :
         res[i].prec == QUDA_SINGLE_PRECISION          ? 1e-6 :
         res[i].recon == QUDA_RECONSTRUCT_9            ? 1e-12 :
@@ -248,16 +265,16 @@ TEST_P(HisqResidentLinkTest, installed_links)
 
 std::string getName(testing::TestParamInfo<test_t> param)
 {
-  auto [w_recon, long_recon, eps] = param.param;
+  auto [w_recon, long_recon, eps, switched] = param.param;
   std::stringstream ss;
-  ss << "w" << w_recon << "_long" << long_recon << (eps != 0.0 ? "_naik" : "");
+  ss << "w" << w_recon << "_long" << long_recon << (eps != 0.0 ? "_naik" : "") << (switched ? "_switched" : "");
   return ss.str();
 }
 
 INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentLinkTest,
                          ::testing::Combine(::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
                                             ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9),
-                                            ::testing::Values(0.0, -0.1)),
+                                            ::testing::Values(0.0, -0.1), ::testing::Bool()),
                          getName);
 
 // HISQ fermion force: host links (V and W returned by computeKSLinkQuda, U from the host) against the

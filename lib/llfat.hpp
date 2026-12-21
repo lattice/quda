@@ -71,12 +71,16 @@ namespace quda
   template <typename Float, int nColor, QudaReconstructType recon> class OneLink : public TunableKernel3D
   {
     LinkArg<Float, nColor, recon> arg;
+    GaugeField &fat;
     unsigned int minThreads() const { return arg.threads.x; }
 
   public:
-    OneLink(const GaugeField &u, GaugeField &fat, double coeff) : TunableKernel3D(fat, 2, 4), arg(fat, u, coeff)
+    OneLink(const GaugeField &u, GaugeField &fat, double coeff, bool accumulate) :
+      TunableKernel3D(fat, 2, 4), arg(fat, u, coeff), fat(fat)
     {
+      arg.accumulate = accumulate;
       strcat(aux, comm_dim_partitioned_string());
+      if (accumulate) strcat(aux, ",accumulate");
       apply(device::get_default_stream());
     }
 
@@ -86,14 +90,27 @@ namespace quda
       launch<ComputeOneLink>(tp, stream, arg);
     }
 
+    // tuning launches the kernel repeatedly, so an accumulating launch must start from the same fat links
+    void preTune()
+    {
+      if (arg.accumulate) fat.backup();
+    }
+    void postTune()
+    {
+      if (arg.accumulate) fat.restore();
+    }
+
     long long flops() const { return 2 * 4 * arg.threads.x * 18; }
-    long long bytes() const { return 2 * 4 * arg.threads.x * (arg.u.Bytes() + arg.link.Bytes()); }
+    long long bytes() const
+    {
+      return 2 * 4 * arg.threads.x * (arg.u.Bytes() + (arg.accumulate ? 2 : 1) * arg.link.Bytes());
+    }
   };
 
   template <typename Float, QudaReconstructType recon>
-  void applyOneLink(const GaugeField &u, GaugeField &fat, double coeff)
+  void applyOneLink(const GaugeField &u, GaugeField &fat, double coeff, bool accumulate)
   {
-    OneLink<Float, 3, recon>(u, fat, coeff);
+    OneLink<Float, 3, recon>(u, fat, coeff, accumulate);
   }
 
   template <typename Float, int nColor, QudaReconstructType recon> class Staple : public TunableKernel3D

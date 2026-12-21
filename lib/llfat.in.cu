@@ -10,7 +10,7 @@ namespace quda
   using Float = precision_type_mapper<precision>::type;
 
   template void applyLongLink<Float, reconstruct>(const GaugeField &, GaugeField &, double);
-  template void applyOneLink<Float, reconstruct>(const GaugeField &, GaugeField &, double);
+  template void applyOneLink<Float, reconstruct>(const GaugeField &, GaugeField &, double, bool);
   template void applyStaple<Float, reconstruct>(const GaugeField &, GaugeField &, GaugeField &, const GaugeField &, int,
                                                 int, int, double, bool);
 
