@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -278,6 +279,25 @@ namespace
     return momentumActionCPU(m.data(), links, m.Precision()) + 4.0 * all_links;
   }
 
+  /**
+     @brief Multiply every link of a host field in QDP order by a real factor
+     @param[in,out] u The field
+     @param[in] a The factor
+   */
+  void scale_links(quda::GaugeField &u, double a)
+  {
+    const size_t reals = static_cast<size_t>(u.Volume()) * 18;
+    for (int d = 0; d < 4; d++) {
+      if (u.Precision() == QUDA_DOUBLE_PRECISION) {
+        auto *v = u.data<double *>(d);
+        for (size_t i = 0; i < reals; i++) v[i] *= a;
+      } else {
+        auto *v = u.data<float *>(d);
+        for (size_t i = 0; i < reals; i++) v[i] *= static_cast<float>(a);
+      }
+    }
+  }
+
 } // namespace
 
 using test_t = ::testing::tuple<QudaPrecision, QudaStaggeredPhase, QudaTboundary, QudaLinkType>;
@@ -467,6 +487,36 @@ TEST_P(GaugeTBoundaryTest, extended)
   }
 }
 
+using long_scale_test_t = ::testing::tuple<QudaPrecision, QudaReconstructType>;
+
+class GaugeLongScaleTest : public ::testing::TestWithParam<long_scale_test_t>
+{
+};
+
+// Long links carry a negative scale, -(1 + epsilon) / (24 u0^2) in MILC's interface.  Storing them in reconstruct 13 or
+// 9 with dynamic phasing extracts the phase of the third row from the link, and that phase must not take the sign of
+// the scale for part of the angle, or every link comes back with a negated third row.  Round trip a field of such
+// links and expect the links back.
+TEST_P(GaugeLongScaleTest, round_trip)
+{
+  const auto [prec, recon] = GetParam();
+  if (!quda::is_enabled(prec) || (QUDA_RECONSTRUCT & getReconstructNibble(recon)) == 0) GTEST_SKIP();
+  constexpr double scale = -1.0 / 24.0;
+  quda::GaugeField u = random_field(prec, QUDA_PERIODIC_T, QUDA_THREE_LINKS);
+  scale_links(u, scale);
+
+  auto param = field_param(QUDA_CUDA_FIELD_LOCATION, prec, QUDA_STAGGERED_PHASE_NO, QUDA_PERIODIC_T,
+                           QUDA_THREE_LINKS, recon);
+  param.scale = scale;
+  quda::GaugeField device(param);
+  device.copy(u);
+  quda::GaugeField host(
+    field_param(QUDA_CPU_FIELD_LOCATION, prec, QUDA_STAGGERED_PHASE_NO, QUDA_PERIODIC_T, QUDA_THREE_LINKS));
+  host.copy(device);
+  // the 9 parameter form is not exact, and the links are smaller than unit by the scale
+  expect_links(host, "device round trip", u, "original", 10 * getTolerance(prec) * std::abs(scale));
+}
+
 int main(int argc, char **argv)
 {
   quda_test test("Gauge phase test", argc, argv);
@@ -506,4 +556,12 @@ INSTANTIATE_TEST_SUITE_P(TBoundary, GaugeTBoundaryTest,
                            std::string name = get_prec_str(::testing::get<0>(param.param));
                            name += std::string("_") + get_recon_str(::testing::get<1>(param.param));
                            return ::testing::get<2>(param.param) == QUDA_THREE_LINKS ? name + "_long" : name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(LongScale, GaugeLongScaleTest,
+                         Combine(Values(QUDA_DOUBLE_PRECISION, QUDA_SINGLE_PRECISION),
+                                 Values(QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9)),
+                         [](testing::TestParamInfo<long_scale_test_t> param) {
+                           return std::string(get_prec_str(::testing::get<0>(param.param))) + "_"
+                             + get_recon_str(::testing::get<1>(param.param));
                          });

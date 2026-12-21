@@ -1393,8 +1393,10 @@ namespace quda {
           // scale), so the phase follows from the third row's projection onto that cross product, which is the
           // determinant expanded along the third row.  Dividing U[2][2] by its cofactor alone is ill-conditioned
           // when both are small, and the error rotates the whole reconstructed third row.
-          const complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
+          complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
             + in[8] * (in[0] * in[4] - in[1] * in[3]);
+          // the determinant carries the sign of the scale cubed, which is negative for long links
+          if (scale_inv < static_cast<real>(0.0)) expI3Phase = -expI3Phase;
 
           // dynamic phasing
           if constexpr (stag_phase == QUDA_STAGGERED_PHASE_NO) return arg(expI3Phase) / static_cast<real>(3.0 * M_PI);
@@ -1583,8 +1585,10 @@ namespace quda {
           // scale), so the phase follows from the third row's projection onto that cross product, which is the
           // determinant expanded along the third row.  Dividing U[2][2] by its cofactor alone is ill-conditioned
           // when both are small, and the error rotates the whole reconstructed third row.
-          const complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
+          complex expI3Phase = in[6] * (in[1] * in[5] - in[2] * in[4]) + in[7] * (in[2] * in[3] - in[0] * in[5])
             + in[8] * (in[0] * in[4] - in[1] * in[3]);
+          // the determinant carries the sign of the scale cubed, which is negative for long links
+          if (scale_inv < static_cast<real>(0.0)) expI3Phase = -expI3Phase;
 
           // dynamic phasing
           if constexpr (stag_phase == QUDA_STAGGERED_PHASE_NO) return arg(expI3Phase) / static_cast<real>(3.0 * M_PI);
