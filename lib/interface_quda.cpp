@@ -1174,13 +1174,14 @@ void loadSloppyCloverQuda(const QudaPrecision *prec)
 
 }
 
-// just free the sloppy fields used in mixed-precision solvers
-void freeSloppyGaugeQuda()
+// free the sloppy fields used in mixed-precision solvers; those of the thin links only if thin is set
+static void freeSloppyGauge(bool thin)
 {
   if (!initialized) errorQuda("QUDA not initialized");
 
   // Wilson gauges
-  freeUniqueSloppyGaugeUtility(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver);
+  if (thin)
+    freeUniqueSloppyGaugeUtility(gaugePrecise, gaugeSloppy, gaugePrecondition, gaugeRefinement, gaugeEigensolver);
 
   // Long gauges
   freeUniqueSloppyGaugeUtility(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
@@ -1190,6 +1191,9 @@ void freeSloppyGaugeQuda()
   freeUniqueSloppyGaugeUtility(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
                                gaugeFatEigensolver);
 }
+
+// just free the sloppy fields used in mixed-precision solvers
+void freeSloppyGaugeQuda() { freeSloppyGauge(true); }
 
 void freeGaugeQuda(void)
 {
@@ -1294,10 +1298,11 @@ void freeGaugeTwoLinkQuda()
   freeUniqueGaugeQuda(QUDA_TWOLINK_LINKS);
 }
 
-void loadSloppyGaugeQuda(const QudaPrecision *prec, const QudaReconstructType *recon)
+// create the sloppy fields used in mixed-precision solvers; those of the thin links only if thin is set
+static void loadSloppyGauge(const QudaPrecision *prec, const QudaReconstructType *recon, bool thin)
 {
   // first do SU3 links (if they exist)
-  if (gaugePrecise) {
+  if (thin && gaugePrecise) {
     GaugeFieldParam gauge_param(*gaugePrecise);
     // switch the parameters for creating the mirror sloppy cuda gauge field
 
@@ -1497,6 +1502,11 @@ void loadSloppyGaugeQuda(const QudaPrecision *prec, const QudaReconstructType *r
       gaugeLongEigensolver->copy(*gaugeLongPrecise);
     }
   }
+}
+
+void loadSloppyGaugeQuda(const QudaPrecision *prec, const QudaReconstructType *recon)
+{
+  loadSloppyGauge(prec, recon, true);
 }
 
 void freeSloppyCloverQuda()
@@ -2691,8 +2701,9 @@ quda::GaugeField *checkGauge(QudaInvertParam *param)
       // recon is always no for fat links, so just use long reconstructs here
       QudaReconstructType recon[4] = {gaugeLongSloppy->Reconstruct(), gaugeLongPrecondition->Reconstruct(),
                                       gaugeLongRefinement->Reconstruct(), gaugeLongEigensolver->Reconstruct()};
-      freeSloppyGaugeQuda();
-      loadSloppyGaugeQuda(precision, recon);
+      // the staggered solve uses only the fat and long links: leave the thin links' sloppy fields alone
+      freeSloppyGauge(false);
+      loadSloppyGauge(precision, recon, false);
     }
 
     if (gaugeFatSloppy == nullptr) errorQuda("Sloppy gauge fat field doesn't exist");
