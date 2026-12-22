@@ -1026,6 +1026,317 @@ namespace quda {
       }
     };
 
+    /******************************** StaplesPerSite **************************
+     * Per-site ("gather") formulation of the HISQ staple force.  Each thread
+     * owns force[x][sig] and sums, over every 1-, 3-, 5-, 7-link and Lepage
+     * path of every fat link that passes through U_sig(x), the product of the
+     * rest of the closed loop (path + outer product), starting at x+sig and
+     * ending at x.  No lattice-wide intermediates are stored.
+     *
+     * With e a signed direction orthogonal to sig, z1 = x+sig, z2 = x+e and
+     * Ue = U_sig(x+e)^dagger, every off-middle loop has the form
+     *   [z1 -> z1+e] Ue [z2 -> x]
+     * where one side is a pure link staple ("G") and the other a staple
+     * around the outer-product step ("H"), with n_G + n_H = m - 1 layers
+     * (m = 1 for 3-link, 2 for 5-link, 3 for 7-link).  The middle-link terms
+     * are H_m(z1, -sig).  G_n / H_n sum over ordered choices of n distinct
+     * dimensions from a mask:
+     *   G_0(z, e) = U(z -> z+e),  H_0(z, e) = outer-product step z -> z+e
+     *   X_n(z, e) = sum_{b} U(z -> z+b) X_{n-1}(z+b, e) U(z+b+e -> z+e)
+     * The outer product O_nu(y) carries the sign eps(x) eps(y) of the
+     * staggered-phase convention used by the scatter kernels above.
+     * The 1- to 7-link loops stay within the unit hypercube containing the
+     * link; the Lepage loops reach two sites away, so a depth-2 halo is read.
+     **************************************************************************/
+    template <typename store_t, int nColor_, QudaReconstructType recon, QudaStaggeredPhase phase, bool full_ = true>
+    struct StaplesPerSiteArg : public BaseForceArg<store_t, nColor_, recon, phase> {
+      // full: every term per site; otherwise the 5- and 7-link terms only (QUDA_HISQ_STAPLES_GATHER=1)
+      static constexpr bool full = full_;
+      using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;
+      using real = typename mapper<store_t>::type;
+      static constexpr int nColor = nColor_;
+      using Link = typename gauge_mapper<store_t, QUDA_RECONSTRUCT_NO>::type;
+
+      Link force;
+      const Link oProd;
+      const real coeff_one;
+      const real coeff_three;
+      const real coeff_five;
+      const real coeff_seven;
+      const real coeff_lepage;
+      int border_parity;
+
+      static constexpr int overlap = 0;
+
+      StaplesPerSiteArg(GaugeField &force, const GaugeField &oProd, const GaugeField &link,
+                        const PathCoefficients<real> &act_path_coeff) :
+        BaseForceArg(link, overlap),
+        force(force),
+        oProd(oProd),
+        coeff_one(act_path_coeff.one),
+        coeff_three(act_path_coeff.three),
+        coeff_five(act_path_coeff.five),
+        coeff_seven(act_path_coeff.seven),
+        coeff_lepage(act_path_coeff.lepage)
+      {
+        this->threads.z = 4;
+        border_parity = (this->border[0] + this->border[1] + this->border[2] + this->border[3]) & 1;
+      }
+    };
+
+    template <typename Arg> struct StaplesPerSiteOps {
+      using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
+      using Ops = KernelOps<ThreadLocalCache<Link>>;
+    };
+
+    template <typename Arg> struct StaplesPerSite : StaplesPerSiteOps<Arg>::Ops {
+      using real = typename Arg::real;
+      using Link = Matrix<complex<real>, Arg::nColor>;
+      const Arg &arg;
+      using typename StaplesPerSiteOps<Arg>::Ops::KernelOpsT;
+      template <typename... OpsArgs>
+      constexpr StaplesPerSite(const Arg &arg, const OpsArgs &...ops) : KernelOpsT(ops...), arg(arg)
+      {
+      }
+      constexpr static const char *filename() { return KERNEL_FILE; }
+
+      int x_parity; // parity of the site that owns the force
+
+      // sites are held as four 8-bit extended coordinates packed into one int,
+      // so that shifts in a runtime dimension do not force arrays into local memory
+      __device__ __host__ __forceinline__ int coord(int z, int d) const { return (z >> (8 * d)) & 0xff; }
+
+      __device__ __host__ __forceinline__ int pack(const int x[4]) const
+      {
+        return x[0] | (x[1] << 8) | (x[2] << 16) | (x[3] << 24);
+      }
+
+      __device__ __host__ __forceinline__ int shift(int z, int d, int s) const
+      {
+        int v = coord(z, d) + s;
+        int E = arg.E[d];
+        if (v < 0)
+          v += E;
+        else if (v >= E)
+          v -= E;
+        return (z & ~(0xff << (8 * d))) | (v << (8 * d));
+      }
+
+      __device__ __host__ __forceinline__ int index(int z) const
+      {
+        return (((coord(z, 3) * arg.E[2] + coord(z, 2)) * arg.E[1] + coord(z, 1)) * arg.E[0] + coord(z, 0)) >> 1;
+      }
+
+      __device__ __host__ __forceinline__ int site_parity(int z) const
+      {
+        return (coord(z, 0) + coord(z, 1) + coord(z, 2) + coord(z, 3) + arg.border_parity) & 1;
+      }
+
+      /** link for the step z -> z + s*d */
+      __device__ __host__ __forceinline__ Link Ustep(int z, int d, int s) const
+      {
+        if (s < 0) z = shift(z, d, -1);
+        Link u = arg.link(d, index(z), site_parity(z));
+        return s > 0 ? u : conj(u);
+      }
+
+      /** outer-product step z -> z + s*d, times eps(x) eps(y) */
+      __device__ __host__ __forceinline__ Link Ostep(int z, int d, int s) const
+      {
+        if (s < 0) z = shift(z, d, -1);
+        int py = site_parity(z);
+        Link m = arg.oProd(d, index(z), py);
+        if (s > 0) m = conj(m);
+        return (py == x_parity) ? m : -m;
+      }
+
+      /**
+         X_n(z, e): sum over ordered choices of n distinct dims b from mask (both signs) of
+         U(z -> z+b) X_{n-1}(z+b, e) U(z+b+e -> z+e), with X_0 a link (G) or outer-product step (H).
+         At most n + 2 matrices are live.
+      */
+      template <int n, bool is_O>
+      __device__ __host__ __forceinline__ Link staple(int z, int ed, int es, unsigned int mask) const
+      {
+        if constexpr (n == 0) {
+          return is_O ? Ostep(z, ed, es) : Ustep(z, ed, es);
+        } else {
+          Link acc;
+#pragma unroll 1
+          for (int b = 0; b < 4; b++) {
+            if (!(mask & (1u << b))) continue;
+#pragma unroll 1
+            for (int bs = -1; bs <= 1; bs += 2) {
+              int zb = shift(z, b, bs);
+              Link t = staple<n - 1, is_O>(zb, ed, es, mask & ~(1u << b));
+              t = Ustep(z, b, bs) * t;
+              acc = mm_add(t, Ustep(shift(zb, ed, es), b, -bs), acc);
+            }
+          }
+          return acc;
+        }
+      }
+
+      template <typename Cache> __device__ __host__ __forceinline__ void accumulate(Cache &f, const Link &m) const
+      {
+        Link t = f;
+        t += m;
+        f.save(t);
+      }
+
+      __device__ __host__ __forceinline__ void operator()(int x_cb, int parity, int sig)
+      {
+        int x[4];
+        getCoords(x, x_cb, arg.X, parity);
+#pragma unroll
+        for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+        int e_cb = linkExtendedIndexMILC(x, arg);
+        x_parity = parity;
+
+        const real c5 = arg.coeff_five;
+        const real c7 = arg.coeff_seven;
+        const unsigned int rem3 = 0xfu & ~(1u << sig);
+
+        const int xp = pack(x);
+        const int z1 = shift(xp, sig, +1);
+
+        // force accumulator lives in shared memory to relieve register pressure
+        ThreadLocalCache<Link> f {*this};
+        f.save(arg.force(sig, e_cb, parity));
+
+        // middle-link terms: f += c5 H_2(z1, -sig) + c7 H_3(z1, -sig)
+        accumulate(f, c5 * staple<2, true>(z1, sig, -1, rem3));
+        accumulate(f, c7 * staple<3, true>(z1, sig, -1, rem3));
+
+        if constexpr (Arg::full) {
+          // 1-link (the outer product itself) and 3-link middle-link terms
+          {
+            Link m = arg.coeff_one * staple<0, true>(z1, sig, -1, 0);
+            m += arg.coeff_three * staple<1, true>(z1, sig, -1, rem3);
+            accumulate(f, m);
+          }
+          // Lepage middle link: path b b O(-sig) -b -b from z1
+#pragma unroll 1
+          for (int b = 0; b < 4; b++) {
+            if (b == sig) continue;
+#pragma unroll 1
+            for (int bs = -1; bs <= 1; bs += 2) {
+              const int zb = shift(z1, b, bs);
+              const int zbb = shift(zb, b, bs);
+              Link t = Ustep(z1, b, bs) * Ustep(zb, b, bs);
+              t = t * staple<0, true>(zbb, sig, -1, 0);
+              const int xbb = shift(zbb, sig, -1);
+              t = t * Ustep(xbb, b, -bs);
+              t = t * Ustep(shift(xbb, b, -bs), b, -bs);
+              accumulate(f, arg.coeff_lepage * t);
+            }
+          }
+        }
+
+#pragma unroll 1
+        for (int ed = 0; ed < 4; ed++) {
+          if (ed == sig) continue;
+          const unsigned int rem2 = rem3 & ~(1u << ed);
+          int p = -1, q = -1;
+#pragma unroll
+          for (int d = 0; d < 4; d++) {
+            if (!(rem2 & (1u << d))) continue;
+            if (p < 0)
+              p = d;
+            else
+              q = d;
+          }
+
+#pragma unroll 1
+          for (int es = -1; es <= 1; es += 2) {
+            const int z2 = shift(xp, ed, es);
+
+            // staple on the z1 side, outer product on the z2 side
+            {
+              Link a = conj(Ustep(z2, sig, +1)) * staple<0, true>(z2, ed, -es, 0);
+              Link b = c7 * staple<2, false>(z1, ed, es, rem2);
+              b += c5 * staple<1, false>(z1, ed, es, rem2);
+              if constexpr (Arg::full) b += arg.coeff_three * staple<0, false>(z1, ed, es, 0);
+              accumulate(f, b * a);
+            }
+#pragma unroll 1
+            for (int i = 0; i < 2; i++) {
+              const int dh = i == 0 ? p : q, dg = i == 0 ? q : p;
+              Link a = conj(Ustep(z2, sig, +1)) * staple<1, true>(z2, ed, -es, 1u << dh);
+              Link b = c7 * staple<1, false>(z1, ed, es, 1u << dg);
+              b += c5 * staple<0, false>(z1, ed, es, 0);
+              accumulate(f, b * a);
+            }
+            {
+              Link a = c7 * staple<0, false>(z1, ed, es, 0) * conj(Ustep(z2, sig, +1));
+              accumulate(f, a * staple<2, true>(z2, ed, -es, rem2));
+            }
+
+            // outer product on the z1 side, staple on the z2 side
+            {
+              Link a = staple<0, true>(z1, ed, es, 0) * conj(Ustep(z2, sig, +1));
+              Link b = c7 * staple<2, false>(z2, ed, -es, rem2);
+              b += c5 * staple<1, false>(z2, ed, -es, rem2);
+              if constexpr (Arg::full) b += arg.coeff_three * staple<0, false>(z2, ed, -es, 0);
+              accumulate(f, a * b);
+            }
+#pragma unroll 1
+            for (int i = 0; i < 2; i++) {
+              const int dh = i == 0 ? p : q, dg = i == 0 ? q : p;
+              Link a = staple<1, true>(z1, ed, es, 1u << dh) * conj(Ustep(z2, sig, +1));
+              Link b = c7 * staple<1, false>(z2, ed, -es, 1u << dg);
+              b += c5 * staple<0, false>(z2, ed, -es, 0);
+              accumulate(f, a * b);
+            }
+            {
+              Link a = conj(Ustep(z2, sig, +1)) * (c7 * staple<0, false>(z2, ed, -es, 0));
+              accumulate(f, staple<2, true>(z1, ed, es, rem2) * a);
+            }
+          }
+        }
+
+        if constexpr (Arg::full) {
+          // Lepage side-link terms, in a loop of their own to keep the main loop's live state down
+#pragma unroll 1
+          for (int ed = 0; ed < 4; ed++) {
+            if (ed == sig) continue;
+#pragma unroll 1
+            for (int es = -1; es <= 1; es += 2) {
+              const int z2 = shift(xp, ed, es);
+              // Lepage, link (x,sig) is the first of the two sig steps:
+              //   U(z1, sig) [X(x+2sig -> x+2sig+e) W Y(x+e -> x)], W = U(x+2sig+e -> x+e)
+              {
+                const int z12 = shift(z1, sig, +1);  // x + 2 sig
+                const int z2s = shift(z2, sig, +1);  // x + sig + e
+                const int z22 = shift(z2s, sig, +1); // x + 2 sig + e
+                Link w = Ustep(z22, sig, -1) * Ustep(z2s, sig, -1);
+                Link t = staple<0, false>(z12, ed, es, 0) * w;
+                Link m = t * staple<0, true>(z2, ed, -es, 0);
+                t = staple<0, true>(z12, ed, es, 0) * w;
+                m = mm_add(t, staple<0, false>(z2, ed, -es, 0), m);
+                accumulate(f, arg.coeff_lepage * (Ustep(z1, sig, +1) * m));
+              }
+              // Lepage, link (x,sig) is the second of the two sig steps:
+              //   [X(z1 -> x+sig+e) V Y(x-sig+e -> x-sig)] U(x-sig -> x), V = U(x+sig+e -> x-sig+e)
+              {
+                const int z2s = shift(z2, sig, +1); // x + sig + e
+                const int z2m = shift(z2, sig, -1); // x - sig + e
+                const int xm = shift(xp, sig, -1);  // x - sig
+                Link v = Ustep(z2s, sig, -1) * Ustep(z2, sig, -1);
+                Link t = staple<0, false>(z1, ed, es, 0) * v;
+                Link m = t * staple<0, true>(z2m, ed, -es, 0);
+                t = staple<0, true>(z1, ed, es, 0) * v;
+                m = mm_add(t, staple<0, false>(z2m, ed, -es, 0), m);
+                accumulate(f, arg.coeff_lepage * (m * Ustep(xm, sig, +1)));
+              }
+            }
+          }
+        }
+
+        arg.force(sig, e_cb, parity) = static_cast<Link>(f);
+      }
+    };
+
     template <typename store_t, int nColor_, QudaReconstructType recon, QudaStaggeredPhase phase>
     struct CompleteForceArg : public BaseForceArg<store_t, nColor_, recon, phase> {
       using BaseForceArg = BaseForceArg<store_t, nColor_, recon, phase>;

@@ -469,6 +469,81 @@ namespace quda
       }
     };
 
+    /**
+       Per-site HISQ staple force (see StaplesPerSite): one thread per (site, sig)
+       computes every 1-, 3-, 5-, 7-link and Lepage contribution to force[x][sig]
+       (or, if !Arg::full, only the 5- and 7-link ones), with no lattice-wide
+       intermediate fields.
+    */
+    template <typename Arg> class StaplesPerSiteForce : public TunableKernel3D
+    {
+      Arg &arg;
+      const GaugeField &force;
+      unsigned int minThreads() const override { return arg.threads.x; }
+      unsigned int sharedBytesPerThread() const override
+      {
+        return sizeof(Matrix<complex<typename Arg::real>, Arg::nColor>);
+      }
+      unsigned int maxSharedBytesPerBlock() const override { return maxDynamicSharedBytesPerBlock(); }
+
+    public:
+      StaplesPerSiteForce(Arg &arg, const GaugeField &link, const GaugeField &force) :
+        TunableKernel3D(link, 2, 4), arg(arg), force(force)
+      {
+        strcat(aux, comm_dim_partitioned_string());
+        if (!Arg::full) strcat(aux, ",five_seven");
+        apply(device::get_default_stream());
+      }
+
+      void apply(const qudaStream_t &stream) override
+      {
+        TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
+        tp.set_max_shared_bytes = true;
+        launch<StaplesPerSite>(tp, stream, arg);
+      }
+
+      void preTune() override { force.backup(); }
+      void postTune() override { force.restore(); }
+
+      /**
+         Matrix multiplies per (site, sig).  X_n over k dims costs 2k (X_{n-1, k-1} + 2).
+         5/7-link: middle-link terms 60 + 156, then 160 for each of the six signed e.
+         1/3-link and Lepage: 3-link middle 12, Lepage middle 6 x 4, Lepage side 12 per e.
+      */
+      static constexpr long long multiplies_per_thread
+        = 216ll + 6ll * 160ll + (Arg::full ? 12ll + 24ll + 6ll * 12ll : 0ll);
+
+      long long flops() const override
+      {
+        // every multiply is followed by an accumulate
+        return 2ll * arg.threads.x * 4ll * multiplies_per_thread * (198ll + 18ll);
+      }
+
+      long long bytes() const override
+      {
+        // compulsory traffic only: each link, outer product and force element once
+        return 2ll * arg.threads.x * 4ll * (arg.link.Bytes() + arg.oProd.Bytes() + 2 * arg.force.Bytes());
+      }
+    };
+
+    /**
+       QUDA_HISQ_STAPLES_GATHER selects the staple-force algorithm:
+       0: the scatter kernels (eight lattice-wide temporaries)
+       1: the scatter kernels for the 1-, 3-link and Lepage terms, per-site for the 5- and 7-link terms (three
+       temporaries) 2: per-site for every term, no temporaries (the default)
+    */
+    inline int staplesGatherMode()
+    {
+      static const int mode = [] {
+        char *env = getenv("QUDA_HISQ_STAPLES_GATHER");
+        int m = env ? atoi(env) : 2;
+        if (m < 0 || m > 2) errorQuda("Invalid QUDA_HISQ_STAPLES_GATHER=%d (0, 1 or 2)", m);
+        if (m != 2) logQuda(QUDA_SUMMARIZE, "HISQ staples force: QUDA_HISQ_STAPLES_GATHER=%d\n", m);
+        return m;
+      }();
+      return mode;
+    }
+
     template <typename Float, int nColor, QudaReconstructType recon, QudaStaggeredPhase phase = QUDA_STAGGERED_PHASE_NO>
     struct HisqStaplesForce {
       using real = typename mapper<Float>::type;
@@ -529,7 +604,7 @@ namespace quda
       HisqStaplesForce(const GaugeField &link, GaugeField &P3, GaugeField_ref &Pmu, GaugeField_ref &P5,
                        GaugeField_ref &Pnumu, GaugeField_ref &Qnumu, GaugeField_ref &Pmu_next,
                        GaugeField_ref &Pnumu_next, GaugeField_ref &Qnumu_next, GaugeField &newOprod,
-                       const GaugeField &oprod, const double *path_coeff_array)
+                       const GaugeField &oprod, const double *path_coeff_array, bool do_five_seven = true)
       {
         PathCoefficients<real> act_path_coeff(path_coeff_array);
 
@@ -567,8 +642,9 @@ namespace quda
           // In/out: newOprod, P3
           // In: Pmu, link
           // Internal only: P5, Pnumu, Qnumu, and the double-buffer flavors
-          hisqFiveSeven(newOprod, P3, P5, Pnumu, Qnumu, Pnumu_next, Qnumu_next, Pmu_next, link, act_path_coeff,
-                        sig_pair, mu_vals[0]);
+          if (do_five_seven)
+            hisqFiveSeven(newOprod, P3, P5, Pnumu, Qnumu, Pnumu_next, Qnumu_next, Pmu_next, link, act_path_coeff,
+                          sig_pair, mu_vals[0]);
 
           for (int i = 0; i < 5; i++) {
             std::swap(Pmu, Pmu_next);
@@ -584,8 +660,9 @@ namespace quda
               Pmu_next);
 
             // All 5 and 7 link contributions, as above
-            hisqFiveSeven(newOprod, P3, P5, Pnumu, Qnumu, Pnumu_next, Qnumu_next, Pmu_next, link, act_path_coeff,
-                          sig_pair, mu_vals[i + 1]);
+            if (do_five_seven)
+              hisqFiveSeven(newOprod, P3, P5, Pnumu, Qnumu, Pnumu_next, Qnumu_next, Pmu_next, link, act_path_coeff,
+                            sig_pair, mu_vals[i + 1]);
           }
 
           std::swap(Pmu, Pmu_next);
@@ -612,6 +689,18 @@ namespace quda
       checkLocation(newOprod, oprod, link);
       checkPrecision(oprod, link, newOprod);
 
+      using real = typename mapper<Float>::type;
+      const PathCoefficients<real> act_path_coeff(path_coeff_array);
+      const int mode = staplesGatherMode();
+
+      if (mode == 2) {
+        StaplesPerSiteArg<Float, 3, recon, phase> arg(newOprod, oprod, link, act_path_coeff);
+        StaplesPerSiteForce<decltype(arg)> staples(arg, link, newOprod);
+        getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+        return;
+      }
+      const bool per_site_five_seven = mode == 1;
+
       // create color matrix fields with zero padding
       GaugeFieldParam gauge_param(link);
       gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
@@ -620,15 +709,16 @@ namespace quda
 
       auto P3 = GaugeField(gauge_param);
       auto Pmu = GaugeField(gauge_param);
-      auto P5 = GaugeField(gauge_param);
-      auto Pnumu = GaugeField(gauge_param);
-      auto Qnumu = GaugeField(gauge_param);
-
       // need double buffers for these fields to fuse "side link" terms with
       // subsequent "middle link" terms in a different direction
       auto Pmu_next = GaugeField(gauge_param);
-      auto Pnumu_next = GaugeField(gauge_param);
-      auto Qnumu_next = GaugeField(gauge_param);
+
+      // the 5/7-link temporaries are only needed by the 5/7-link scatter kernels
+      auto P5 = per_site_five_seven ? GaugeField() : GaugeField(gauge_param);
+      auto Pnumu = per_site_five_seven ? GaugeField() : GaugeField(gauge_param);
+      auto Qnumu = per_site_five_seven ? GaugeField() : GaugeField(gauge_param);
+      auto Pnumu_next = per_site_five_seven ? GaugeField() : GaugeField(gauge_param);
+      auto Qnumu_next = per_site_five_seven ? GaugeField() : GaugeField(gauge_param);
 
       GaugeField_ref Pmu_ref(Pmu);
       GaugeField_ref P5_ref(P5);
@@ -639,7 +729,13 @@ namespace quda
       GaugeField_ref Qnumu_next_ref(Qnumu_next);
 
       HisqStaplesForce<Float, 3, recon, phase>(link, P3, Pmu_ref, P5_ref, Pnumu_ref, Qnumu_ref, Pmu_next_ref,
-                                               Pnumu_next_ref, Qnumu_next_ref, newOprod, oprod, path_coeff_array);
+                                               Pnumu_next_ref, Qnumu_next_ref, newOprod, oprod, path_coeff_array,
+                                               !per_site_five_seven);
+
+      if (per_site_five_seven) {
+        StaplesPerSiteArg<Float, 3, recon, phase, false> arg(newOprod, oprod, link, act_path_coeff);
+        StaplesPerSiteForce<decltype(arg)> staples(arg, link, newOprod);
+      }
 
       getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
     }
