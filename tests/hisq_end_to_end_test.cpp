@@ -1,6 +1,9 @@
 #include <cstdio>
 #include <cstdlib>
+#include <array>
 #include <cstring>
+#include <memory>
+#include <vector>
 
 #include <quda.h>
 #include <gauge_field.h>
@@ -275,9 +278,13 @@ static void setup_links(QudaPrecision test_prec, QudaReconstructType /*recon*/, 
 }
 
 static void teardown_force(); // forward declaration
+static void teardown_force_host();
+static void free_interface_u();
 static void destroy_host()
 {
   teardown_force();
+  teardown_force_host();
+  free_interface_u();
   teardown_links();
 
   for (int i = 0; i < 4; i++) {
@@ -326,14 +333,27 @@ static GaugeField *cudaLongLinkOprod_ex = nullptr;
 static GaugeField *cudaForce = nullptr;
 static GaugeField *cudaMom = nullptr;
 
+// The CPU references dominate the run time, and their inputs (U, the outer products, the path coefficients) depend on
+// none of the test parameters: build the host fields once, run the CPU force chain once, and compare every case
+// against the cached stage results.
+static bool force_host_valid = false;
+static GaugeField *refStaples_ex = nullptr;  // after the level-2 staples
+static GaugeField *refLongLink_ex = nullptr; // after the long link
+static GaugeField *refUnitarize = nullptr;   // after the force unitarization
+static GaugeField *refFat7_ex = nullptr;     // after the chained fat7 staples
+static GaugeField *refCompleteMom = nullptr; // momentum from the complete force
+
+static double force_act_path_coeff[6] = {0.625000, -0.058479, -0.087719, 0.030778, -0.007200, -0.123113};
+static double force_fat7_coeff[6] = {0.625000, -0.058479, -0.087719, 0.030778, -0.007200, 0.0};
+
 static bool force_valid = false;
 static QudaPrecision force_cur_prec = QUDA_INVALID_PRECISION;
 static bool force_cur_has_naik = false;
 static int force_cur_partition = -1;
 
-static void teardown_force()
+static void teardown_force_host()
 {
-  if (!force_valid) return;
+  if (!force_host_valid) return;
 
   delete cpuOprod; cpuOprod = nullptr;
   delete cpuLongLinkOprod; cpuLongLinkOprod = nullptr;
@@ -345,6 +365,24 @@ static void teardown_force()
   delete cpuForce; cpuForce = nullptr;
   delete cpuMom; cpuMom = nullptr;
   delete refMom; refMom = nullptr;
+
+  delete refStaples_ex;
+  refStaples_ex = nullptr;
+  delete refLongLink_ex;
+  refLongLink_ex = nullptr;
+  delete refUnitarize;
+  refUnitarize = nullptr;
+  delete refFat7_ex;
+  refFat7_ex = nullptr;
+  delete refCompleteMom;
+  refCompleteMom = nullptr;
+
+  force_host_valid = false;
+}
+
+static void teardown_force()
+{
+  if (!force_valid) return;
 
   delete cudaGauge_ex; cudaGauge_ex = nullptr;
   delete cudaForce_ex; cudaForce_ex = nullptr;
@@ -405,39 +443,80 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
     gParam_ex.x[d] = gParam.x[d] + 2 * gParam_ex.r[d];
   }
 
-  // CPU gauge field (fresh links from the selected gauge input)
-  GaugeFieldParam cpuGaugeParam(gParam);
-  cpuGaugeParam.create = QUDA_NULL_FIELD_CREATE;
-  cpuGauge = new GaugeField(cpuGaugeParam);
-  createTestLinks(*cpuGauge);
+  if (!force_host_valid) {
+    // CPU gauge field (fresh links from the selected gauge input)
+    GaugeFieldParam cpuGaugeParam(gParam);
+    cpuGaugeParam.create = QUDA_NULL_FIELD_CREATE;
+    cpuGauge = new GaugeField(cpuGaugeParam);
+    createTestLinks(*cpuGauge);
 
-  cpuGauge_ex = new GaugeField(gParam_ex);
-  copyExtendedGauge(*cpuGauge_ex, *cpuGauge, QUDA_CPU_FIELD_LOCATION);
+    cpuGauge_ex = new GaugeField(gParam_ex);
+    copyExtendedGauge(*cpuGauge_ex, *cpuGauge, QUDA_CPU_FIELD_LOCATION);
 
-  // CPU outer product fields
-  cpuOprod = new GaugeField(gParam);
-  cpuLongLinkOprod = new GaugeField(gParam);
+    // CPU outer product fields
+    cpuOprod = new GaugeField(gParam);
+    cpuLongLinkOprod = new GaugeField(gParam);
 
-  cpuOprod_ex = new GaugeField(gParam_ex);
-  cpuLongLinkOprod_ex = new GaugeField(gParam_ex);
+    cpuOprod_ex = new GaugeField(gParam_ex);
+    cpuLongLinkOprod_ex = new GaugeField(gParam_ex);
 
-  // CPU outer products from spinors
-  computeLinkOrderedOuterProduct(cpuQuark, *cpuOprod, 1);
-  computeLinkOrderedOuterProduct(cpuQuark, *cpuLongLinkOprod, 3);
+    // CPU outer products from spinors
+    computeLinkOrderedOuterProduct(cpuQuark, *cpuOprod, 1);
+    computeLinkOrderedOuterProduct(cpuQuark, *cpuLongLinkOprod, 3);
 
-  copyExtendedGauge(*cpuOprod_ex, *cpuOprod, QUDA_CPU_FIELD_LOCATION);
-  copyExtendedGauge(*cpuLongLinkOprod_ex, *cpuLongLinkOprod, QUDA_CPU_FIELD_LOCATION);
+    copyExtendedGauge(*cpuOprod_ex, *cpuOprod, QUDA_CPU_FIELD_LOCATION);
+    copyExtendedGauge(*cpuLongLinkOprod_ex, *cpuLongLinkOprod, QUDA_CPU_FIELD_LOCATION);
 
-  // CPU force and momentum fields
-  cpuForce = new GaugeField(gParam);
-  cpuForce_ex = new GaugeField(gParam_ex);
+    // CPU force and momentum fields
+    cpuForce = new GaugeField(gParam);
+    cpuForce_ex = new GaugeField(gParam_ex);
 
-  GaugeFieldParam momParam(gParam);
-  momParam.reconstruct = QUDA_RECONSTRUCT_10;
-  momParam.link_type = QUDA_ASQTAD_MOM_LINKS;
-  momParam.order = QUDA_MILC_GAUGE_ORDER;
-  cpuMom = new GaugeField(momParam);
-  refMom = new GaugeField(momParam);
+    GaugeFieldParam momParam(gParam);
+    momParam.reconstruct = QUDA_RECONSTRUCT_10;
+    momParam.link_type = QUDA_ASQTAD_MOM_LINKS;
+    momParam.order = QUDA_MILC_GAUGE_ORDER;
+    cpuMom = new GaugeField(momParam);
+    refMom = new GaugeField(momParam);
+
+    // Exchange CPU extended fields
+    cpuGauge_ex->exchangeExtendedGhost(force_R, true);
+    cpuOprod_ex->exchangeExtendedGhost(force_R, true);
+    cpuLongLinkOprod_ex->exchangeExtendedGhost(force_R, true);
+
+    // CPU force chain, stage by stage, as full_chain runs it on the GPU
+    auto snapshot = [&](const GaugeField &field, const GaugeFieldParam &param) {
+      auto copy = new GaugeField(param);
+      copyExtendedGauge(*copy, field, QUDA_CPU_FIELD_LOCATION);
+      return copy;
+    };
+
+    cpuForce_ex->zero();
+    refMom->zero();
+    hisqStaplesForceCPU(force_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
+    cpuForce_ex->exchangeExtendedGhost(force_R, true);
+    refStaples_ex = snapshot(*cpuForce_ex, gParam_ex);
+
+    hisqLongLinkForceCPU(force_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
+    cpuForce_ex->exchangeExtendedGhost(force_R, true);
+    refLongLink_ex = snapshot(*cpuForce_ex, gParam_ex);
+
+    copyExtendedGauge(*cpuForce, *cpuForce_ex, QUDA_CPU_FIELD_LOCATION);
+    refUnitarize = new GaugeField(gParam);
+    unitarize_force_reference(*refUnitarize, *cpuForce, *cpuGauge, hisq_force_filter);
+
+    cpuForce_ex->zero();
+    copyExtendedGauge(*cpuOprod_ex, *refUnitarize, QUDA_CPU_FIELD_LOCATION);
+    cpuOprod_ex->exchangeExtendedGhost(force_R, true);
+    hisqStaplesForceCPU(force_fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
+    cpuForce_ex->exchangeExtendedGhost(force_R, true);
+    refFat7_ex = snapshot(*cpuForce_ex, gParam_ex);
+
+    hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
+    refCompleteMom = new GaugeField(momParam);
+    refCompleteMom->copy(*refMom);
+
+    force_host_valid = true;
+  }
 
   // GPU extended gauge field (loaded with U links from cpuGauge)
   GaugeFieldParam cudaGaugeParam_ex(forceGaugeParam);
@@ -473,11 +552,6 @@ static void setup_force(QudaPrecision test_prec, QudaReconstructType recon, bool
   cudaMomParam.reconstruct = QUDA_RECONSTRUCT_10;
   cudaMomParam.link_type = QUDA_ASQTAD_MOM_LINKS;
   cudaMom = new GaugeField(cudaMomParam);
-
-  // Exchange CPU extended fields
-  cpuGauge_ex->exchangeExtendedGhost(force_R, true);
-  cpuOprod_ex->exchangeExtendedGhost(force_R, true);
-  cpuLongLinkOprod_ex->exchangeExtendedGhost(force_R, true);
 
   // Copy gauge and oprods to GPU
   cudaGauge_ex->copy(*cpuGauge);
@@ -772,6 +846,40 @@ void HisqEndToEndTest::verify_force_naik_oprod()
   }
 }
 
+// The interface check runs on one U throughout. Its CPU reference starts from the GPU-built V and W and outer
+// products, so a cached reference is reused only when those inputs are bitwise identical to the cached ones.
+static void *interface_u[4] = {};
+
+struct InterfaceReference {
+  std::vector<char> v, w, staple, one_link, naik; // inputs, one direction after another
+  std::vector<char> mom;                          // the reference momentum
+};
+static std::array<std::unique_ptr<InterfaceReference>, 2> interface_ref; // without, with Naik
+
+static std::vector<char> pack(void *const *dirs, size_t bytes_per_dir)
+{
+  std::vector<char> buf(4 * bytes_per_dir);
+  for (int d = 0; d < 4; d++) memcpy(buf.data() + d * bytes_per_dir, dirs[d], bytes_per_dir);
+  return buf;
+}
+
+static std::vector<char> pack(const GaugeField &field, size_t bytes_per_dir)
+{
+  void *dirs[4];
+  for (int d = 0; d < 4; d++) dirs[d] = const_cast<GaugeField &>(field).data<void *>(d);
+  return pack(dirs, bytes_per_dir);
+}
+
+static void free_interface_u()
+{
+  for (int i = 0; i < 4; i++)
+    if (interface_u[i]) {
+      host_free(interface_u[i]);
+      interface_u[i] = nullptr;
+    }
+  for (auto &ref : interface_ref) ref.reset();
+}
+
 void HisqEndToEndTest::verify_hisq_force_interface()
 {
   QudaPrecision host_prec = gauge_param.cpu_prec;
@@ -780,10 +888,12 @@ void HisqEndToEndTest::verify_hisq_force_interface()
 
   fermion_force::setUnitarizeForceConstants(1e-14, hisq_force_filter, 1e-10, true, false, 1e-8, 1e-8);
 
-  // ---- 1. Fresh U links (QDP order, host precision) ----
-  void *qdp_u[4];
-  for (int i = 0; i < 4; i++) qdp_u[i] = safe_malloc(gsize);
-  createTestLinks(qdp_u);
+  // ---- 1. U links (QDP order, host precision), the same for every case ----
+  if (!interface_u[0]) {
+    for (int i = 0; i < 4; i++) interface_u[i] = safe_malloc(gsize);
+    createTestLinks(interface_u);
+  }
+  void **qdp_u = interface_u;
 
   // ---- 2. Build V, W on GPU via computeKSLinkQuda ----
   QudaGaugeParam linkParam = newQudaGaugeParam();
@@ -925,84 +1035,103 @@ void HisqEndToEndTest::verify_hisq_force_interface()
                         num_terms, num_naik_terms, coeff_ptrs, &forceParam);
 
   // ---- 6. CPU reference mirroring computeHISQForceQuda's internal logic ----
-
-  double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
-
-  // Outer products are already scaled by GPU -- use them directly as staple/oneLink/naik oprods
-
-  // Non-extended gauge fields from the same QDP ground truth
-  GaugeField cpuU(gParam);
-  GaugeField cpuW(gParam);
-  GaugeField cpuV(gParam);
-  for (int d = 0; d < 4; d++) {
-    memcpy(cpuU.data<void *>(d), qdp_u[d], gsize);
-    memcpy(cpuW.data<void *>(d), qdp_w[d], gsize);
-    memcpy(cpuV.data<void *>(d), qdp_v[d], gsize);
-  }
-
-  // Extended fields derived from the same non-extended sources
-  GaugeFieldParam gParam_ex(fgp);
-  gParam_ex.location = QUDA_CPU_FIELD_LOCATION;
-  gParam_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-  gParam_ex.create = QUDA_NULL_FIELD_CREATE;
-  gParam_ex.link_type = QUDA_GENERAL_LINKS;
-  gParam_ex.order = QUDA_QDP_GAUGE_ORDER;
-  for (int d = 0; d < 4; d++) {
-    gParam_ex.r[d] = force_R[d];
-    gParam_ex.x[d] = gParam.x[d] + 2 * gParam_ex.r[d];
-  }
-
-  GaugeField cpuU_ex(gParam_ex);
-  copyExtendedGauge(cpuU_ex, cpuU, QUDA_CPU_FIELD_LOCATION);
-  cpuU_ex.exchangeExtendedGhost(force_R, true);
-
-  GaugeField cpuW_ex(gParam_ex);
-  copyExtendedGauge(cpuW_ex, cpuW, QUDA_CPU_FIELD_LOCATION);
-  cpuW_ex.exchangeExtendedGhost(force_R, true);
-
-  GaugeField localOprod_ex(gParam_ex);
-  GaugeField localForce_ex(gParam_ex);
-  GaugeField localForce(gParam);
-
-  // Level-2 staples
-  copyExtendedGauge(localOprod_ex, stapleOprodCpuField, QUDA_CPU_FIELD_LOCATION);
-  localOprod_ex.exchangeExtendedGhost(force_R, true);
-  copyExtendedGauge(localForce_ex, oneLinkOprodCpuField, QUDA_CPU_FIELD_LOCATION);
-  localForce_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, localForce_ex);
-  localForce_ex.exchangeExtendedGhost(force_R, true);
-
-  // Long link
-  copyExtendedGauge(localOprod_ex, naikOprodCpuField, QUDA_CPU_FIELD_LOCATION);
-  localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, localForce_ex);
-  localForce_ex.exchangeExtendedGhost(force_R, true);
-
-  // Unitarize
-  copyExtendedGauge(localForce, localForce_ex, QUDA_CPU_FIELD_LOCATION);
-  GaugeFieldParam unitResParam(gParam);
-  unitResParam.create = QUDA_NULL_FIELD_CREATE;
-  GaugeField cpuUnitResult(unitResParam);
-  unitarize_force_reference(cpuUnitResult, localForce, cpuV, hisq_force_filter);
-
-  // Fat7 staples
-  localForce_ex.zero();
-  copyExtendedGauge(localOprod_ex, cpuUnitResult, QUDA_CPU_FIELD_LOCATION);
-  localOprod_ex.exchangeExtendedGhost(force_R, true);
-  hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, localForce_ex);
-  localForce_ex.exchangeExtendedGhost(force_R, true);
-
-  // Complete force -> 18-real force field (matching GPU CompleteForce kernel)
-  GaugeField cpuCompleteForce(gParam);
-  hisqCompleteForceToForceCPU(cpuCompleteForce, localForce_ex, cpuU_ex);
-
-  // Force -> 10-real momentum (matching GPU updateMomentum kernel)
   GaugeFieldParam momParam(gParam);
   momParam.reconstruct = QUDA_RECONSTRUCT_10;
   momParam.link_type = QUDA_ASQTAD_MOM_LINKS;
   momParam.order = QUDA_MILC_GAUGE_ORDER;
   GaugeField cpuRefMom(momParam);
-  updateMomentumFromForceCPU(cpuRefMom, dt, cpuCompleteForce);
+  const size_t mom_ref_bytes = 4 * V * mom_site_size * host_prec;
+
+  auto inputs = std::make_unique<InterfaceReference>();
+  inputs->v = pack(qdp_v, gsize);
+  inputs->w = pack(qdp_w, gsize);
+  inputs->staple = pack(stapleOprodCpuField, gsize);
+  inputs->one_link = pack(oneLinkOprodCpuField, gsize);
+  inputs->naik = pack(naikOprodCpuField, gsize);
+
+  auto &cached = interface_ref[has_naik ? 1 : 0];
+  if (cached && cached->v == inputs->v && cached->w == inputs->w && cached->staple == inputs->staple
+      && cached->one_link == inputs->one_link && cached->naik == inputs->naik) {
+    memcpy(cpuRefMom.data(), cached->mom.data(), mom_ref_bytes);
+  } else {
+
+    double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
+
+    // Outer products are already scaled by GPU -- use them directly as staple/oneLink/naik oprods
+
+    // Non-extended gauge fields from the same QDP ground truth
+    GaugeField cpuU(gParam);
+    GaugeField cpuW(gParam);
+    GaugeField cpuV(gParam);
+    for (int d = 0; d < 4; d++) {
+      memcpy(cpuU.data<void *>(d), qdp_u[d], gsize);
+      memcpy(cpuW.data<void *>(d), qdp_w[d], gsize);
+      memcpy(cpuV.data<void *>(d), qdp_v[d], gsize);
+    }
+
+    // Extended fields derived from the same non-extended sources
+    GaugeFieldParam gParam_ex(fgp);
+    gParam_ex.location = QUDA_CPU_FIELD_LOCATION;
+    gParam_ex.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+    gParam_ex.create = QUDA_NULL_FIELD_CREATE;
+    gParam_ex.link_type = QUDA_GENERAL_LINKS;
+    gParam_ex.order = QUDA_QDP_GAUGE_ORDER;
+    for (int d = 0; d < 4; d++) {
+      gParam_ex.r[d] = force_R[d];
+      gParam_ex.x[d] = gParam.x[d] + 2 * gParam_ex.r[d];
+    }
+
+    GaugeField cpuU_ex(gParam_ex);
+    copyExtendedGauge(cpuU_ex, cpuU, QUDA_CPU_FIELD_LOCATION);
+    cpuU_ex.exchangeExtendedGhost(force_R, true);
+
+    GaugeField cpuW_ex(gParam_ex);
+    copyExtendedGauge(cpuW_ex, cpuW, QUDA_CPU_FIELD_LOCATION);
+    cpuW_ex.exchangeExtendedGhost(force_R, true);
+
+    GaugeField localOprod_ex(gParam_ex);
+    GaugeField localForce_ex(gParam_ex);
+    GaugeField localForce(gParam);
+
+    // Level-2 staples
+    copyExtendedGauge(localOprod_ex, stapleOprodCpuField, QUDA_CPU_FIELD_LOCATION);
+    localOprod_ex.exchangeExtendedGhost(force_R, true);
+    copyExtendedGauge(localForce_ex, oneLinkOprodCpuField, QUDA_CPU_FIELD_LOCATION);
+    localForce_ex.exchangeExtendedGhost(force_R, true);
+    hisqStaplesForceCPU(act_path_coeff, localOprod_ex, cpuW_ex, localForce_ex);
+    localForce_ex.exchangeExtendedGhost(force_R, true);
+
+    // Long link
+    copyExtendedGauge(localOprod_ex, naikOprodCpuField, QUDA_CPU_FIELD_LOCATION);
+    localOprod_ex.exchangeExtendedGhost(force_R, true);
+    hisqLongLinkForceCPU(act_path_coeff[1], localOprod_ex, cpuW_ex, localForce_ex);
+    localForce_ex.exchangeExtendedGhost(force_R, true);
+
+    // Unitarize
+    copyExtendedGauge(localForce, localForce_ex, QUDA_CPU_FIELD_LOCATION);
+    GaugeFieldParam unitResParam(gParam);
+    unitResParam.create = QUDA_NULL_FIELD_CREATE;
+    GaugeField cpuUnitResult(unitResParam);
+    unitarize_force_reference(cpuUnitResult, localForce, cpuV, hisq_force_filter);
+
+    // Fat7 staples
+    localForce_ex.zero();
+    copyExtendedGauge(localOprod_ex, cpuUnitResult, QUDA_CPU_FIELD_LOCATION);
+    localOprod_ex.exchangeExtendedGhost(force_R, true);
+    hisqStaplesForceCPU(fat7_act, localOprod_ex, cpuU_ex, localForce_ex);
+    localForce_ex.exchangeExtendedGhost(force_R, true);
+
+    // Complete force -> 18-real force field (matching GPU CompleteForce kernel)
+    GaugeField cpuCompleteForce(gParam);
+    hisqCompleteForceToForceCPU(cpuCompleteForce, localForce_ex, cpuU_ex);
+
+    // Force -> 10-real momentum (matching GPU updateMomentum kernel)
+    updateMomentumFromForceCPU(cpuRefMom, dt, cpuCompleteForce);
+
+    inputs->mom.resize(mom_ref_bytes);
+    memcpy(inputs->mom.data(), cpuRefMom.data(), mom_ref_bytes);
+    cached = std::move(inputs);
+  }
 
   // ---- 7. Compare ----
   momParam.create = QUDA_REFERENCE_FIELD_CREATE;
@@ -1020,7 +1149,6 @@ void HisqEndToEndTest::verify_hisq_force_interface()
 
   // ---- 8. Cleanup ----
   for (int i = 0; i < 4; i++) {
-    host_free(qdp_u[i]);
     host_free(qdp_v[i]);
     host_free(qdp_w[i]);
   }
@@ -1049,35 +1177,34 @@ TEST_P(HisqEndToEndTest, full_chain)
   // --- Force chain (sequential, no recomputation) ---
   setup_force(test_prec, test_recon, has_naik);
 
-  double d_act_path_coeff[6] = {0.625000, -0.058479, -0.087719, 0.030778, -0.007200, -0.123113};
-  double fat7_coeff[6] = {0.625000, -0.058479, -0.087719, 0.030778, -0.007200, 0.0};
+  const double *d_act_path_coeff = force_act_path_coeff;
+  const double *fat7_coeff = force_fat7_coeff;
+
+  // The CPU stages are computed once in setup_force; each step below loads its cached result
+  auto load_reference = [](const GaugeField &ref) {
+    copyExtendedGauge(*cpuForce_ex, ref, QUDA_CPU_FIELD_LOCATION);
+    cpuForce_ex->exchangeExtendedGhost(force_R, true);
+  };
 
   // Restore outer products once
   cudaOprod_ex->copy(*cpuOprod);
   cudaOprod_ex->exchangeExtendedGhost(cudaOprod_ex->R());
-  copyExtendedGauge(*cpuOprod_ex, *cpuOprod, QUDA_CPU_FIELD_LOCATION);
-  cpuOprod_ex->exchangeExtendedGhost(force_R, true);
 
-  cpuForce->zero();
-  cpuForce_ex->zero();
   cudaForce->zero();
   cudaForce_ex->zero();
   cpuMom->zero();
-  refMom->zero();
   cudaMom->zero();
 
   // Step 1: Level-2 staples
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, d_act_path_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(d_act_path_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
-  cpuForce_ex->exchangeExtendedGhost(force_R, true);
+  load_reference(*refStaples_ex);
   { SCOPED_TRACE("force_staples_level2"); verify_force_result("Level-2 staples force"); }
 
   // Step 2: Long link (accumulates into existing force fields)
   fermion_force::hisqLongLinkForce(*cudaForce_ex, *cudaLongLinkOprod_ex, *cudaGauge_ex, d_act_path_coeff[1]);
   qudaDeviceSynchronize();
-  hisqLongLinkForceCPU(d_act_path_coeff[1], *cpuLongLinkOprod_ex, *cpuGauge_ex, *cpuForce_ex);
-  cpuForce_ex->exchangeExtendedGhost(force_R, true);
+  load_reference(*refLongLink_ex);
   { SCOPED_TRACE("force_long_link"); verify_force_result("Long link force"); }
 
   // Step 3: Unitarize
@@ -1101,11 +1228,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   qudaDeviceSynchronize();
   device_free(num_failures_dev);
 
-  copyExtendedGauge(*cpuForce, *cpuForce_ex, QUDA_CPU_FIELD_LOCATION);
-  GaugeFieldParam cpuResultParam(*cpuForce);
-  cpuResultParam.create = QUDA_NULL_FIELD_CREATE;
-  GaugeField cpuUnitResult(cpuResultParam);
-  unitarize_force_reference(cpuUnitResult, *cpuForce, *cpuGauge, hisq_force_filter);
+  const GaugeField &cpuUnitResult = *refUnitarize;
 
   {
     SCOPED_TRACE("force_unitarize");
@@ -1122,17 +1245,12 @@ TEST_P(HisqEndToEndTest, full_chain)
   }
 
   // Step 4: Fat7 staples (chained from unitarize output)
-  cpuForce_ex->zero();
-  copyExtendedGauge(*cpuOprod_ex, cpuUnitResult, QUDA_CPU_FIELD_LOCATION);
-  cpuOprod_ex->exchangeExtendedGhost(force_R, true);
-
   cudaForce_ex->zero();
   cudaOprod_ex->exchangeExtendedGhost(cudaOprod_ex->R());
 
   fermion_force::hisqStaplesForce(*cudaForce_ex, *cudaOprod_ex, *cudaGauge_ex, fat7_coeff);
   qudaDeviceSynchronize();
-  hisqStaplesForceCPU(fat7_coeff, *cpuOprod_ex, *cpuGauge_ex, *cpuForce_ex);
-  cpuForce_ex->exchangeExtendedGhost(force_R, true);
+  load_reference(*refFat7_ex);
   { SCOPED_TRACE("force_staples_fat7"); verify_force_result("Chained fat7 staples force"); }
 
   // Step 5: Complete force + momentum
@@ -1140,7 +1258,7 @@ TEST_P(HisqEndToEndTest, full_chain)
   updateMomentum(*cudaMom, 1.0, *cudaForce_ex, "full_chain");
   qudaDeviceSynchronize();
 
-  hisqCompleteForceCPU(*cpuForce_ex, *cpuGauge_ex, *refMom);
+  refMom->copy(*refCompleteMom);
   cpuMom->copy(*cudaMom);
 
   {
