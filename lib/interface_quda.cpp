@@ -4143,6 +4143,17 @@ static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, Qud
   return param;
 }
 
+/**
+   @brief Free the extended copy of U before a resident link build allocates its own fields.  In the
+   resident pipeline only the observables read it, and they rebuild it on demand, so holding it
+   through the build and the solves that follow would only add to the peak memory.
+ */
+static void dropExtendedGaugeResident()
+{
+  delete extendedGaugeResident;
+  extendedGaugeResident = nullptr;
+}
+
 void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *param)
 {
   auto profile = pushProfile(profileFatLink);
@@ -4171,10 +4182,11 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
     if (st.x_version != 0 && st.x_version != st.u_version) freeKSLinkResidentQuda();
   }
 
-  // release the previous V and W before building new ones
+  // release the previous V and W, and the extended U, before building new ones
   hisqAuxV = GaugeField();
   hisqAuxW = GaugeField();
   invalidateResidentHisqAux();
+  dropExtendedGaugeResident();
 
   // V and W are computed straight into their resident layouts
   GaugeField *u_ex = createExtendedGauge(*gaugePrecise, R, profileFatLink);
@@ -4301,6 +4313,9 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   checkGaugeParam(long_param);
   if (fat_param->type != QUDA_ASQTAD_FAT_LINKS) errorQuda("Invalid fat link type %d", fat_param->type);
   if (long_param->type != QUDA_ASQTAD_LONG_LINKS) errorQuda("Invalid long link type %d", long_param->type);
+
+  // the solve that follows does not read the extended U: free it whether or not X is rebuilt
+  dropExtendedGaugeResident();
 
   // the coefficients of X: level2 + epsilon * naik, exactly level2 when epsilon is zero
   std::vector<double> coeff(coeffs->level2_coeff, coeffs->level2_coeff + 6);
@@ -4581,13 +4596,9 @@ void saveResidentMomQuda(int zero)
   if (momResident.empty()) errorQuda("No resident momentum field to save");
   if (mom_resident_saved) errorQuda("Resident momentum is already saved");
 
-  // reuse the scratch field from the previous call if it matches
-  if (momResidentSaved.empty() || momResidentSaved.Precision() != momResident.Precision()
-      || momResidentSaved.Volume() != momResident.Volume()) {
-    GaugeFieldParam param(momResident);
-    param.create = QUDA_NULL_FIELD_CREATE;
-    momResidentSaved = GaugeField(param);
-  }
+  GaugeFieldParam param(momResident);
+  param.create = QUDA_NULL_FIELD_CREATE;
+  momResidentSaved = GaugeField(param);
   std::swap(momResident, momResidentSaved);
   if (zero) momResident.zero();
   mom_resident_saved = true;
@@ -4596,7 +4607,8 @@ void saveResidentMomQuda(int zero)
 void restoreResidentMomQuda(void)
 {
   if (!mom_resident_saved) errorQuda("No saved resident momentum to restore");
-  std::swap(momResident, momResidentSaved); // momResidentSaved is kept as scratch
+  std::swap(momResident, momResidentSaved);
+  momResidentSaved = GaugeField(); // free it, so it does not add to the memory used outside the force-gradient step
   mom_resident_saved = false;
 }
 
