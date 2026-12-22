@@ -18,18 +18,33 @@ namespace quda
   void applyStaple(const GaugeField &u, GaugeField &fat, GaugeField &staple, const GaugeField &mulink, int nu, int dir1,
                    int dir2, double coeff, bool save_staple);
 
+  /**
+     @brief Dispatch on the input links' precision and reconstruct: 18 and 12 as for the other
+     smearing kernels, and 13 for links that store their phase, such as the resident W, so they
+     are read without unpacking them into a reconstruct-18 copy
+  */
+  template <typename Fn> void instantiateLlfat(const GaugeField &u, Fn &&fn)
+  {
+    if (u.Reconstruct() == QUDA_RECONSTRUCT_13) {
+      if constexpr (is_enabled<QUDA_RECONSTRUCT_13>())
+        instantiatePrecisionDS(u, [&]<typename Float>() { fn.template operator()<Float, QUDA_RECONSTRUCT_13>(); });
+      else
+        errorQuda("QUDA_RECONSTRUCT=%d does not enable %d", QUDA_RECONSTRUCT, QUDA_RECONSTRUCT_13);
+    } else {
+      instantiatePrecReconNo12(u, fn);
+    }
+  }
+
   void computeLongLink(GaugeField &lng, const GaugeField &u, double coeff)
   {
-    instantiatePrecReconNo12(u, [&]<typename Float, QudaReconstructType recon>() { // u first so we pick its recon
+    instantiateLlfat(u, [&]<typename Float, QudaReconstructType recon>() { // u first so we pick its recon
       applyLongLink<Float, recon>(u, lng, coeff);
     });
   }
 
   void computeOneLink(GaugeField &fat, const GaugeField &u, double coeff, bool accumulate = false)
   {
-    if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
-      errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
-    instantiatePrecReconNo12(
+    instantiateLlfat(
       u, [&]<typename Float, QudaReconstructType recon>() { applyOneLink<Float, recon>(u, fat, coeff, accumulate); });
   }
 
@@ -37,7 +52,7 @@ namespace quda
   void computeStaple(GaugeField &fat, GaugeField &staple, const GaugeField &mulink, const GaugeField &u, int nu,
                      int dir1, int dir2, double coeff, bool save_staple)
   {
-    instantiatePrecReconNo12(u, [&]<typename Float, QudaReconstructType recon>() {
+    instantiateLlfat(u, [&]<typename Float, QudaReconstructType recon>() {
       applyStaple<Float, recon>(u, fat, staple, mulink, nu, dir1, dir2, coeff, save_staple);
     });
   }
@@ -76,8 +91,9 @@ namespace quda
       GaugeField staple(gParam);
       GaugeField staple1(gParam);
 
+      // reconstruct 12 derives the MILC phases from the coordinates, which needs even dimensions
       if (((fat.X()[0] % 2 != 0) || (fat.X()[1] % 2 != 0) || (fat.X()[2] % 2 != 0) || (fat.X()[3] % 2 != 0))
-          && (u.Reconstruct() != QUDA_RECONSTRUCT_NO)) {
+          && (u.Reconstruct() == QUDA_RECONSTRUCT_12)) {
         errorQuda("Reconstruct %d and odd dimension size is not supported by link fattening code (yet)", u.Reconstruct());
       }
 

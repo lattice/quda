@@ -37,7 +37,7 @@ namespace quda
 
   /**
      @brief Compute the long links into lng, in lng's reconstruct: 18, or 13 or 9 when the input
-     is reconstruct 18.  The compressed outputs are written through the accessors copyGauge uses
+     is reconstruct 18 or 13.  The compressed outputs are written through the accessors copyGauge uses
   */
   template <typename Float, QudaReconstructType recon>
   void applyLongLink(const GaugeField &u, GaugeField &lng, double coeff)
@@ -46,7 +46,7 @@ namespace quda
       LongLink<Float, 3, recon>(u, lng, coeff);
       return;
     }
-    if constexpr (recon == QUDA_RECONSTRUCT_NO) {
+    if constexpr (recon == QUDA_RECONSTRUCT_NO || recon == QUDA_RECONSTRUCT_13) {
       if (lng.Reconstruct() == QUDA_RECONSTRUCT_13) {
         if constexpr (is_enabled<QUDA_RECONSTRUCT_13>()) {
           LongLink<Float, 3, recon, QUDA_RECONSTRUCT_13>(u, lng, coeff);

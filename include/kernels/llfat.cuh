@@ -9,6 +9,26 @@
 namespace quda {
 
   /**
+     @brief Staggered phase convention of the input-link accessor: reconstruct 12 links carry the MILC
+     phases implicitly, while reconstruct 13 links (such as the resident W, which is U(3)) store
+     their phase
+   */
+  template <QudaReconstructType recon>
+  constexpr QudaStaggeredPhase llfat_phase
+    = recon == QUDA_RECONSTRUCT_13 ? QUDA_STAGGERED_PHASE_NO : QUDA_STAGGERED_PHASE_MILC;
+
+  /**
+     @brief Check that the input links' phase convention is the one their accessor assumes
+   */
+  inline void checkLlfatPhase(const GaugeField &u)
+  {
+    if (u.Reconstruct() == QUDA_RECONSTRUCT_12 && u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC)
+      errorQuda("Staggered phase type %d not supported for reconstruct 12", u.StaggeredPhase());
+    if (u.Reconstruct() == QUDA_RECONSTRUCT_13 && u.StaggeredPhase() != QUDA_STAGGERED_PHASE_NO)
+      errorQuda("Reconstruct 13 links must store their phase (have staggered phase type %d)", u.StaggeredPhase());
+  }
+
+  /**
      @tparam recon Reconstruct of the input links
      @tparam recon_out Reconstruct of the output links
      @tparam phase_out Staggered phase convention of the output accessor (matters for reconstruct 9)
@@ -20,7 +40,7 @@ namespace quda {
     using real = typename mapper<Float>::type;
     static constexpr int nColor = nColor_;
     typedef typename gauge_mapper<Float, recon_out, 18, phase_out>::type Link;
-    typedef typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type Gauge;
+    typedef typename gauge_mapper<Float, recon, 18, llfat_phase<recon>>::type Gauge;
 
     Link link;
     Gauge u;
@@ -40,8 +60,7 @@ namespace quda {
     LinkArg(GaugeField &link, const GaugeField &u, real_t coeff) :
       kernel_param(dim3(link.VolumeCB(), 2, 4)), link(link), u(u), coeff(static_cast<real>(coeff))
     {
-      if (u.StaggeredPhase() != QUDA_STAGGERED_PHASE_MILC && u.Reconstruct() != QUDA_RECONSTRUCT_NO)
-        errorQuda("Staggered phase type %d not supported", u.StaggeredPhase());
+      checkLlfatPhase(u);
       for (int d=0; d<4; d++) {
         X[d] = link.X()[d];
         E[d] = u.X()[d];
@@ -118,8 +137,8 @@ namespace quda {
     using Float = Float_;
     using real = typename mapper<Float>::type;
     using Link = typename gauge_mapper<Float, QUDA_RECONSTRUCT_NO>::type;
-    using Gauge = typename gauge_mapper<Float, recon, 18, QUDA_STAGGERED_PHASE_MILC>::type;
-    using MuLink = typename gauge_mapper<Float, recon_mu, 18, QUDA_STAGGERED_PHASE_MILC>::type;
+    using Gauge = typename gauge_mapper<Float, recon, 18, llfat_phase<recon>>::type;
+    using MuLink = typename gauge_mapper<Float, recon_mu, 18, llfat_phase<recon_mu>>::type;
     static constexpr int nColor = nColor_;
     static constexpr bool save_staple = save_staple_;
 
