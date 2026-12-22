@@ -680,6 +680,18 @@ void updateExtendedGaugeResident(GaugeField *extendedGauge)
 }
 
 /**
+   @brief Free the extended copy of U.  Every user rebuilds it on demand, so it is freed as soon as
+   it is stale (or, in the resident pipeline, before the link build and the solves, where nothing
+   reads it), and before the fields that replace U are allocated rather than after, so that it
+   does not add to the peak memory.
+ */
+static void dropExtendedGaugeResident()
+{
+  delete extendedGaugeResident;
+  extendedGaugeResident = nullptr;
+}
+
+/**
    @brief Install a device gauge field as the precise field of its link
    type, creating the sloppy, preconditioner, refinement and eigensolver
    copies (and the overlap-extended field) from it as loadGaugeQuda does.
@@ -767,9 +779,7 @@ static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, 
       gaugeEigensolver = eigensolver;
 
       if(param->overlap) gaugeExtended = extended;
-      // the extended copy of U is stale: drop it rather than rebuild it, as every user rebuilds it on demand
-      delete extendedGaugeResident;
-      extendedGaugeResident = nullptr;
+      dropExtendedGaugeResident(); // already dropped by loadGaugeQuda; stale for any other caller
       break;
     case QUDA_ASQTAD_FAT_LINKS:
       gaugeFatPrecise = precise;
@@ -856,6 +866,9 @@ void loadGaugeQuda(void *h_gauge, QudaGaugeParam *param)
     default:
       errorQuda("Invalid gauge type %d", param->type);
   }
+
+  // the extended copy of U is stale once U is (re)loaded: free it before the new U is allocated
+  if (param->type == QUDA_WILSON_LINKS) dropExtendedGaugeResident();
 
   // if not preserving then copy the gauge field passed in
   GaugeField *precise = nullptr;
@@ -4143,17 +4156,6 @@ static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, Qud
   return param;
 }
 
-/**
-   @brief Free the extended copy of U before a resident link build allocates its own fields.  In the
-   resident pipeline only the observables read it, and they rebuild it on demand, so holding it
-   through the build and the solves that follow would only add to the peak memory.
- */
-static void dropExtendedGaugeResident()
-{
-  delete extendedGaugeResident;
-  extendedGaugeResident = nullptr;
-}
-
 void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *param)
 {
   auto profile = pushProfile(profileFatLink);
@@ -5243,6 +5245,9 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
   gParam.setPrecision(gParam.Precision(), true);
   gParam.field = &cpuGauge;
   GaugeField u_in = param->use_resident_gauge ? gaugePrecise->create_alias() : GaugeField(gParam);
+  // the extended copy of U goes stale when the updated U is made resident: free it before allocating
+  // the updated U rather than after
+  if (param->make_resident_gauge) dropExtendedGaugeResident();
   gParam.create = QUDA_NULL_FIELD_CREATE;
   GaugeField u_out(gParam);
 
@@ -5257,10 +5262,6 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
     gaugePrecise = new GaugeField();
     std::exchange(*gaugePrecise, u_out);
     bumpResidentGaugeVersion();
-    // the extended copy of U is stale: drop it rather than rebuild it, as the next user (e.g., the
-    // gauge force) builds its own
-    delete extendedGaugeResident;
-    extendedGaugeResident = nullptr;
   }
 
   if (param->make_resident_mom && !param->use_resident_mom)
