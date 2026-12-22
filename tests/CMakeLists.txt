@@ -243,6 +243,11 @@ target_link_libraries(gauge_exchange_test ${TEST_LIBS})
 quda_checkbuildtest(gauge_exchange_test QUDA_BUILD_ALL_TESTS)
 install(TARGETS gauge_exchange_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+add_executable(native_index_test native_index_test.cpp)
+target_link_libraries(native_index_test ${TEST_LIBS})
+quda_checkbuildtest(native_index_test QUDA_BUILD_ALL_TESTS)
+install(TARGETS native_index_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 if(QUDA_DIRAC_COVDEV)
   add_executable(covdev_test covdev_test.cpp)
   target_link_libraries(covdev_test ${TEST_LIBS})
