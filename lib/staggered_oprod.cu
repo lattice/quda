@@ -102,6 +102,20 @@ namespace quda {
                              int parity, const double coeff[2], int nFace)
   {
     checkNative(U, L);
+    for (auto f : {&U, &L}) {
+      int r_sum = 0;
+      for (int d = 0; d < 4; d++) {
+        if (f->X()[d] - 2 * f->R()[d] != U.X()[d] - 2 * U.R()[d])
+          errorQuda("Outer-product fields hold different lattices in dimension %d", d);
+        r_sum += f->R()[d];
+      }
+      if (r_sum % 2) errorQuda("Odd total extension %d of an outer-product field is not supported", r_sum);
+    }
+    {
+      size_t interior = 1;
+      for (int d = 0; d < 4; d++) interior *= U.X()[d] - 2 * U.R()[d];
+      if (interior != 2 * inEven.VolumeCB()) errorQuda("Outer-product field interior does not match the quark field");
+    }
     ColorSpinorField &inA = (parity & 1) ? inOdd : inEven;
     ColorSpinorField &inB = (parity & 1) ? inEven : inOdd;
 

@@ -43,7 +43,7 @@ namespace quda
 
       logQuda(QUDA_VERBOSE, "Reconstruct type for HISQ force: %d\n", link_recon);
 
-      // create the device outer-product field
+      // parameters of the unextended Naik outer-product field (and of the quark fields)
       GaugeFieldParam oParam(param);
       oParam.location = QUDA_CUDA_FIELD_LOCATION;
       oParam.nFace = 0;
@@ -53,8 +53,24 @@ namespace quda
       oParam.setPrecision(param.Precision(), true);
       oParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
 
-      GaugeField stapleOprod(oParam);
-      GaugeField oneLinkOprod(oParam);
+      // The force is built by the chain rule, one smearing level at a time, in two fields extended by R:
+      // smeared_force is the derivative with respect to the smeared links of the current level (the fat
+      // links X, then V), and link_force with respect to the links they are built from (W, then U), which
+      // is the force returned.  Unitarization takes dS/dW in link_force to dS/dV in smeared_force.  The
+      // staple and one-link outer products, which start dS/dX and dS/dW, are computed straight into their
+      // interiors.
+      lat_dim_t R = {2 * comm_dim_partitioned(0), 2 * comm_dim_partitioned(1), 2 * comm_dim_partitioned(2),
+                     2 * comm_dim_partitioned(3)};
+      GaugeFieldParam exParam(oParam);
+      exParam.nFace = 1;
+      exParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+      for (int dir = 0; dir < 4; ++dir) {
+        exParam.x[dir] += 2 * R[dir];
+        exParam.r[dir] = R[dir];
+      }
+
+      GaugeField smeared_force(exParam);
+      GaugeField link_force(exParam);
       GaugeField naikOprod(oParam);
 
       double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
@@ -76,7 +92,7 @@ namespace quda
         qParam.location = QUDA_CUDA_FIELD_LOCATION;
 
         { // regular terms
-          GaugeField *oprod[2] = {&stapleOprod, &naikOprod};
+          GaugeField *oprod[2] = {&smeared_force, &naikOprod};
 
           // loop over different quark fields
           for (int i = 0; i < num_terms; ++i) {
@@ -86,8 +102,8 @@ namespace quda
         }
 
         { // naik terms
-          oneLinkOprod.copy(stapleOprod, level2_coeff[0]);
-          GaugeField *oprod[2] = {&oneLinkOprod, &naikOprod};
+          link_force.copy(smeared_force, level2_coeff[0]);
+          GaugeField *oprod[2] = {&link_force, &naikOprod};
 
           // loop over different quark fields
           for (int i = 0; i < num_naik_terms; ++i) {
@@ -96,25 +112,6 @@ namespace quda
           }
         }
       }
-
-      // Copy outer product fields into input force fields
-      oParam.create = QUDA_NULL_FIELD_CREATE;
-      oParam.nFace = 1;
-      oParam.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
-      lat_dim_t R = {2 * comm_dim_partitioned(0), 2 * comm_dim_partitioned(1), 2 * comm_dim_partitioned(2),
-                     2 * comm_dim_partitioned(3)};
-      for (int dir = 0; dir < 4; ++dir) {
-        oParam.x[dir] += 2 * R[dir];
-        oParam.r[dir] = R[dir];
-      }
-
-      GaugeField cudaInForce(oParam);
-      copyExtendedGauge(cudaInForce, stapleOprod, QUDA_CUDA_FIELD_LOCATION);
-      stapleOprod = GaugeField();
-
-      GaugeField cudaOutForce(oParam);
-      copyExtendedGauge(cudaOutForce, oneLinkOprod, QUDA_CUDA_FIELD_LOCATION);
-      oneLinkOprod = GaugeField();
 
       // Parameters of the device fields the links are loaded into
       auto linkParam = [&](QudaReconstructType recon) {
@@ -137,30 +134,30 @@ namespace quda
       int *fails_d = static_cast<int *>(get_mapped_device_pointer(fails_h));
 
       // Load the W field, which contains U(3) matrices, to the device
-      GaugeField cudaWLink = load_link(HisqForceLink::W, linkParam(link_recon));
+      GaugeField w_link = load_link(HisqForceLink::W, linkParam(link_recon));
 
-      cudaInForce.exchangeExtendedGhost(R);
-      cudaOutForce.exchangeExtendedGhost(R);
+      smeared_force.exchangeExtendedGhost(R);
+      link_force.exchangeExtendedGhost(R);
 
       // Compute level two term
-      hisqStaplesForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff);
+      hisqStaplesForce(link_force, smeared_force, w_link, act_path_coeff);
 
       // Load naik outer product
-      copyExtendedGauge(cudaInForce, naikOprod, QUDA_CUDA_FIELD_LOCATION);
-      cudaInForce.exchangeExtendedGhost(R);
+      copyExtendedGauge(smeared_force, naikOprod, QUDA_CUDA_FIELD_LOCATION);
+      smeared_force.exchangeExtendedGhost(R);
       naikOprod = GaugeField();
 
       // Compute Naik three-link term contribution
-      hisqLongLinkForce(cudaOutForce, cudaInForce, cudaWLink, act_path_coeff[1]);
+      hisqLongLinkForce(link_force, smeared_force, w_link, act_path_coeff[1]);
 
-      cudaOutForce.exchangeExtendedGhost(R);
+      link_force.exchangeExtendedGhost(R);
 
       // Load the V field, which contains general matrices, to the device
-      cudaWLink = GaugeField();
-      GaugeField cudaVLink = load_link(HisqForceLink::V, linkParam(QUDA_RECONSTRUCT_NO));
+      w_link = GaugeField();
+      GaugeField v_link = load_link(HisqForceLink::V, linkParam(QUDA_RECONSTRUCT_NO));
 
       *fails_h = 0;
-      unitarizeForce(cudaInForce, cudaOutForce, cudaVLink, fails_d);
+      unitarizeForce(smeared_force, link_force, v_link, fails_d);
 
       int fails = *fails_h;
       host_free(fails_h);
@@ -168,18 +165,18 @@ namespace quda
 
       // Load the U field, which contains U(3) matrices, to the device
       // TODO: in theory these should just be SU(3) matrices with MILC phases?
-      cudaVLink = GaugeField();
-      GaugeField cudaULink = load_link(HisqForceLink::U, linkParam(link_recon));
+      v_link = GaugeField();
+      GaugeField u_link = load_link(HisqForceLink::U, linkParam(link_recon));
 
       // Compute Fat7-staple term
-      cudaOutForce.zero();
-      hisqStaplesForce(cudaOutForce, cudaInForce, cudaULink, fat7_coeff);
+      link_force.zero();
+      hisqStaplesForce(link_force, smeared_force, u_link, fat7_coeff);
 
-      cudaInForce = GaugeField();
+      smeared_force = GaugeField();
 
-      hisqCompleteForce(cudaOutForce, cudaULink);
+      hisqCompleteForce(link_force, u_link);
 
-      return cudaOutForce;
+      return link_force;
     }
 
   } // namespace fermion_force

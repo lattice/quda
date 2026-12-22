@@ -15,7 +15,9 @@ namespace quda {
 
      Note out[1] is only computed if nFace=3
 
-     @param[out] out Array of nFace outer-product matrix fields
+     @param[out] out Array of nFace outer-product matrix fields, added to.  They may be extended
+     (with an even total extension), in which case their interior is updated and the halo is left
+     as it is
      @param[in] in Input quark field
      @param[in] coeff Coefficient
      @param[in] nFace Number of faces (1 or 3)

@@ -27,7 +27,24 @@ namespace quda {
     int displacement;
     const int nFace;
     real coeff[2];
-    int X[4];
+    int X[4]; /** local lattice dimensions */
+
+    /** Where an output field holds the local lattice: its dimensions E, extended by R */
+    struct Layout {
+      int E[4];
+      int R[4];
+      bool extended;
+      Layout(const GaugeField &f) : extended(false)
+      {
+        for (int i = 0; i < 4; ++i) {
+          R[i] = f.R()[i];
+          E[i] = f.X()[i];
+          extended = extended || R[i] > 0;
+        }
+      }
+    };
+    Layout U_layout;
+    Layout L_layout;
     bool partitioned[4];
 
     StaggeredOprodArg(GaugeField &U, GaugeField &L, const ColorSpinorField &inA, const ColorSpinorField &inB,
@@ -40,10 +57,25 @@ namespace quda {
       parity(parity),
       displacement(displacement),
       nFace(nFace),
-      coeff{coeff[0], coeff[1]}
+      coeff {coeff[0], coeff[1]},
+      U_layout(U),
+      L_layout(L)
     {
-      for (int i = 0; i < 4; ++i) this->X[i] = U.X()[i];
+      for (int i = 0; i < 4; ++i) this->X[i] = U.X()[i] - 2 * U.R()[i];
       for (int i = 0; i < 4; ++i) this->partitioned[i] = commDimPartitioned(i) ? true : false;
+    }
+
+    /**
+       @return Checkerboard index in an output field of the local site x_cb of this parity: the
+       same site of its interior when it is extended (an even total extension keeps the parity)
+     */
+    __device__ __host__ inline int outIndex(int x_cb, const Layout &out) const
+    {
+      if (!out.extended) return x_cb;
+      int x[4];
+      getCoords(x, x_cb, X, parity);
+      for (int d = 0; d < 4; d++) x[d] += out.R[d];
+      return linkIndex(x, out.E);
     }
   };
 
@@ -59,6 +91,8 @@ namespace quda {
       using vector = ColorSpinor<typename Arg::real, Arg::nColor, 1>;
 
       const vector x = arg.inA(x_cb, 0);
+      const int u_cb = arg.outIndex(x_cb, arg.U_layout);
+      const int l_cb = arg.outIndex(x_cb, arg.L_layout);
 
 #pragma unroll
       for (int dim=0; dim<4; ++dim) {
@@ -68,10 +102,10 @@ namespace quda {
         if (first_nbr_idx >= 0) {
           const vector y = arg.inB(first_nbr_idx, 0);
           matrix result = outerProduct(y, x);
-          matrix tempA = arg.U(dim, x_cb, arg.parity);
+          matrix tempA = arg.U(dim, u_cb, arg.parity);
           result = tempA + result * arg.coeff[0];
 
-          arg.U(dim, x_cb, arg.parity) = result;
+          arg.U(dim, u_cb, arg.parity) = result;
 
           if (arg.nFace == 3) {
             shift[dim] = 3;
@@ -79,9 +113,9 @@ namespace quda {
             if (third_nbr_idx >= 0) {
               const vector z = arg.inB(third_nbr_idx, 0);
               matrix result = outerProduct(z, x);
-              matrix tempB = arg.L(dim, x_cb, arg.parity);
+              matrix tempB = arg.L(dim, l_cb, arg.parity);
               result = tempB + result * arg.coeff[1];
-              arg.L(dim, x_cb, arg.parity) = result;
+              arg.L(dim, l_cb, arg.parity) = result;
             }
           }
         }
@@ -109,15 +143,17 @@ namespace quda {
       const vector b = arg.inB.Ghost(Arg::dim, 1, x_cb, 0);
 
       if (arg.displacement == 1) {
-        matrix inmatrix = arg.U(Arg::dim, bulk_cb_idx, arg.parity);
+        const int out_cb = arg.outIndex(bulk_cb_idx, arg.U_layout);
+        matrix inmatrix = arg.U(Arg::dim, out_cb, arg.parity);
         matrix result = outerProduct(b, a);
         result = inmatrix + result * coeff;
-        arg.U(Arg::dim, bulk_cb_idx, arg.parity) = result;
+        arg.U(Arg::dim, out_cb, arg.parity) = result;
       } else {
-        matrix inmatrix = arg.L(Arg::dim, bulk_cb_idx, arg.parity);
+        const int out_cb = arg.outIndex(bulk_cb_idx, arg.L_layout);
+        matrix inmatrix = arg.L(Arg::dim, out_cb, arg.parity);
         matrix result = outerProduct(b, a);
         result = inmatrix + result * coeff;
-        arg.L(Arg::dim, bulk_cb_idx, arg.parity) = result;
+        arg.L(Arg::dim, out_cb, arg.parity) = result;
       }
     }
   };
