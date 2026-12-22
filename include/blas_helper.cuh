@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include <color_spinor_field.h>
 #include <quda_define.h>
@@ -147,18 +149,35 @@ namespace quda
     }
 
     /**
+       @brief Check that the per-parity offsets used by the BLAS
+       spinor accessor fit in index_t.  Errors with a pointer to
+       QUDA_64BIT_INDEXING otherwise.
+       @param[in] x The field being accessed
+       @param[in] half Largest element count (reals or norms) per stored parity that is indexed
+    */
+    inline void check_blas_field_size(const ColorSpinorField &x, size_t half)
+    {
+      if (half > static_cast<size_t>(std::numeric_limits<index_t>::max()))
+        errorQuda("Field with %lu bytes is too large for %d-bit BLAS indexing: enable QUDA_64BIT_INDEXING",
+                  static_cast<unsigned long>(x.Bytes()), static_cast<int>(8 * sizeof(index_t)));
+    }
+
+    /**
        Helper struct that contains the meta data required for
        read and writing to a spinor field in the BLAS kernels.
        @tparam store_t Type used to store field in memory
     */
     template <typename store_t, bool is_fixed> struct data_t {
       store_t *spinor = nullptr;
-      int stride = 0;
-      unsigned int cb_offset = 0;
+      index_t stride = 0;
+      index_t cb_offset = 0; // reals per parity
       data_t() = default;
       data_t(const ColorSpinorField &x) :
         spinor(x.data<store_t *>()), stride(x.VolumeCB()), cb_offset(x.Bytes() / (2 * sizeof(store_t)))
-      {}
+      {
+        // per stored parity: a single-parity field has all of its elements in the one parity
+        check_blas_field_size(x, x.Bytes() / (x.SiteSubset() * sizeof(store_t)));
+      }
     };
 
     /**
@@ -172,9 +191,9 @@ namespace quda
       using norm_t = float;
       store_t *spinor = nullptr;
       norm_t *norm = nullptr;
-      int stride = 0;
-      unsigned int cb_offset = 0;
-      unsigned int cb_norm_offset = 0;
+      index_t stride = 0;
+      index_t cb_offset = 0;      // reals per parity
+      index_t cb_norm_offset = 0; // norm elements per parity
       data_t() = default;
       data_t(const ColorSpinorField &x) :
         spinor(x.data<store_t *>()),
@@ -182,7 +201,10 @@ namespace quda
         stride(x.VolumeCB()),
         cb_offset(x.Bytes() / (2 * sizeof(store_t))),
         cb_norm_offset(x.Bytes() / (2 * sizeof(norm_t)))
-      {}
+      {
+        const size_t parity_bytes = x.Bytes() / x.SiteSubset(); // bytes per stored parity
+        check_blas_field_size(x, std::max(parity_bytes / sizeof(store_t), parity_bytes / sizeof(norm_t)));
+      }
     };
 
     /**
