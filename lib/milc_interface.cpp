@@ -1014,6 +1014,11 @@ void qudaGaugeMeasurementsPhased(int precision, double plaq[3], double ploop[2],
   ploop[0] = obsParam.ploop[0];
   ploop[1] = obsParam.ploop[1];
 
+  // MILC measures at the end of a trajectory: nothing reads the extended copy of U again before the
+  // next trajectory's first solve frees it, so free it now rather than hold it while the next
+  // trajectory loads its momentum
+  if (haveResidentGauge()) quda::freeResidentExtendedGauge();
+
   qudamilc_called<false>(__func__);
   return;
 }

@@ -695,6 +695,8 @@ static void dropExtendedGaugeResident()
 //!< setResidentExtendedGaugeReconstruct)
 static QudaReconstructType extended_gauge_recon = QUDA_RECONSTRUCT_INVALID;
 
+void quda::freeResidentExtendedGauge() { dropExtendedGaugeResident(); }
+
 void quda::setResidentExtendedGaugeReconstruct(QudaReconstructType recon)
 {
   // reconstruct 8 would need the gauge force, Polyakov loop and loop trace kernels instantiated for it

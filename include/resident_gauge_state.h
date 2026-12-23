@@ -124,6 +124,12 @@ namespace quda
   void setResidentExtendedGaugeReconstruct(QudaReconstructType recon);
 
   /**
+     @brief Free the extended copy of U.  Its users rebuild it on demand,
+     so this only lowers the memory held until the next one.
+   */
+  void freeResidentExtendedGauge();
+
+  /**
      @brief Reset all versions, e.g. at endQuda
    */
   void resetResidentGaugeState();
