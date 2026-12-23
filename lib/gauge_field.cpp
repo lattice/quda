@@ -390,19 +390,21 @@ namespace quda {
     if (isNative()) ghost_bytes = ALIGNMENT_ADJUST(ghost_bytes);
   } // createGhostZone
 
-  void GaugeField::applyStaggeredPhase(QudaStaggeredPhase phase) {
+  void GaugeField::applyStaggeredPhase(QudaStaggeredPhase phase, bool exchange_ghost)
+  {
     if (staggeredPhaseApplied) errorQuda("Staggered phases already applied");
 
     if (phase != QUDA_STAGGERED_PHASE_INVALID) staggeredPhaseType = phase;
     applyGaugePhase(*this);
-    if (ghostExchange == QUDA_GHOST_EXCHANGE_PAD) exchangeGhost();
+    if (exchange_ghost && ghostExchange == QUDA_GHOST_EXCHANGE_PAD) exchangeGhost();
     staggeredPhaseApplied = true;
   }
 
-  void GaugeField::removeStaggeredPhase() {
+  void GaugeField::removeStaggeredPhase(bool exchange_ghost)
+  {
     if (!staggeredPhaseApplied) errorQuda("No staggered phases to remove");
     applyGaugePhase(*this);
-    if (ghostExchange == QUDA_GHOST_EXCHANGE_PAD) exchangeGhost();
+    if (exchange_ghost && ghostExchange == QUDA_GHOST_EXCHANGE_PAD) exchangeGhost();
     staggeredPhaseApplied = false;
   }
 

@@ -385,13 +385,17 @@ namespace quda {
        @param[in] phase The phase we will apply to the field.  If this
        is QUDA_STAGGERED_PHASE_INVALID, the default value, then apply
        the phase set internal to the field.
+       @param[in] exchange_ghost Whether to update a padded ghost zone
+       (default); without, the ghost zone keeps the links as they were,
+       for a caller that puts the phases back before the ghost is read
     */
-    void applyStaggeredPhase(QudaStaggeredPhase phase=QUDA_STAGGERED_PHASE_INVALID);
+    void applyStaggeredPhase(QudaStaggeredPhase phase = QUDA_STAGGERED_PHASE_INVALID, bool exchange_ghost = true);
 
     /**
        Remove the staggered phase factors from the gauge field.
+       @param[in] exchange_ghost As for applyStaggeredPhase
     */
-    void removeStaggeredPhase();
+    void removeStaggeredPhase(bool exchange_ghost = true);
 
     /**
        @brief Put the antiperiodic t boundary sign into the links of a field without staggered phases: negate the t

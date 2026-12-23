@@ -309,6 +309,22 @@ static void getReconstruct(QudaReconstructType &reconstruct, QudaReconstructType
   reconstruct_sloppy = reconstruct_sloppy_in;
 }
 
+/**
+   @brief The reconstruct of the extended copy of U for the observables and gauge force: 12 when
+   QUDA_MILC_HISQ_RECONSTRUCT is 13 or 9 (the kernels reading it support 12 but not 8), otherwise U's
+   own (uncompressed)
+ */
+static QudaReconstructType milcExtendedGaugeReconstruct()
+{
+  QudaReconstructType recon, recon_sloppy;
+  getReconstruct(recon, recon_sloppy);
+  switch (recon) {
+  case QUDA_RECONSTRUCT_13:
+  case QUDA_RECONSTRUCT_9: return QUDA_RECONSTRUCT_12;
+  default: return QUDA_RECONSTRUCT_INVALID;
+  }
+}
+
 // qudaMultishiftInvert and qudaInvert convention promotes the outer/fine solve precision to double
 // when single is requested (the sloppy precision stays single, giving a mixed-precision solve). See
 // QUDA PR #1035. Set QUDA_MILC_OVERRIDE_DOUBLE_MULTISHIFT to a non-zero value to disable the promotion.
@@ -788,6 +804,7 @@ void qudaGaugeForcePhased(int precision, int num_loop_types, double milc_loop_co
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.use_resident_gauge = true;
   }
+  quda::setResidentExtendedGaugeReconstruct(milcExtendedGaugeReconstruct());
 
   double *loop_coeff = static_cast<double*>(safe_malloc(numPaths*sizeof(double)));
   int *length = static_cast<int*>(safe_malloc(numPaths*sizeof(int)));
@@ -896,6 +913,7 @@ QudaGaugeParam createGaugeParamForObservables(int precision, QudaMILCSiteArg_t *
  */
 static void loadGaugeForObservables(int precision, QudaMILCSiteArg_t *arg, int phase_in)
 {
+  quda::setResidentExtendedGaugeReconstruct(milcExtendedGaugeReconstruct());
   QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
   if (haveResidentGauge() && quda::residentGaugeMatches(qudaGaugeParam)) return;
   loadGaugeQuda(arg->site ? arg->site : arg->link, &qudaGaugeParam);

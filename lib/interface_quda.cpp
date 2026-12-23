@@ -691,6 +691,73 @@ static void dropExtendedGaugeResident()
   extendedGaugeResident = nullptr;
 }
 
+//!< Reconstruct of the extended copy of U for the gauge observables and gauge force (see
+//!< setResidentExtendedGaugeReconstruct)
+static QudaReconstructType extended_gauge_recon = QUDA_RECONSTRUCT_INVALID;
+
+void quda::setResidentExtendedGaugeReconstruct(QudaReconstructType recon)
+{
+  // reconstruct 8 would need the gauge force, Polyakov loop and loop trace kernels instantiated for it
+  if (recon != QUDA_RECONSTRUCT_INVALID && recon != QUDA_RECONSTRUCT_12)
+    errorQuda("Reconstruct %d not supported for the extended copy of U", recon);
+  extended_gauge_recon = recon;
+}
+
+/**
+   @brief Whether the gauge observables and gauge force are to use an extended copy of U stored
+   compressed with its staggered phases removed (setResidentExtendedGaugeReconstruct).  This applies
+   to an uncompressed U with static staggered phases, which reconstruct 12 cannot store
+   @param[out] recon The reconstruct of the copy
+ */
+static bool useUnphasedExtendedGauge(QudaReconstructType &recon)
+{
+  if (extended_gauge_recon == QUDA_RECONSTRUCT_INVALID || !gaugePrecise) return false;
+  if (gaugePrecise->Reconstruct() != QUDA_RECONSTRUCT_NO || !gaugePrecise->StaggeredPhaseApplied()) return false;
+  switch (gaugePrecise->StaggeredPhase()) {
+  case QUDA_STAGGERED_PHASE_MILC:
+  case QUDA_STAGGERED_PHASE_CHROMA:
+  case QUDA_STAGGERED_PHASE_TIFR: break;
+  default: return false;
+  }
+  recon = extended_gauge_recon;
+  return true;
+}
+
+/**
+   @brief Create an extended copy of U, in a compressed reconstruct, with U's staggered phases (and the
+   t boundary sign they carry) removed, so the copy holds SU(3) links and records a periodic t boundary.
+   The phases are taken out of U in place for the copy and put back after: both are multiplications by
+   +/-1, so U is restored bitwise.  U's padded ghost zone is left phased throughout: the copy fills its
+   halo with its own exchange
+   @param[in] recon Reconstruct of the copy
+   @param[in] R Halo depth
+   @param[in] profile Profile for the halo exchange
+   @return The extended copy
+ */
+static GaugeField *unphasedExtendedGauge(QudaReconstructType recon, const lat_dim_t &R, TimeProfile &profile)
+{
+  gaugePrecise->removeStaggeredPhase(false);
+
+  GaugeFieldParam param(*gaugePrecise);
+  param.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+  param.pad = 0;
+  param.nFace = 1;
+  for (int d = 0; d < 4; d++) {
+    param.x[d] += 2 * R[d];
+    param.r[d] = R[d];
+  }
+  param.reconstruct = recon;
+  param.setPrecision(param.Precision());
+  param.t_boundary = QUDA_PERIODIC_T;
+  param.create = QUDA_NULL_FIELD_CREATE;
+  auto *out = new GaugeField(param);
+  copyExtendedGauge(*out, *gaugePrecise, QUDA_CUDA_FIELD_LOCATION);
+  out->exchangeExtendedGhost(R, profile, false);
+
+  gaugePrecise->applyStaggeredPhase(QUDA_STAGGERED_PHASE_INVALID, false);
+  return out;
+}
+
 bool quda::residentGaugeMatches(const QudaGaugeParam &param)
 {
   return gaugePrecise && gaugePrecise->Precision() == param.cuda_prec && gaugePrecise->Reconstruct() == param.reconstruct
@@ -4483,7 +4550,11 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
   GaugeField cudaMom = qudaGaugeParam->use_resident_mom ? momResident.create_alias() : GaugeField(gParamMom);
   if (qudaGaugeParam->use_resident_mom && qudaGaugeParam->overwrite_mom) cudaMom.zero();
 
-  GaugeField *cudaGauge = createExtendedGauge(cudaSiteLink, R, profileGaugeForce);
+  // the force reads U without its phases: from the resident U this copy can be made compressed
+  QudaReconstructType ex_recon;
+  GaugeField *cudaGauge = qudaGaugeParam->use_resident_gauge && useUnphasedExtendedGauge(ex_recon) ?
+    unphasedExtendedGauge(ex_recon, R, profileGaugeForce) :
+    createExtendedGauge(cudaSiteLink, R, profileGaugeForce);
   // apply / remove phase as appropriate
   if (cudaGauge->StaggeredPhaseApplied()) cudaGauge->removeStaggeredPhase();
 
@@ -6752,7 +6823,18 @@ void gaugeObservablesQuda(QudaGaugeObservableParam *param)
   if (!gaugePrecise) errorQuda("Cannot compute gauge observables as there is no resident gauge field");
 
   GaugeField *gauge = nullptr;
-  if (!gaugeSmeared) {
+  QudaReconstructType ex_recon;
+  if (!gaugeSmeared && param->remove_staggered_phase == QUDA_BOOLEAN_TRUE && useUnphasedExtendedGauge(ex_recon)) {
+    // a compressed copy without the phases, reused if the resident extended copy already is one
+    bool reuse = extendedGaugeResident && extendedGaugeResident->Reconstruct() == ex_recon
+      && !extendedGaugeResident->StaggeredPhaseApplied();
+    for (int d = 0; d < 4; d++) reuse = reuse && extendedGaugeResident->R()[d] == R[d];
+    if (!reuse) {
+      dropExtendedGaugeResident();
+      updateExtendedGaugeResident(unphasedExtendedGauge(ex_recon, R, profileGaugeObs));
+    }
+    gauge = extendedGaugeResident;
+  } else if (!gaugeSmeared) {
     updateExtendedGaugeResident(false, R, profileGaugeObs);
     gauge = extendedGaugeResident;
   } else {

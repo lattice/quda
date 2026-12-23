@@ -112,6 +112,18 @@ namespace quda
   bool residentGaugeMatches(const QudaGaugeParam &param);
 
   /**
+     @brief Set the reconstruct of the extended copy of U that the gauge
+     observables and the gauge force use.  With 12, and a resident U that
+     carries static staggered phases (which reconstruct 12 cannot
+     represent), the copy is stored with the phases removed.  (8 is not
+     supported: the gauge force, Polyakov loop and loop trace kernels
+     are not instantiated for it.)  QUDA_RECONSTRUCT_INVALID, the
+     default, keeps the copy in U's own reconstruct.
+     @param[in] recon The reconstruct
+   */
+  void setResidentExtendedGaugeReconstruct(QudaReconstructType recon);
+
+  /**
      @brief Reset all versions, e.g. at endQuda
    */
   void resetResidentGaugeState();
