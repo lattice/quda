@@ -889,15 +889,24 @@ QudaGaugeParam createGaugeParamForObservables(int precision, QudaMILCSiteArg_t *
   return qudaGaugeParam;
 }
 
+/**
+   @brief Make QUDA's resident gauge field hold MILC's links for the observables.  When the resident
+   field already holds them, as the gauge pipeline leaves it, in the precision, reconstruct and phase
+   state asked for, it is used as is rather than reloaded from itself
+ */
+static void loadGaugeForObservables(int precision, QudaMILCSiteArg_t *arg, int phase_in)
+{
+  QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
+  if (haveResidentGauge() && quda::residentGaugeMatches(qudaGaugeParam)) return;
+  loadGaugeQuda(arg->site ? arg->site : arg->link, &qudaGaugeParam);
+}
+
 void qudaGaugeLoopTracePhased(int precision, double *traces, int **input_path_buf, int *path_length, double *loop_coeff,
                               int num_paths, int max_length, double factor, QudaMILCSiteArg_t *arg, int phase_in)
 {
   qudamilc_called<true>(__func__);
 
-  QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
-  void *gauge = arg->site ? arg->site : arg->link;
-
-  loadGaugeQuda(gauge, &qudaGaugeParam);
+  loadGaugeForObservables(precision, arg, phase_in);
 
   QudaGaugeObservableParam obsParam = newQudaGaugeObservableParam();
   obsParam.compute_gauge_loop_trace = QUDA_BOOLEAN_TRUE;
@@ -919,10 +928,7 @@ void qudaPlaquettePhased(int precision, double plaq[3], QudaMILCSiteArg_t *arg, 
 {
   qudamilc_called<true>(__func__);
 
-  QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
-  void *gauge = arg->site ? arg->site : arg->link;
-
-  loadGaugeQuda(gauge, &qudaGaugeParam);
+  loadGaugeForObservables(precision, arg, phase_in);
 
   QudaGaugeObservableParam obsParam = newQudaGaugeObservableParam();
   obsParam.compute_plaquette = QUDA_BOOLEAN_TRUE;
@@ -944,10 +950,7 @@ void qudaPolyakovLoopPhased(int precision, double ploop[2], int dir, QudaMILCSit
 
   if (dir != 3) errorQuda("Invalid direction %d, only the temporal Polyakov loop can be computed at this time", dir);
 
-  QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
-  void *gauge = arg->site ? arg->site : arg->link;
-
-  loadGaugeQuda(gauge, &qudaGaugeParam);
+  loadGaugeForObservables(precision, arg, phase_in);
 
   QudaGaugeObservableParam obsParam = newQudaGaugeObservableParam();
   obsParam.compute_polyakov_loop = QUDA_BOOLEAN_TRUE;
@@ -969,10 +972,7 @@ void qudaGaugeMeasurementsPhased(int precision, double plaq[3], double ploop[2],
 
   if (dir != 3) errorQuda("Invalid direction %d, only the temporal Polyakov loop can be computed at this time", dir);
 
-  QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
-  void *gauge = arg->site ? arg->site : arg->link;
-
-  loadGaugeQuda(gauge, &qudaGaugeParam);
+  loadGaugeForObservables(precision, arg, phase_in);
 
   QudaGaugeObservableParam obsParam = newQudaGaugeObservableParam();
   obsParam.compute_plaquette = QUDA_BOOLEAN_TRUE;

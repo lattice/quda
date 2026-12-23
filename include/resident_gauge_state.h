@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <quda.h>
 
 /**
    @file resident_gauge_state.h
@@ -102,6 +103,13 @@ namespace quda
      (saveResidentGaugeQuda) and not yet restored
    */
   bool residentGaugeSaved();
+
+  /**
+     @param[in] param Parameters of a load of U from the host
+     @return Whether the resident U has the precision, reconstruct and
+     staggered phase state that loading U with param would give it
+   */
+  bool residentGaugeMatches(const QudaGaugeParam &param);
 
   /**
      @brief Reset all versions, e.g. at endQuda

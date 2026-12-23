@@ -691,6 +691,12 @@ static void dropExtendedGaugeResident()
   extendedGaugeResident = nullptr;
 }
 
+bool quda::residentGaugeMatches(const QudaGaugeParam &param)
+{
+  return gaugePrecise && gaugePrecise->Precision() == param.cuda_prec && gaugePrecise->Reconstruct() == param.reconstruct
+    && gaugePrecise->StaggeredPhaseApplied() == static_cast<bool>(param.staggered_phase_applied);
+}
+
 /**
    @brief Install a device gauge field as the precise field of its link
    type, creating the sloppy, preconditioner, refinement and eigensolver
@@ -6753,18 +6759,18 @@ void gaugeObservablesQuda(QudaGaugeObservableParam *param)
     gauge = gaugeSmeared;
   }
 
-  // Apply / remove gauge as appropriate
-  if (param->remove_staggered_phase == QUDA_BOOLEAN_TRUE) {
-    if (gauge->StaggeredPhaseApplied())
-      gauge->removeStaggeredPhase();
-    else
-      errorQuda("Removing staggered phases was requested, however staggered phases aren't already applied");
-  }
+  // Apply / remove gauge as appropriate.  The resident extended copy of U may already have had them
+  // removed (the gauge force leaves it so), which is what is wanted here
+  const bool remove = param->remove_staggered_phase == QUDA_BOOLEAN_TRUE && gauge->StaggeredPhaseApplied();
+  if (remove) gauge->removeStaggeredPhase();
+  if (param->remove_staggered_phase == QUDA_BOOLEAN_TRUE && !remove
+      && !(gauge == extendedGaugeResident && gaugePrecise->StaggeredPhaseApplied()))
+    errorQuda("Removing staggered phases was requested, however staggered phases aren't already applied");
 
   gaugeObservables(*gauge, *param);
 
   // Restore the staggered phase
-  if (param->remove_staggered_phase == QUDA_BOOLEAN_TRUE) { gauge->applyStaggeredPhase(); }
+  if (remove) gauge->applyStaggeredPhase();
 }
 
 static void check_param(double _Complex *host_sinks, void **host_quark, int n_quark, int tile_quark, void **host_evec,
