@@ -52,6 +52,10 @@ namespace quda
   void setDiracEigParam(DiracParam &, QudaInvertParam *, bool, bool);
 }
 
+// the solve-lifetime link copies for the deflation-space operators (interface_quda.cpp)
+bool createSolveLinksQuda(const QudaInvertParam &);
+void freeSolveLinksQuda();
+
 static bool initialized = false;
 #ifdef MULTI_GPU
 static int commsGridDim[4];
@@ -1498,7 +1502,6 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
-  rejectResidentLinks(inv_args, __func__);
 
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
   QudaPrecision device_precision = (quda_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
@@ -1518,7 +1521,18 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
   int n_evecs = eigargs.n_conv;
 
   // Load gauge fields if not done yet
-  if (invalidate_quda_gauge || !create_quda_gauge) {
+  const bool resident_links = useResidentLinks(inv_args, fatlink, longlink);
+  if (resident_links) {
+    // as the deflatable inverter installs them: the solves that use them build their eigensolver copies at the
+    // eigensolver precision, as the operators below do with createSolveLinksQuda
+    QudaGaugeParam fat_param = newQudaGaugeParam();
+    QudaGaugeParam long_param = newQudaGaugeParam();
+    setGaugeParams(fat_param, long_param, true, localDim, host_precision, device_precision, device_precision_sloppy,
+                   inv_args.tadpole, inv_args.naik_epsilon);
+    loadKSLinkResidentQuda(&milc_hisq_coeffs, inv_args.naik_epsilon, &fat_param, &long_param);
+    // a later solve given host links loads them
+    invalidate_quda_gauge = true;
+  } else if (invalidate_quda_gauge || !create_quda_gauge) {
     QudaGaugeParam fat_param = newQudaGaugeParam();
     QudaGaugeParam long_param = newQudaGaugeParam();
     setGaugeParams(fat_param, long_param, longlink != nullptr, localDim, host_precision, device_precision,
@@ -1597,6 +1611,7 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
     setInvertParams(host_precision, device_precision, device_precision_sloppy, mass, 1.0, 0.0, inv_args.max_iter, 1e-1,
                     parity, verbosity, QUDA_CG_INVERTER, &invertParam);
     invertParam.cuda_prec_eigensolver = eigargs.prec_eigensolver;
+    const bool created_links = createSolveLinksQuda(invertParam);
     DiracParam diracEigParam;
     setDiracEigParam(diracEigParam, &invertParam, true, false);
     Dirac *dEig = Dirac::create(diracEigParam);
@@ -1662,6 +1677,7 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
       }
     }
     delete dEig;
+    if (created_links) freeSolveLinksQuda();
 
     // Preserve deflation space
     preserved_deflation_space[parity] = space;
@@ -1691,6 +1707,7 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
     space->evals.resize(n_evecs, 0.0);
 
     // Create Dirac operator
+    const bool created_links = createSolveLinksQuda(invertParam);
     DiracParam diracEigParam;
     setDiracEigParam(diracEigParam, &invertParam, true, false);
     Dirac *dEig = Dirac::create(diracEigParam);
@@ -1738,6 +1755,7 @@ void qudaLoadDeflationSpace(int external_precision, int quda_precision, const vo
     }
 
     delete dEig;
+    if (created_links) freeSolveLinksQuda();
 
     // Preserve deflation space
     preserved_deflation_space[parity] = space;
@@ -2073,8 +2091,6 @@ void qudaInvertMsrcDeflatable(int external_precision, int quda_precision, double
 
   // Deflation parameters
   invertParam.eig_param = (qep.n_ev_deflate > 0) ? &qep : nullptr;
-  if (invertParam.eig_param && inv_args.use_resident_links)
-    errorQuda("Deflation is not supported with use_resident_links");
   invertParam.tol_restart = eig_args.tol_restart;
   invertParam.cuda_prec_eigensolver = eig_args.prec_eigensolver;
 

@@ -98,6 +98,25 @@ GaugeField *gaugeLongRefinement = nullptr;
 GaugeField *gaugeLongEigensolver = nullptr;
 GaugeField *gaugeLongExtended = nullptr;
 
+/**
+   The precise fat and long fields that loadKSLinkResidentQuda installed without their sloppy, precondition,
+   refinement and eigensolver copies, and the parameters they were installed with, whose reconstructs the copies take
+   (see solveLifetimeLinks)
+ */
+static GaugeField *solve_link_precise[2] = {nullptr, nullptr}; // fat, long
+static QudaGaugeParam solve_link_param[2];
+
+/**
+   @brief Whether the installed fat and long links have no copies between solves: the solve that needs them creates
+   them (createSolveLinks), and frees them before it returns if it created them.  Checked by the identity of the
+   precise fields, so that links swapped in for a split grid are left as they are.
+ */
+static bool solveLifetimeLinks()
+{
+  return gaugeFatPrecise && gaugeFatPrecise == solve_link_precise[0] && gaugeLongPrecise
+    && gaugeLongPrecise == solve_link_precise[1];
+}
+
 GaugeField *gaugeSmeared = nullptr;
 
 // Holds the Two Link gauge
@@ -775,9 +794,28 @@ bool quda::residentGaugeMatches(const QudaGaugeParam &param)
    @param[in] precise The precise field, ghost zone filled
    @param[in] param The gauge parameters (link type, precisions, reconstructs)
    @param[in] gauge_param The field parameters precise was created with
+   @param[in] solve_lifetime Install fat or long links without the copies, which the solves then create as they
+   need them (see solveLifetimeLinks)
  */
-static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, GaugeFieldParam gauge_param)
+static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, GaugeFieldParam gauge_param,
+                              bool solve_lifetime = false)
 {
+  const int link = param->type == QUDA_ASQTAD_FAT_LINKS ? 0 : param->type == QUDA_ASQTAD_LONG_LINKS ? 1 : -1;
+  if (link >= 0) {
+    // the record of links with solve lifetime is kept through split-grid swaps, so it is checked by identity
+    if (solve_link_precise[link] == precise) solve_link_precise[link] = nullptr;
+    if (solve_lifetime) {
+      solve_link_precise[link] = precise;
+      solve_link_param[link] = *param;
+    }
+  }
+  if (solve_lifetime) {
+    if (link < 0 || param->overlap)
+      errorQuda("Only fat and long links without overlap can be installed without their copies");
+    (link == 0 ? gaugeFatPrecise : gaugeLongPrecise) = precise;
+    return;
+  }
+
   // creating sloppy fields isn't really compute, but it is work done on the gpu
   profileGauge.TPSTART(QUDA_PROFILE_COMPUTE);
 
@@ -1333,6 +1371,8 @@ void freeUniqueGaugeUtility(GaugeField *&precise, GaugeField *&sloppy, GaugeFiel
   freeUniqueSloppyGaugeUtility(precise, sloppy, precondition, refinement, eigensolver);
 
   if (precise && !preserve_precise) {
+    for (auto &p : solve_link_precise)
+      if (p == precise) p = nullptr;
     delete precise;
     precise = nullptr;
   }
@@ -1596,6 +1636,59 @@ void loadSloppyGaugeQuda(const QudaPrecision *prec, const QudaReconstructType *r
 {
   loadSloppyGauge(prec, recon, true);
 }
+
+/**
+   @brief Create the sloppy, precondition, refinement and eigensolver copies of the fat and long links for a staggered
+   solve, if the links have solve lifetime (see solveLifetimeLinks) and the copies do not exist: in the solve's
+   precisions and the installed reconstructs, as checkGauge reloads them for a solve in other precisions
+   @param[in] param The solve
+   @param[out] deferred If given, the refinement copies are not created: the refinement links point at the sloppy
+   links meanwhile, and deferred receives what restoreRefinementGauge needs to create them
+   @return Whether the copies were created
+ */
+static bool createSolveLinks(const QudaInvertParam &param,
+                             std::vector<std::pair<GaugeField **, GaugeFieldParam>> *deferred = nullptr)
+{
+  if (!solveLifetimeLinks() || param.dslash_type != QUDA_ASQTAD_DSLASH || gaugeFatSloppy || gaugeLongSloppy)
+    return false;
+
+  const QudaGaugeParam &lng = solve_link_param[1];
+  QudaPrecision prec[4] = {param.cuda_prec_sloppy, param.cuda_prec_precondition, param.cuda_prec_refinement_sloppy,
+                           param.cuda_prec_eigensolver};
+  QudaReconstructType recon[4] = {lng.reconstruct_sloppy, lng.reconstruct_precondition,
+                                  lng.reconstruct_refinement_sloppy, lng.reconstruct_eigensolver};
+  if (deferred) {
+    prec[2] = prec[0];
+    recon[2] = recon[0];
+  }
+  loadSloppyGauge(prec, recon, false);
+
+  if (deferred) {
+    // as loadSloppyGauge would create them: the fat links keep the precise reconstruct
+    std::pair<GaugeField **, QudaReconstructType> refinements[] = {
+      {&gaugeFatRefinement, gaugeFatPrecise->Reconstruct()}, {&gaugeLongRefinement, lng.reconstruct_refinement_sloppy}};
+    for (auto &[refinement, link_recon] : refinements) {
+      GaugeFieldParam p(**refinement);
+      p.reconstruct = link_recon;
+      p.setPrecision(param.cuda_prec_refinement_sloppy, true);
+      if (p.Precision() != (*refinement)->Precision() || p.reconstruct != (*refinement)->Reconstruct())
+        deferred->emplace_back(refinement, p);
+    }
+  }
+  return true;
+}
+
+/**
+   @brief Create the solve-lifetime copies of the fat and long links for an operator built outside a solve, as
+   createSolveLinks does at the start of a solve
+   @return Whether they were created, and so are to be freed with freeSolveLinksQuda once the operator is gone
+ */
+bool createSolveLinksQuda(const QudaInvertParam &param) { return createSolveLinks(param); }
+
+/**
+   @brief Free the copies createSolveLinksQuda created
+ */
+void freeSolveLinksQuda() { freeSloppyGauge(false); }
 
 void freeSloppyCloverQuda()
 {
@@ -2775,13 +2868,21 @@ quda::GaugeField *checkGauge(QudaInvertParam *param)
   } else {
     if (gaugeLongPrecise == nullptr) errorQuda("Precise gauge long field doesn't exist");
 
+    // links with solve lifetime get their copies here if the solve has not created them; those it creates stay
+    createSolveLinks(*param);
+
+    // with solve lifetime, refinement links that point at the sloppy links are those a solve has deferred
+    auto refinement_matches = [&](const GaugeField *refinement, const GaugeField *sloppy) {
+      return (solveLifetimeLinks() && refinement == sloppy)
+        || param->cuda_prec_refinement_sloppy == refinement->Precision();
+    };
     if (param->cuda_prec_sloppy != gaugeFatSloppy->Precision()
         || param->cuda_prec_precondition != gaugeFatPrecondition->Precision()
-        || param->cuda_prec_refinement_sloppy != gaugeFatRefinement->Precision()
+        || !refinement_matches(gaugeFatRefinement, gaugeFatSloppy)
         || param->cuda_prec_eigensolver != gaugeFatEigensolver->Precision()
         || param->cuda_prec_sloppy != gaugeLongSloppy->Precision()
         || param->cuda_prec_precondition != gaugeLongPrecondition->Precision()
-        || param->cuda_prec_refinement_sloppy != gaugeLongRefinement->Precision()
+        || !refinement_matches(gaugeLongRefinement, gaugeLongSloppy)
         || param->cuda_prec_eigensolver != gaugeLongEigensolver->Precision()) {
 
       QudaPrecision precision[4] = {param->cuda_prec_sloppy, param->cuda_prec_precondition,
@@ -3341,12 +3442,16 @@ void invertQuda(void *hp_x, void *hp_b, QudaInvertParam *param)
 
   checkInvertParam(param, hp_x, hp_b);
 
+  // copies of links with solve lifetime that this solve creates are freed when it returns
+  const bool created_links = createSolveLinks(*param);
+
   // check the gauge fields have been created
   GaugeField *cudaGauge = checkGauge(param);
 
   solve({hp_x}, {hp_b}, *param, *cudaGauge);
 
   if (param->use_resident_solution && !param->make_resident_solution) solutionResident.clear();
+  if (created_links) freeSloppyGauge(false);
 
   profilerStop(__func__);
   popVerbosity();
@@ -3665,6 +3770,11 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
 
     // Asqtad loads fat and long links; all others (including naive staggered) load thin links
     bool is_asqtad = Dirac::is_asqtad(param->dslash_type);
+
+    // The split copies the links with all their copies, so links with solve lifetime get them for it.  The links
+    // swapped back afterwards are copies of these: they are recorded as having solve lifetime and lose them again.
+    const bool solve_lifetime = is_asqtad && solveLifetimeLinks();
+    const bool created_links = solve_lifetime && createSolveLinks(*param);
     bool is_clover = param->dslash_type == QUDA_CLOVER_WILSON_DSLASH || param->dslash_type == QUDA_TWISTED_CLOVER_DSLASH
       || param->dslash_type == QUDA_CLOVER_HASENBUSCH_TWIST_DSLASH;
 
@@ -3781,6 +3891,12 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
       swapGaugeSplit(true);
     }
 
+    if (solve_lifetime) {
+      solve_link_precise[0] = gaugeFatPrecise;
+      solve_link_precise[1] = gaugeLongPrecise;
+      if (created_links) freeSloppyGauge(false);
+    }
+
     profileInvertMultiSrc.TPSTOP(QUDA_PROFILE_EPILOGUE);
   }
 
@@ -3790,9 +3906,12 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
 void invertMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param)
 {
   auto op = [](const std::vector<void *> &_x, const std::vector<void *> &_b, QudaInvertParam &param) {
+    // copies of links with solve lifetime that this solve creates are freed when it returns
+    const bool created_links = createSolveLinks(param);
     // check the gauge fields have been created
     GaugeField *gauge = checkGauge(&param);
     solve(_x, _b, param, *gauge);
+    if (created_links) freeSloppyGauge(false);
   };
   callMultiSrcQuda(_hp_x, _hp_b, param, op);
 }
@@ -3943,6 +4062,12 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
 
   checkInvertParam(param, hp_x[0], hp_b);
 
+  // Copies of links with solve lifetime that this solve creates are freed when it returns.  The multi-shift solve
+  // reads the refinement-sloppy links only in the sequential refinement after it, so their copies are left for that
+  // to create, if it is reached.  Other solvers may use all their precisions at once, so this is done only here.
+  std::vector<std::pair<GaugeField **, GaugeFieldParam>> released_refinement;
+  const bool created_links = createSolveLinks(*param, &released_refinement);
+
   // check the gauge fields have been created
   checkGauge(param);
 
@@ -4014,10 +4139,9 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   Dirac *dPre = nullptr;
   Dirac *dRefine = nullptr;
 
-  // The multi-shift solve reads the refinement-sloppy links only in the sequential refinement after it, so a
-  // separate copy of them is released for the solve and rebuilt, with the refinement operator, if it is reached.
-  // Other solvers may use all their precisions at once, so this is done only here.
-  auto released_refinement = releaseRefinementGauge(*param);
+  // Likewise a separate copy of links that persist between solves is released for the solve and rebuilt, with the
+  // refinement operator, if the refinement is reached
+  if (!created_links) released_refinement = releaseRefinementGauge(*param);
 
   // Create the dirac operator and a sloppy and precon; the refine operator is created for the refinement
   createDirac(d, dSloppy, dPre, *param, pc_solve);
@@ -4270,9 +4394,16 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   delete dPre;
   delete dRefine;
 
-  // leave the sloppy and refinement links as checkGauge made them
-  restoreSloppyGauge(released_sloppy);
-  restoreRefinementGauge(released_refinement);
+  if (created_links) {
+    // free the copies this solve created: the sloppy ones the refinement released point at the precise links
+    released_sloppy.clear();
+    released_refinement.clear();
+    freeSloppyGauge(false);
+  } else {
+    // leave the sloppy and refinement links as checkGauge made them
+    restoreSloppyGauge(released_sloppy);
+    restoreRefinementGauge(released_refinement);
+  }
 
   profilerStop(__func__);
   popVerbosity();
@@ -4414,14 +4545,27 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
 
 /**
    @return Whether the installed precise..eigensolver fields of a link type have the precisions and
-   reconstructs installGaugeField would give them for param
+   reconstructs installGaugeField would give them for param.  For links with solve lifetime, the
+   copies are compared by the parameters the links were installed with.
+   @param[in] link 0 for the fat links, 1 for the long links
  */
-static bool installedMatches(const GaugeField *precise, const GaugeField *sloppy, const GaugeField *precondition,
-                             const GaugeField *refinement, const GaugeField *eigensolver, const QudaGaugeParam &param)
+static bool installedMatches(int link, const GaugeField *precise, const GaugeField *sloppy,
+                             const GaugeField *precondition, const GaugeField *refinement,
+                             const GaugeField *eigensolver, const QudaGaugeParam &param)
 {
   auto matches = [](const GaugeField *f, QudaPrecision prec, QudaReconstructType recon) {
     return f && f->Precision() == prec && f->Reconstruct() == recon;
   };
+  if (precise && precise == solve_link_precise[link]) {
+    const QudaGaugeParam &p = solve_link_param[link];
+    return matches(precise, param.cuda_prec, param.reconstruct) && p.cuda_prec_sloppy == param.cuda_prec_sloppy
+      && p.cuda_prec_precondition == param.cuda_prec_precondition
+      && p.cuda_prec_refinement_sloppy == param.cuda_prec_refinement_sloppy
+      && p.cuda_prec_eigensolver == param.cuda_prec_eigensolver && p.reconstruct_sloppy == param.reconstruct_sloppy
+      && p.reconstruct_precondition == param.reconstruct_precondition
+      && p.reconstruct_refinement_sloppy == param.reconstruct_refinement_sloppy
+      && p.reconstruct_eigensolver == param.reconstruct_eigensolver;
+  }
   return matches(precise, param.cuda_prec, param.reconstruct)
     && matches(sloppy, param.cuda_prec_sloppy, param.reconstruct_sloppy)
     && matches(precondition, param.cuda_prec_precondition, param.reconstruct_precondition)
@@ -4504,9 +4648,10 @@ struct ResidentLinkBuild {
   GaugeField *target() { return transient.Bytes() ? &transient : precise; }
 
   /**
-     @brief Install the precise field, with its sloppy copies, as loadGaugeQuda installs a host field
+     @brief Install the precise field, as loadGaugeQuda installs a host field
+     @param[in] solve_lifetime Leave the sloppy copies for the solves to create (see solveLifetimeLinks)
    */
-  void install()
+  void install(bool solve_lifetime)
   {
     if (transient.Bytes()) {
       precise->copy(transient);
@@ -4514,7 +4659,7 @@ struct ResidentLinkBuild {
     }
     precise->exchangeGhost();
     gauge_param.create = QUDA_NULL_FIELD_CREATE;
-    installGaugeField(precise, param, gauge_param);
+    installGaugeField(precise, param, gauge_param, solve_lifetime);
   }
 };
 
@@ -4527,6 +4672,15 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   if (fat_param->type != QUDA_ASQTAD_FAT_LINKS) errorQuda("Invalid fat link type %d", fat_param->type);
   if (long_param->type != QUDA_ASQTAD_LONG_LINKS) errorQuda("Invalid long link type %d", long_param->type);
 
+  // The links' sloppy, precondition, refinement and eigensolver copies are needed only during solves, so the solves
+  // create them (see solveLifetimeLinks), unless overlap fields are wanted or the fat copies are to take another
+  // reconstruct than the precise fat links, as createSolveLinks does not give them one
+  auto fat_recon_kept = [](const QudaGaugeParam &p) {
+    return p.reconstruct_sloppy == p.reconstruct && p.reconstruct_precondition == p.reconstruct
+      && p.reconstruct_refinement_sloppy == p.reconstruct && p.reconstruct_eigensolver == p.reconstruct;
+  };
+  const bool solve_lifetime = !fat_param->overlap && !long_param->overlap && fat_recon_kept(*fat_param);
+
   // the solve that follows does not read the extended U: free it whether or not X is rebuilt
   dropExtendedGaugeResident();
 
@@ -4536,12 +4690,15 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
     for (int i = 0; i < 6; i++) coeff[i] += naik_epsilon * coeffs->naik_coeff[i];
 
   if (residentKSLinkCurrent(coeff, naik_epsilon)
-      && installedMatches(gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
+      && installedMatches(0, gaugeFatPrecise, gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement,
                           gaugeFatEigensolver, *fat_param)
-      && installedMatches(gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
+      && installedMatches(1, gaugeLongPrecise, gaugeLongSloppy, gaugeLongPrecondition, gaugeLongRefinement,
                           gaugeLongEigensolver, *long_param)
       && gaugeLongPrecise->Scale() == long_param->scale)
     return;
+
+  // the links change: a split-grid copy of them kept for reuse is stale, as for a new clover field
+  if (update_split_gauge == QUDA_UPDATE_SPLIT_GAUGE_FALSE) update_split_gauge = QUDA_UPDATE_SPLIT_GAUGE_TRUE;
 
   if (!residentHisqAuxCurrent()) errorQuda("HISQ auxiliary links were not built from the current resident gauge field");
 
@@ -4578,8 +4735,8 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
     ResidentLinkBuild lng(long_param, hisqAuxW.Precision(), long_old);
     ResidentLinkBuild fat(fat_param, hisqAuxW.Precision(), fat_old);
     changeHisqLinksNaik(*fat.target(), *lng.target(), hisqAuxW, one_link_delta, long_ratio);
-    lng.install();
-    fat.install();
+    lng.install(solve_lifetime);
+    fat.install(solve_lifetime);
 
     setResidentKSLinkBuilt(coeff, naik_epsilon);
     return;
@@ -4593,8 +4750,8 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   ResidentLinkBuild lng(long_param, hisqAuxW.Precision());
   ResidentLinkBuild fat(fat_param, hisqAuxW.Precision());
   computeHisqLinks(fat.target(), lng.target(), hisqAuxW, coeff.data());
-  lng.install();
-  fat.install();
+  lng.install(solve_lifetime);
+  fat.install(solve_lifetime);
 
   setResidentKSLinkBuilt(coeff, naik_epsilon);
 }

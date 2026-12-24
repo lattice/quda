@@ -9,10 +9,13 @@
 // those of the new field.
 
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include <quda.h>
 #include <gauge_field.h>
+#include <dirac_quda.h>
+#include <invert_quda.h>
 #include <malloc_quda.h>
 
 #include <gtest/gtest.h>
@@ -28,6 +31,8 @@ using namespace quda;
 extern GaugeField *gaugeFatPrecise, *gaugeFatSloppy, *gaugeFatPrecondition, *gaugeFatRefinement, *gaugeFatEigensolver;
 extern GaugeField *gaugeLongPrecise, *gaugeLongSloppy, *gaugeLongPrecondition, *gaugeLongRefinement,
   *gaugeLongEigensolver;
+// what a solve calls to have the links it uses, creating the copies of links with solve lifetime
+GaugeField *checkGauge(QudaInvertParam *param);
 
 static QudaGaugeParam gauge_param;
 static QudaHisqCoeffs coeffs;
@@ -67,8 +72,19 @@ static Slot download(const GaugeField *f)
   return s;
 }
 
-static std::vector<Slot> downloadInstalled()
+// each installed slot, after a solve in the precisions the links were installed with has the copies it uses: links
+// with solve lifetime have none until then
+static std::vector<Slot> downloadInstalled(const QudaGaugeParam &fat_param)
 {
+  QudaInvertParam inv_param = newQudaInvertParam();
+  inv_param.dslash_type = QUDA_ASQTAD_DSLASH;
+  inv_param.cuda_prec = fat_param.cuda_prec;
+  inv_param.cuda_prec_sloppy = fat_param.cuda_prec_sloppy;
+  inv_param.cuda_prec_precondition = fat_param.cuda_prec_precondition;
+  inv_param.cuda_prec_refinement_sloppy = fat_param.cuda_prec_refinement_sloppy;
+  inv_param.cuda_prec_eigensolver = fat_param.cuda_prec_eigensolver;
+  checkGauge(&inv_param);
+
   return {download(gaugeFatPrecise),     download(gaugeFatSloppy),        download(gaugeFatPrecondition),
           download(gaugeFatRefinement),  download(gaugeFatEigensolver),   download(gaugeLongPrecise),
           download(gaugeLongSloppy),     download(gaugeLongPrecondition), download(gaugeLongRefinement),
@@ -140,12 +156,14 @@ static void init()
   for (int d = 0; d < 4; d++) host_free(qdp[d]);
 }
 
-// host path, as MILC runs it today: V, W and X built on the device and returned, X loaded back
-static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps, void *u = milc_sitelink)
+// the host links, as MILC computes them today: V, W and X built on the device and returned
+static void hostLinks(std::vector<double> &fat, std::vector<double> &lng, double eps, void *u = milc_sitelink)
 {
   size_t bytes = 4 * V * gauge_site_size * sizeof(double);
-  std::vector<double> v(bytes / sizeof(double)), w(v.size()), fat(v.size()), lng(v.size());
+  std::vector<double> v(bytes / sizeof(double)), w(v.size());
   std::vector<double> fat_eps(v.size()), lng_eps(v.size());
+  fat.assign(v.size(), 0.0);
+  lng.assign(v.size(), 0.0);
 
   QudaGaugeParam p = gauge_param;
   p.type = QUDA_GENERAL_LINKS;
@@ -159,12 +177,19 @@ static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps, vo
       lng[i] += eps * lng_eps[i];
     }
   }
+}
+
+// host path, as MILC runs it today: the host links loaded back
+static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps, void *u = milc_sitelink)
+{
+  std::vector<double> fat, lng;
+  hostLinks(fat, lng, eps, u);
 
   QudaGaugeParam fat_param, long_param;
   setLinkParams(fat_param, long_param, long_recon, eps);
   loadGaugeQuda(fat.data(), &fat_param);
   loadGaugeQuda(lng.data(), &long_param);
-  auto slots = downloadInstalled();
+  auto slots = downloadInstalled(fat_param);
   freeGaugeQuda();
   return slots;
 }
@@ -218,7 +243,12 @@ static std::vector<Slot> residentPath(QudaReconstructType w_recon, QudaReconstru
   EXPECT_EQ(fat_before, gaugeFatPrecise) << "installed fat links were rebuilt for an unchanged key";
   EXPECT_EQ(long_before, gaugeLongPrecise) << "installed long links were rebuilt for an unchanged key";
 
-  auto slots = downloadInstalled();
+  // the copies exist only for solves
+  for (auto f : {gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement, gaugeFatEigensolver, gaugeLongSloppy,
+                 gaugeLongPrecondition, gaugeLongRefinement, gaugeLongEigensolver})
+    EXPECT_EQ(f, nullptr) << "installed links have copies outside a solve";
+
+  auto slots = downloadInstalled(fat_param);
   freeGaugeQuda();
   return slots;
 }
@@ -285,6 +315,250 @@ INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentLinkTest,
                                             ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_9),
                                             ::testing::Values(0.0, -0.1), ::testing::Bool()),
                          getName);
+
+// Batched and split-grid solves: a split grid copies the links with all their copies, and swaps copies of them back
+// in, so the resident links need their copies for it, and those swapped back must again have none between solves.
+// The solves on the resident links must give what they give on the host links, bitwise.
+static QudaInvertParam multiSrcParam(const QudaGaugeParam &fat, int num_src, int parts)
+{
+  QudaInvertParam inv = newQudaInvertParam();
+  setStaggeredInvertParam(inv);
+  inv.dslash_type = QUDA_ASQTAD_DSLASH;
+  inv.inv_type = QUDA_CG_INVERTER;
+  inv.solution_type = QUDA_MATPC_SOLUTION;
+  inv.solve_type = QUDA_DIRECT_PC_SOLVE;
+  inv.matpc_type = QUDA_MATPC_EVEN_EVEN;
+  inv.mass = 0.1;
+  inv.mass_normalization = QUDA_MASS_NORMALIZATION;
+  inv.cpu_prec = inv.cuda_prec = fat.cuda_prec;
+  inv.cuda_prec_sloppy = fat.cuda_prec_sloppy;
+  inv.cuda_prec_precondition = fat.cuda_prec_precondition;
+  inv.cuda_prec_refinement_sloppy = fat.cuda_prec_refinement_sloppy;
+  inv.cuda_prec_eigensolver = fat.cuda_prec_eigensolver;
+  inv.tol = 1e-10;
+  inv.tol_hq = 0.0;
+  inv.residual_type = QUDA_L2_RELATIVE_RESIDUAL;
+  inv.heavy_quark_check = 0;
+  inv.maxiter = 2000;
+  inv.reliable_delta = 0.1;
+  inv.num_src = num_src;
+  inv.num_src_per_sub_partition = num_src / parts;
+  for (int d = 0; d < 4; d++) inv.split_grid[d] = d == 3 ? parts : 1;
+  return inv;
+}
+
+static void multiSrcSolve(std::vector<ColorSpinorField> &x, std::vector<ColorSpinorField> &b, QudaInvertParam inv)
+{
+  std::vector<void *> hx(x.size()), hb(b.size());
+  for (auto i = 0u; i < x.size(); i++) hx[i] = x[i].data();
+  for (auto i = 0u; i < b.size(); i++) hb[i] = b[i].data();
+  invertMultiSrcQuda(hx.data(), hb.data(), &inv);
+}
+
+class HisqResidentMultiSrcTest : public ::testing::TestWithParam<bool>
+{
+};
+
+TEST_P(HisqResidentMultiSrcTest, solutions)
+{
+  const bool split = GetParam();
+  const int parts = split ? comm_dim(3) : 1;
+  if (split && parts == 1) GTEST_SKIP() << "a split grid needs more than one rank in t";
+  const int num_src = 2 * parts;
+
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, QUDA_RECONSTRUCT_NO, 0.0);
+  QudaInvertParam inv = multiSrcParam(fat_param, num_src, parts);
+  ColorSpinorParam cs_param;
+  constructStaggeredTestSpinorParam(&cs_param, &inv, &gauge_param);
+  std::vector<ColorSpinorField> b, x_host;
+  for (int i = 0; i < num_src; i++) {
+    b.emplace_back(cs_param);
+    x_host.emplace_back(cs_param);
+    auto *d = static_cast<double *>(b[i].data());
+    for (size_t j = 0; j < b[i].Bytes() / sizeof(double); j++)
+      d[j] = 2.0 * rand() / RAND_MAX - 1.0 + 0.001 * (comm_rank() + 1) * (i + 1);
+  }
+
+  std::vector<double> fat, lng;
+  hostLinks(fat, lng, 0.0);
+  loadGaugeQuda(fat.data(), &fat_param);
+  loadGaugeQuda(lng.data(), &long_param);
+  multiSrcSolve(x_host, b, inv);
+  freeGaugeQuda();
+
+  QudaGaugeParam u_param = residentUParam();
+  loadGaugeQuda(milc_sitelink, &u_param);
+  QudaGaugeParam aux_param = gauge_param;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+  loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
+
+  // twice: the second solve is given the links the first swapped back
+  for (int call = 0; call < 2; call++) {
+    SCOPED_TRACE(call == 0 ? "first solve" : "second solve");
+    std::vector<ColorSpinorField> x;
+    for (int i = 0; i < num_src; i++) x.emplace_back(cs_param);
+    multiSrcSolve(x, b, inv);
+    for (auto f : {gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement, gaugeFatEigensolver, gaugeLongSloppy,
+                   gaugeLongPrecondition, gaugeLongRefinement, gaugeLongEigensolver})
+      EXPECT_EQ(f, nullptr) << "installed links have copies outside a solve";
+    double n = 0.0, max_diff = 0.0;
+    for (int i = 0; i < num_src; i++) {
+      n += memcmp(x[i].data(), x_host[i].data(), x[i].Bytes()) != 0;
+      auto *a = static_cast<double *>(x[i].data()), *r = static_cast<double *>(x_host[i].data());
+      for (size_t j = 0; j < x[i].Bytes() / sizeof(double); j++) max_diff = std::max(max_diff, std::abs(a[j] - r[j]));
+    }
+    comm_allreduce_sum(n);
+    comm_allreduce_max(max_diff);
+    printfQuda("%s, call %d: %.0f of %d solutions differ from those on the host links, max |diff| = %.3e\n",
+               split ? "split grid" : "batched", call, n, num_src, max_diff);
+    EXPECT_EQ(n, 0.0) << "solutions on the resident links differ from those on the host links";
+  }
+  freeGaugeQuda();
+}
+
+INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentMultiSrcTest, ::testing::Bool(),
+                         [](const testing::TestParamInfo<bool> &info) { return info.param ? "split" : "batched"; });
+
+// Deflated solves: the eigensolver links of the resident links exist only during a solve, while the deflation space a
+// solve preserves outlives it.  Deflated CG on the resident links, computing the space and then reusing it, must give
+// what it gives on the host links, bitwise.  So must an operator built on the eigensolver links outside a solve, as
+// MILC builds one to make a deflation space from that of the other parity.
+static QudaEigParam deflationParam(QudaInvertParam &inv)
+{
+  QudaEigParam eig = newQudaEigParam();
+  eig.eig_type = QUDA_EIG_TR_LANCZOS;
+  eig.spectrum = QUDA_SPECTRUM_SR_EIG;
+  eig.n_ev = eig.n_conv = eig.n_ev_deflate = 8;
+  eig.n_kr = 32;
+  eig.block_size = 1;
+  eig.tol = 1e-8;
+  eig.qr_tol = 1e-12;
+  eig.max_restarts = 100;
+  eig.require_convergence = QUDA_BOOLEAN_TRUE;
+  eig.check_interval = 10;
+  eig.use_pc = QUDA_BOOLEAN_TRUE;
+  eig.use_norm_op = QUDA_BOOLEAN_FALSE;
+  eig.use_dagger = QUDA_BOOLEAN_FALSE;
+  eig.compute_gamma5 = QUDA_BOOLEAN_FALSE;
+  eig.compute_svd = QUDA_BOOLEAN_FALSE;
+  eig.use_eigen_qr = QUDA_BOOLEAN_TRUE;
+  eig.use_poly_acc = QUDA_BOOLEAN_FALSE;
+  eig.compute_evals_batch_size = 8;
+  eig.preserve_deflation = QUDA_BOOLEAN_TRUE;
+  eig.vec_infile[0] = eig.vec_outfile[0] = '\0';
+  eig.invert_param = &inv;
+  return eig;
+}
+
+// the solutions of two deflated solves, the second reusing the space the first preserved, and M applied to the first
+// source by an operator built on the eigensolver links outside the solves
+struct Deflated {
+  std::vector<std::vector<char>> x;
+  std::vector<int> iter;
+  std::vector<char> mb;
+};
+
+bool createSolveLinksQuda(const QudaInvertParam &);
+void freeSolveLinksQuda();
+namespace quda
+{
+  void setDiracEigParam(DiracParam &, QudaInvertParam *, bool, bool);
+}
+
+static Deflated deflatedSolves(std::vector<ColorSpinorField> &b, const ColorSpinorParam &cs_param, QudaInvertParam inv,
+                               bool resident)
+{
+  Deflated out;
+  QudaEigParam eig = deflationParam(inv);
+  inv.eig_param = &eig;
+  for (int call = 0; call < 2; call++) {
+    ColorSpinorField x(cs_param);
+    invertQuda(x.data(), b[call].data(), &inv);
+    out.x.emplace_back(static_cast<char *>(x.data()), static_cast<char *>(x.data()) + x.Bytes());
+    out.iter.push_back(inv.iter);
+    EXPECT_NE(eig.preserve_deflation_space, nullptr) << "the deflated solve preserved no deflation space";
+    if (resident)
+      for (auto f : {gaugeFatSloppy, gaugeFatPrecondition, gaugeFatRefinement, gaugeFatEigensolver, gaugeLongSloppy,
+                     gaugeLongPrecondition, gaugeLongRefinement, gaugeLongEigensolver})
+        EXPECT_EQ(f, nullptr) << "installed links have copies outside a solve";
+  }
+  delete reinterpret_cast<deflation_space *>(eig.preserve_deflation_space);
+
+  // an operator on the eigensolver links outside a solve
+  const bool created = createSolveLinksQuda(inv);
+  EXPECT_EQ(created, resident) << "eigensolver links created other than for the resident links";
+  EXPECT_NE(gaugeFatEigensolver, nullptr);
+  EXPECT_EQ(gaugeFatEigensolver->Precision(), inv.cuda_prec_eigensolver);
+  {
+    DiracParam dirac_param;
+    setDiracEigParam(dirac_param, &inv, true, false);
+    std::unique_ptr<Dirac> dirac(Dirac::create(dirac_param));
+    ColorSpinorParam param(b[0]);
+    param.location = QUDA_CUDA_FIELD_LOCATION;
+    param.setPrecision(inv.cuda_prec_eigensolver, inv.cuda_prec_eigensolver, true);
+    ColorSpinorField in(param), mb(param);
+    in = b[0];
+    dirac->M(mb, in);
+    ColorSpinorParam host_param(param);
+    host_param.location = QUDA_CPU_FIELD_LOCATION;
+    host_param.setPrecision(QUDA_DOUBLE_PRECISION);
+    ColorSpinorField h(host_param);
+    h = mb;
+    out.mb.assign(static_cast<char *>(h.data()), static_cast<char *>(h.data()) + h.Bytes());
+  }
+  if (created) freeSolveLinksQuda();
+  if (resident) EXPECT_EQ(gaugeFatEigensolver, nullptr) << "eigensolver links kept after the operator";
+  return out;
+}
+
+class HisqResidentDeflationTest : public ::testing::Test
+{
+};
+
+TEST_F(HisqResidentDeflationTest, solutions)
+{
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, QUDA_RECONSTRUCT_NO, 0.0);
+  QudaInvertParam inv = multiSrcParam(fat_param, 1, 1);
+  inv.tol_restart = 1e-4;
+  ColorSpinorParam cs_param;
+  constructStaggeredTestSpinorParam(&cs_param, &inv, &gauge_param);
+  std::vector<ColorSpinorField> b;
+  for (int i = 0; i < 2; i++) {
+    b.emplace_back(cs_param);
+    auto *d = static_cast<double *>(b[i].data());
+    for (size_t j = 0; j < b[i].Bytes() / sizeof(double); j++)
+      d[j] = 2.0 * rand() / RAND_MAX - 1.0 + 0.001 * (comm_rank() + 1) * (i + 1);
+  }
+
+  std::vector<double> fat, lng;
+  hostLinks(fat, lng, 0.0);
+  loadGaugeQuda(fat.data(), &fat_param);
+  loadGaugeQuda(lng.data(), &long_param);
+  auto host = deflatedSolves(b, cs_param, inv, false);
+  freeGaugeQuda();
+
+  QudaGaugeParam u_param = residentUParam();
+  loadGaugeQuda(milc_sitelink, &u_param);
+  QudaGaugeParam aux_param = gauge_param;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+  loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
+  auto res = deflatedSolves(b, cs_param, inv, true);
+  freeGaugeQuda();
+
+  for (int call = 0; call < 2; call++) {
+    double n = res.x[call] != host.x[call];
+    comm_allreduce_sum(n);
+    printfQuda("deflated solve %d: %d iterations on the resident links, %d on the host links, solutions %s\n", call,
+               res.iter[call], host.iter[call], n == 0.0 ? "bitwise equal" : "differ");
+    EXPECT_EQ(n, 0.0) << "deflated solve " << call << " on the resident links differs from that on the host links";
+    EXPECT_EQ(res.iter[call], host.iter[call]);
+  }
+  double n = res.mb != host.mb;
+  comm_allreduce_sum(n);
+  EXPECT_EQ(n, 0.0) << "operator on the resident eigensolver links differs from that on the host links";
+}
 
 // HISQ fermion force: host links (V and W returned by computeKSLinkQuda, U from the host) against the
 // resident links (V and W from computeHisqAuxResidentQuda, U the resident gauge field).  Both paths
@@ -528,7 +802,7 @@ TEST_P(HisqResidentUpdateTest, u_changes)
     EXPECT_EQ(nullptr, gaugeFatPrecise) << name << ": fat links of the previous U still held";
     EXPECT_EQ(nullptr, gaugeLongPrecise) << name << ": long links of the previous U still held";
     loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
-    st.links = downloadInstalled();
+    st.links = downloadInstalled(fat_param);
     QudaGaugeParam f = forceParam(recon);
     computeHISQForceResidentQuda(st.force.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f);
     stages.push_back(std::move(st));
