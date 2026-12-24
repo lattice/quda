@@ -132,6 +132,7 @@ namespace quda
     case QUDA_MEMORY_HOST_PINNED:
     case QUDA_MEMORY_MANAGED: ptr = device; break;
     case QUDA_MEMORY_HOST: ptr = host; break;
+    case QUDA_MEMORY_INVALID: break; // empty: nothing allocated or referenced
     default: errorQuda("Unknown memory type %d", type);
     }
 

@@ -5,6 +5,36 @@
 
 namespace quda {
 
+  namespace
+  {
+    /**
+       @brief Allocate, zeroed, the padded ghost zone of each dimension
+       of u that needs one and has none yet.  A device field holds the
+       ghost of a partitioned dimension only: kernels read the ghost of
+       a dimension only when it is partitioned, so the others would be
+       memory nothing reads.  A dimension partitioned after the field
+       was created gets its ghost when the field is next exchanged or
+       copied into.  A host field holds the ghost of every dimension.
+       @param[in,out] u The field
+       @param[in] site_bytes Bytes per ghost site: nFace * nInternal * precision
+     */
+    void allocate_ghost(const GaugeField &u, size_t site_bytes)
+    {
+      auto &ghost = u.Ghost();
+      const bool all_dims = u.Location() != QUDA_CUDA_FIELD_LOCATION;
+      for (int i = 0; i < u.Ndim(); i++) {
+        if (!(all_dims || comm_dim_partitioned(i)) || ghost[i].data()) continue;
+        size_t nbytes = 2 * u.SurfaceCB(i) * site_bytes;
+        ghost[i] = quda_ptr(u.MemType(), nbytes);
+        qudaMemset(ghost[i], 0, nbytes);
+        if (u.Geometry() == QUDA_COARSE_GEOMETRY) {
+          ghost[i + 4] = quda_ptr(u.MemType(), nbytes);
+          qudaMemset(ghost[i + 4], 0, nbytes);
+        }
+      }
+    }
+  } // namespace
+
   GaugeFieldParam::GaugeFieldParam(const GaugeField &u) : LatticeFieldParam(u) { u.fill(*this); }
 
   GaugeField::GaugeField(const GaugeFieldParam &param) : LatticeField(param)
@@ -222,14 +252,7 @@ namespace quda {
     }
 
     if (ghostExchange == QUDA_GHOST_EXCHANGE_PAD) {
-      for (int i = 0; i < nDim; i++) {
-        size_t nbytes = nFace * surface[i] * nInternal * precision;
-        ghost[i] = quda_ptr(mem_type, nbytes);
-        if (geometry == QUDA_COARSE_GEOMETRY) ghost[i + 4] = quda_ptr(mem_type, nbytes);
-
-        qudaMemset(ghost[i], 0, nbytes);
-        if (geometry == QUDA_COARSE_GEOMETRY) qudaMemset(ghost[i + 4], 0, nbytes);
-      }
+      allocate_ghost(*this, nFace * nInternal * precision);
       if (isNative() && param.create != QUDA_ZERO_FIELD_CREATE) zeroPad();
     }
 
@@ -559,6 +582,7 @@ namespace quda {
       const bool no_comms_fill = true; // dslash kernels presently require this
       const bool bidir = false;        // communication is only ever done in one direction at once
       createComms(R, true, bidir); // always need to allocate space for non-partitioned dimension for copyGenericGauge
+      allocate_ghost(*this, nFace * nInternal * precision);
 
       // loop over backwards and forwards links
       const QudaLinkDirection directions[] = {QUDA_LINK_BACKWARDS, QUDA_LINK_FORWARDS};
@@ -621,7 +645,8 @@ namespace quda {
         }
 
         for (int dim = 0; dim < nDim; dim++)
-          qudaMemcpy(ghost[dim + link_dir * nDim].data(), recv_d[dim], ghost_face_bytes[dim], qudaMemcpyDeviceToDevice);
+          if (ghost[dim + link_dir * nDim].data())
+            qudaMemcpy(ghost[dim + link_dir * nDim].data(), recv_d[dim], ghost_face_bytes[dim], qudaMemcpyDeviceToDevice);
 
         for (int dim = 0; dim < nDim; dim++) p2pReleaseRecvBuffer(bufferIndex, dim, dir);
 
@@ -681,6 +706,7 @@ namespace quda {
       const bool no_comms_fill = false; // injection never does no_comms_fill
       const bool bidir = false;         // communication is only ever done in one direction at once
       createComms(R, true, bidir); // always need to allocate space for non-partitioned dimension for copyGenericGauge
+      allocate_ghost(*this, nFace * nInternal * precision);
 
       // loop over backwards and forwards links (forwards links never sent but leave here just in case)
       const QudaLinkDirection directions[] = {QUDA_LINK_BACKWARDS, QUDA_LINK_FORWARDS};
@@ -701,7 +727,8 @@ namespace quda {
         }
 
         for (int dim = 0; dim < nDim; dim++)
-          qudaMemcpy(send_d[dim], ghost[dim + link_dir * nDim].data(), ghost_face_bytes[dim], qudaMemcpyDeviceToDevice);
+          if (ghost[dim + link_dir * nDim].data())
+            qudaMemcpy(send_d[dim], ghost[dim + link_dir * nDim].data(), ghost_face_bytes[dim], qudaMemcpyDeviceToDevice);
         qudaDeviceSynchronize(); // need to synchronize before issueing copies in different streams - could replace with event post and wait
 
         // issue receive preposts and host-to-device copies if needed
@@ -1051,6 +1078,7 @@ namespace quda {
     }
 
     checkField(src);
+    if (ghostExchange == QUDA_GHOST_EXCHANGE_PAD) allocate_ghost(*this, nFace * nInternal * precision);
 
     if (link_type == QUDA_ASQTAD_FAT_LINKS) {
       fat_link_max = src.LinkMax();
@@ -1127,7 +1155,8 @@ namespace quda {
 
             if (ghostExchange == QUDA_GHOST_EXCHANGE_PAD && src.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD && nFace)
               for (int d = 0; d < geometry; d++)
-                qudaMemcpy(Ghost()[d].data(), ghost_buffer[d], ghost_bytes[d], qudaMemcpyDeviceToHost);
+                if (src.Ghost()[d].data()) // the copy skips the dimensions src has no ghost for
+                  qudaMemcpy(Ghost()[d].data(), ghost_buffer[d], ghost_bytes[d], qudaMemcpyDeviceToHost);
 
             free_gauge_buffer(buffer, order, geometry);
             if (nFace > 0) free_ghost_buffer(ghost_buffer, order, geometry);
@@ -1187,7 +1216,7 @@ namespace quda {
 
             if (GhostExchange() == QUDA_GHOST_EXCHANGE_PAD && src.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD && nFace)
               for (int d = 0; d < geometry; d++)
-                qudaMemcpy(ghost_buffer[d], src.Ghost()[d].data(), ghost_bytes[d], qudaMemcpyDefault);
+                if (src.Ghost()[d].data()) qudaMemcpy(ghost_buffer[d], src.Ghost()[d].data(), ghost_bytes[d], qudaMemcpyDefault);
 
             if (ghostExchange != QUDA_GHOST_EXCHANGE_EXTENDED && src.GhostExchange() != QUDA_GHOST_EXCHANGE_EXTENDED) {
               copyGenericGauge(*this, src, QUDA_CUDA_FIELD_LOCATION, scale, nullptr, buffer, nullptr, ghost_buffer);

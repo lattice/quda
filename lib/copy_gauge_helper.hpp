@@ -38,6 +38,15 @@ namespace quda
       is_ghost = is_ghost_;
       if (is_ghost_ == 2) arg.out_offset = in.Ndim(); // forward links
 
+      // a device field holds the ghost of partitioned dimensions only: copy the ghost of a dimension only when both
+      // fields hold it
+      if (is_ghost) {
+        for (int d = 0; d < in.Ndim(); d++) {
+          bool have = out.Ghost()[d + arg.out_offset].data() && in.Ghost()[d + arg.in_offset].data();
+          arg.faceVolumeCB[d] = have ? in.SurfaceCB(d) * in.Nface() : 0;
+        }
+      }
+
       int face_max = 0;
       for (int d = 0; d < in.Ndim(); d++) face_max = std::max(in.SurfaceCB(d), face_max);
       size = is_ghost ? in.Nface() * face_max : in.VolumeCB();
