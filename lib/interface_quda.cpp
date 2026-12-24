@@ -3805,6 +3805,123 @@ void dslashMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, Quda
   callMultiSrcQuda(_hp_x, _hp_b, param, op, parity);
 }
 
+/**
+   The refinement-sloppy links of the given solve that are a separate copy from its sloppy links, each with the sloppy
+   field it is copied from
+ */
+static std::vector<std::pair<GaugeField **, GaugeField **>> refinementCopies(const QudaInvertParam &param)
+{
+  std::vector<std::pair<GaugeField **, GaugeField **>> fields;
+  if (param.dslash_type == QUDA_ASQTAD_DSLASH)
+    fields = {{&gaugeFatRefinement, &gaugeFatSloppy}, {&gaugeLongRefinement, &gaugeLongSloppy}};
+  else
+    fields = {{&gaugeRefinement, &gaugeSloppy}};
+  std::vector<std::pair<GaugeField **, GaugeField **>> copies;
+  for (auto &f : fields)
+    if (*f.first && *f.first != *f.second) copies.push_back(f);
+  return copies;
+}
+
+/**
+   @brief Release the refinement-sloppy links that are a separate copy, pointing them at the sloppy links meanwhile
+   @return The parameters of the released fields, to restore them with restoreRefinementGauge
+ */
+static std::vector<std::pair<GaugeField **, GaugeFieldParam>> releaseRefinementGauge(const QudaInvertParam &param)
+{
+  std::vector<std::pair<GaugeField **, GaugeFieldParam>> released;
+  for (auto &[refinement, sloppy] : refinementCopies(param)) {
+    released.emplace_back(refinement, GaugeFieldParam(**refinement));
+    delete *refinement;
+    *refinement = *sloppy;
+  }
+  return released;
+}
+
+/**
+   @brief Rebuild refinement-sloppy links released by releaseRefinementGauge, copying them from the sloppy links as
+   loadSloppyGauge does
+ */
+static void restoreRefinementGauge(std::vector<std::pair<GaugeField **, GaugeFieldParam>> &released)
+{
+  for (auto &[refinement, param] : released) {
+    GaugeField *sloppy = *refinement;
+    *refinement = new GaugeField(param);
+    (*refinement)->copy(*sloppy);
+  }
+  released.clear();
+}
+
+/**
+   A sloppy field released by switchToRefinementGauge, with the pointers that aliased it
+ */
+struct ReleasedSloppyGauge {
+  GaugeField **sloppy;
+  GaugeField **precise;
+  GaugeFieldParam param;
+  std::vector<GaugeField **> aliases;
+};
+
+/**
+   @brief Switch the links of the given solve from the sloppy to the refinement-sloppy stage: rebuild the
+   refinement-sloppy links released by releaseRefinementGauge, then release the sloppy links that are a separate copy
+   from the precise links, one link type at a time so that only one type has both copies at once.  The sloppy pointer,
+   and the precondition and eigensolver pointers that alias it, point at the precise links meanwhile.  A sloppy field
+   that the refinement-sloppy links alias is kept.
+   @param[in,out] released_refinement Refinement-sloppy links to rebuild; emptied
+   @return The released sloppy fields, to restore them with restoreSloppyGauge
+ */
+static std::vector<ReleasedSloppyGauge>
+switchToRefinementGauge(const QudaInvertParam &param,
+                        std::vector<std::pair<GaugeField **, GaugeFieldParam>> &released_refinement)
+{
+  struct Set {
+    GaugeField **precise, **sloppy, **precondition, **refinement, **eigensolver;
+  };
+  std::vector<Set> sets;
+  if (param.dslash_type == QUDA_ASQTAD_DSLASH)
+    sets = {{&gaugeFatPrecise, &gaugeFatSloppy, &gaugeFatPrecondition, &gaugeFatRefinement, &gaugeFatEigensolver},
+            {&gaugeLongPrecise, &gaugeLongSloppy, &gaugeLongPrecondition, &gaugeLongRefinement, &gaugeLongEigensolver}};
+  else
+    sets = {{&gaugePrecise, &gaugeSloppy, &gaugePrecondition, &gaugeRefinement, &gaugeEigensolver}};
+
+  std::vector<ReleasedSloppyGauge> released;
+  for (auto &f : sets) {
+    for (auto it = released_refinement.begin(); it != released_refinement.end(); it++)
+      if (it->first == f.refinement) {
+        std::vector<std::pair<GaugeField **, GaugeFieldParam>> one {*it};
+        restoreRefinementGauge(one);
+        released_refinement.erase(it);
+        break;
+      }
+    if (!*f.sloppy || *f.sloppy == *f.precise || *f.refinement == *f.sloppy) continue;
+    ReleasedSloppyGauge r {f.sloppy, f.precise, GaugeFieldParam(**f.sloppy), {}};
+    for (auto alias : {f.precondition, f.eigensolver})
+      if (*alias == *f.sloppy) {
+        r.aliases.push_back(alias);
+        *alias = *f.precise;
+      }
+    delete *f.sloppy;
+    *f.sloppy = *f.precise;
+    released.push_back(r);
+  }
+  restoreRefinementGauge(released_refinement);
+  return released;
+}
+
+/**
+   @brief Rebuild sloppy links released by switchToRefinementGauge, copying them from the precise links as
+   loadSloppyGauge does, and point the aliases back at them
+ */
+static void restoreSloppyGauge(std::vector<ReleasedSloppyGauge> &released)
+{
+  for (auto &r : released) {
+    *r.sloppy = new GaugeField(r.param);
+    (*r.sloppy)->copy(**r.precise);
+    for (auto alias : r.aliases) *alias = *r.sloppy;
+  }
+  released.clear();
+}
+
 /*!
  * Generic version of the multi-shift solver. Should work for
  * most fermions. Note that offset[0] is not folded into the mass parameter.
@@ -3897,8 +4014,13 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   Dirac *dPre = nullptr;
   Dirac *dRefine = nullptr;
 
-  // Create the dirac operator and a sloppy, precon, and refine.
-  createDiracWithRefine(d, dSloppy, dPre, dRefine, *param, pc_solve);
+  // The multi-shift solve reads the refinement-sloppy links only in the sequential refinement after it, so a
+  // separate copy of them is released for the solve and rebuilt, with the refinement operator, if it is reached.
+  // Other solvers may use all their precisions at once, so this is done only here.
+  auto released_refinement = releaseRefinementGauge(*param);
+
+  // Create the dirac operator and a sloppy and precon; the refine operator is created for the refinement
+  createDirac(d, dSloppy, dPre, *param, pc_solve);
   Dirac &dirac = *d;
   Dirac &diracSloppy = *dSloppy;
   dirac.prefetch(QUDA_CUDA_FIELD_LOCATION);
@@ -3991,15 +4113,42 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   delete m;
   delete mSloppy;
 
+  // the refinement starts from the search direction of shift 0 only
+  for (auto i = 1u; i < p.size(); i++) p[i] = ColorSpinorField();
+
+  std::vector<ReleasedSloppyGauge> released_sloppy;
+
   if (param->compute_true_res) {
     // check each shift has the desired tolerance and use sequential CG to refine
     cudaParam.create = QUDA_ZERO_FIELD_CREATE;
     ColorSpinorField r(cudaParam);
     QudaInvertParam refineparam = *param;
     refineparam.cuda_prec_sloppy = param->cuda_prec_refinement_sloppy;
+    // the refinement reads only the precise and refinement-sloppy links: rebuild the latter and release the sloppy
+    // ones, and the operators built on them, until the solve returns
+    delete dSloppy;
+    delete dPre;
+    dSloppy = dPre = nullptr;
+    released_sloppy = switchToRefinementGauge(*param, released_refinement);
+    DiracParam diracRefParam;
+    setDiracRefineParam(diracRefParam, param, pc_solve);
+    dRefine = Dirac::create(diracRefParam);
     Dirac &dirac = *d;
     Dirac &diracSloppy = *dRefine;
     diracSloppy.prefetch(QUDA_CUDA_FIELD_LOCATION);
+
+    // one matrix pair and one CG, reset for each shift, refine every shift, so the CG's fields are allocated once
+    std::unique_ptr<DiracMatrix> m, mSloppy;
+    if (param->dslash_type == QUDA_ASQTAD_DSLASH || param->dslash_type == QUDA_STAGGERED_DSLASH) {
+      m = std::make_unique<DiracM>(dirac);
+      mSloppy = std::make_unique<DiracM>(diracSloppy);
+    } else {
+      m = std::make_unique<DiracMdagM>(dirac);
+      mSloppy = std::make_unique<DiracMdagM>(diracSloppy);
+    }
+    SolverParam solverParam(refineparam);
+    solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
+    CG cg(*m, *mSloppy, *mSloppy, *mSloppy, solverParam);
 
 #define REFINE_INCREASING_MASS
 #ifdef REFINE_INCREASING_MASS
@@ -4034,17 +4183,6 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
           diracSloppy.setMass(sqrt(param->offset[i]/4));
         }
 
-        DiracMatrix *m, *mSloppy;
-
-        if (param->dslash_type == QUDA_ASQTAD_DSLASH ||
-            param->dslash_type == QUDA_STAGGERED_DSLASH) {
-          m = new DiracM(dirac);
-          mSloppy = new DiracM(diracSloppy);
-        } else {
-          m = new DiracMdagM(dirac);
-          mSloppy = new DiracMdagM(diracSloppy);
-        }
-
         // need to curry in the shift if we are not doing staggered
         if (param->dslash_type != QUDA_ASQTAD_DSLASH && param->dslash_type != QUDA_STAGGERED_DSLASH) {
           m->shift = param->offset[i];
@@ -4077,20 +4215,17 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
           mre(x[i], b, z, q);
         }
 
-        SolverParam solverParam(refineparam);
+        solverParam = SolverParam(refineparam);
         solverParam.iter = 0;
         solverParam.use_init_guess = QUDA_USE_INIT_GUESS_YES;
         solverParam.tol = (param->tol_offset[i] > 0.0 ? param->tol_offset[i] : iter_tol); // set L2 tolerance
         solverParam.tol_hq = param->tol_hq_offset[i];                                     // set heavy quark tolerance
         solverParam.delta = param->reliable_delta_refinement;
 
-        {
-          CG cg(*m, *mSloppy, *mSloppy, *mSloppy, solverParam);
-          if (i == 0)
-            cg(x[i], b, p[i], r2_old[i]);
-          else
-            cg(x[i], b);
-        }
+        if (i == 0)
+          cg(x[i], b, p[i], r2_old[i]);
+        else
+          cg(x[i], b);
 
         solverParam.true_res_offset[i] = solverParam.true_res[i];
         solverParam.true_res_hq_offset[i] = solverParam.true_res_hq[i];
@@ -4101,9 +4236,6 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
           dirac.setMass(sqrt(param->offset[0]/4)); // restore just in case
           diracSloppy.setMass(sqrt(param->offset[0]/4)); // restore just in case
         }
-
-        delete m;
-        delete mSloppy;
       }
     }
   }
@@ -4137,6 +4269,10 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   delete dSloppy;
   delete dPre;
   delete dRefine;
+
+  // leave the sloppy and refinement links as checkGauge made them
+  restoreSloppyGauge(released_sloppy);
+  restoreRefinementGauge(released_refinement);
 
   profilerStop(__func__);
   popVerbosity();
