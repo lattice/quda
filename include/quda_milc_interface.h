@@ -1224,6 +1224,31 @@ extern "C" {
   void qudaGaugeResidentRestore(void);
 
   /**
+   * Resident gauge field for a molecular-dynamics trajectory:
+   * qudaGaugeResidentDefer and qudaGaugeResidentSync.
+   * QUDA_MILC_HAVE_RESIDENT_GAUGE is defined when they are available.
+   */
+#define QUDA_MILC_HAVE_RESIDENT_GAUGE 1
+
+  /**
+   * Keep the gauge field that QUDA evolves on the device instead of
+   * returning it to MILC after every step.  Until qudaGaugeResidentSync,
+   * the gauge pipeline (qudaUpdateUPhasedPipeline with want_gaugepipe)
+   * and qudaUnitarizeSU3Phased leave the result only in the resident
+   * gauge field, so MILC's site links are stale; the calls that read the
+   * gauge field through QUDA use the resident field.  Any other call that
+   * reads or replaces MILC's links first returns the resident field to
+   * them.  MILC must not read or change its site links itself meanwhile.
+   */
+  void qudaGaugeResidentDefer(void);
+
+  /**
+   * Return the resident gauge field to MILC's site links if they are
+   * stale, and stop deferring (see qudaGaugeResidentDefer).
+   */
+  void qudaGaugeResidentSync(void);
+
+  /**
    * Apply the staggered phase factors to the gauge field.  If the
    * imaginary chemical potential is non-zero then the phase factor
    * exp(imu/T) will be applied to the links in the temporal

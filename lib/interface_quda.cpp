@@ -4842,6 +4842,8 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
   gParamMom.reconstruct = QUDA_RECONSTRUCT_10;
   gParamMom.setPrecision(qudaGaugeParam->cuda_prec, true);
 
+  // free the old resident momentum before the new one is allocated, so the pool can reuse its block
+  if (!qudaGaugeParam->use_resident_mom) momResident = GaugeField();
   GaugeField cudaMom = qudaGaugeParam->use_resident_mom ? momResident.create_alias() : GaugeField(gParamMom);
   if (qudaGaugeParam->use_resident_mom && qudaGaugeParam->overwrite_mom) cudaMom.zero();
 
@@ -5028,6 +5030,8 @@ void momResidentQuda(void *mom, QudaGaugeParam *param)
     gParamMom.link_type = QUDA_ASQTAD_MOM_LINKS;
     gParamMom.setPrecision(param->cuda_prec, true);
     gParamMom.create = QUDA_ZERO_FIELD_CREATE;
+    // free the old resident momentum before the new one is allocated, so the pool can reuse its block
+    momResident = GaugeField();
     momResident = GaugeField(gParamMom);
   } else if (param->return_result_mom && !param->make_resident_mom) {
     if (momResident.empty()) errorQuda("No resident momentum to return");
@@ -5144,6 +5148,8 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   gParam.field = &cpuMom;
   gParam.reconstruct = QUDA_RECONSTRUCT_10;
   gParam.setPrecision(gParam.Precision(), true);
+  // free the old resident momentum before the new one is allocated, so the pool can reuse its block
+  if (!gauge_param->use_resident_mom) momResident = GaugeField();
   GaugeField cudaMom = gauge_param->use_resident_mom ? momResident.create_alias() : GaugeField(gParam);
 
   // create temporary field for quark-field outer product
@@ -5304,6 +5310,8 @@ static void updateHisqMomentum(void *milc_momentum, double dt, GaugeField &force
   param.setPrecision(param.Precision(), true);
 
   if (gParam.use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
+  // free the old resident momentum before the new one is allocated, so the pool can reuse its block
+  if (!gParam.use_resident_mom) momResident = GaugeField();
   GaugeField mom = gParam.use_resident_mom ? momResident.create_alias() : GaugeField(param);
   updateMomentum(mom, dt, force, "hisq");
 

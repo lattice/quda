@@ -78,8 +78,45 @@ static bool haveResidentGauge()
 // Record that QUDA's current resident gauge field matches MILC's host links
 static void markResidentGauge() { milc_gauge_version = quda::residentGaugeState().u_version; }
 
+// While MILC defers the return of the gauge field (qudaGaugeResidentDefer), the gauge pipeline and
+// the reunitarization leave the evolved field only in QUDA's resident gauge field: MILC's site links
+// are then stale, and milc_links and milc_links_param say where and how to return the field to them.
+static bool defer_gauge_return = false;
+static bool milc_links_stale = false;
+static void *milc_links = nullptr;
+static QudaGaugeParam milc_links_param;
+
 // Stop using the resident gauge field, so the next call loads the host links
-static void dropResidentGauge() { milc_gauge_version = 0; }
+static void dropResidentGauge()
+{
+  if (milc_links_stale)
+    errorQuda("QUDA's resident gauge field is newer than MILC's links, which must not change before "
+              "qudaGaugeResidentSync");
+  milc_gauge_version = 0;
+}
+
+// Record that the resident gauge field, which matches MILC's links, is newer than them
+static void markMilcLinksStale(void *links, const QudaGaugeParam &param)
+{
+  markResidentGauge();
+  milc_links = links;
+  milc_links_param = param;
+  milc_links_stale = true;
+}
+
+/**
+   @brief Return the resident gauge field to MILC's site links if they are stale
+ */
+static void syncMilcLinks()
+{
+  if (!milc_links_stale) return;
+  if (!haveResidentGauge()) errorQuda("MILC's links are stale, but the resident gauge field no longer holds them");
+  QudaGaugeParam param = milc_links_param;
+  param.type = QUDA_WILSON_LINKS;
+  param.location = QUDA_CPU_FIELD_LOCATION;
+  saveGaugeQuda(milc_links, &param);
+  milc_links_stale = false;
+}
 
 // The path coefficients qudaHisqLinksResident was last called with, for the resident fat and long
 // links and the resident HISQ force
@@ -273,6 +310,7 @@ static QudaGaugeParam newMILCGaugeParam(const int* dim, QudaPrecision prec, Quda
 
 static  void invalidateGaugeQuda() {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
   freeGaugeQuda();
   invalidate_quda_gauge = true;
   dropResidentGauge();
@@ -351,6 +389,7 @@ void qudaLoadKSLink(int prec, QudaFatLinkArgs_t, const double act_path_coeff[6],
                     void *longlink)
 {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
 
   QudaGaugeParam param = newMILCGaugeParam(localDim,
       (prec==1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION,
@@ -373,6 +412,7 @@ void qudaLoadUnitarizedLink(int prec, QudaFatLinkArgs_t, const double act_path_c
                             void *ulink)
 {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
 
   QudaGaugeParam param = newMILCGaugeParam(localDim,
 					   (prec==1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION,
@@ -395,6 +435,7 @@ void qudaHisqForce(int prec, int num_terms, int num_naik_terms, double dt, doubl
                    void* const milc_momentum)
 {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
 
   QudaGaugeParam gParam = newMILCGaugeParam(localDim, (prec==1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION, QUDA_GENERAL_LINKS);
 
@@ -435,6 +476,7 @@ void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double le
   // it instead of uploading them again, until MILC changes its links and calls
   // qudaHisqLinksResidentInvalidate.
   if (!haveResidentGauge()) {
+    syncMilcLinks();
     QudaGaugeParam u_param = param;
     u_param.type = QUDA_WILSON_LINKS;
     u_param.gauge_offset = arg->link_offset;
@@ -525,9 +567,12 @@ void qudaUpdateUPhasedPipeline(int prec, double eps, QudaMILCSiteArg_t *arg, int
   qudaGaugeParam.staggered_phase_applied = phase_in;
   qudaGaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
+  const bool defer = want_gaugepipe && defer_gauge_return;
+  // the update reads MILC's links unless it uses the resident gauge field
+  if (!want_gaugepipe || !haveResidentGauge()) syncMilcLinks();
   if (want_gaugepipe) {
     qudaGaugeParam.make_resident_gauge = true;
-    qudaGaugeParam.return_result_gauge = true;
+    qudaGaugeParam.return_result_gauge = !defer;
     if (!haveResidentGauge()) {
       qudaGaugeParam.use_resident_gauge = false;
       if (getVerbosity() >= QUDA_VERBOSE) { printfQuda("QUDA_MILC_INTERFACE: Using gauge pipeline \n"); }
@@ -545,8 +590,11 @@ void qudaUpdateUPhasedPipeline(int prec, double eps, QudaMILCSiteArg_t *arg, int
   }
 
   updateGaugeFieldQuda(gauge, mom, eps, 0, 0, &qudaGaugeParam);
-  // the updated field is resident and was also returned to MILC
-  if (want_gaugepipe) markResidentGauge();
+  // the updated field is resident, and was also returned to MILC unless deferred
+  if (defer)
+    markMilcLinksStale(gauge, qudaGaugeParam);
+  else if (want_gaugepipe)
+    markResidentGauge();
   qudamilc_called<false>(__func__);
   return;
 }
@@ -561,6 +609,7 @@ void qudaUpdateU(int prec, double eps, QudaMILCSiteArg_t *arg) { qudaUpdateUPhas
 void qudaRephase(int prec, void *gauge, int flag, double i_mu)
 {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
   QudaGaugeParam qudaGaugeParam
     = newMILCGaugeParam(localDim, (prec == 1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION, QUDA_GENERAL_LINKS);
 
@@ -588,6 +637,20 @@ void qudaUnitarizeSU3Phased(int prec, double tol, QudaMILCSiteArg_t *arg, int ph
   qudaGaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   // when we take care of phases in QUDA we need to respect MILC boundary conditions.
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
+
+  if (defer_gauge_return) {
+    // project the resident field in place, uploading MILC's links first if it does not hold them, and
+    // leave the result there
+    if (!haveResidentGauge()) syncMilcLinks();
+    qudaGaugeParam.use_resident_gauge = haveResidentGauge();
+    qudaGaugeParam.make_resident_gauge = true;
+    qudaGaugeParam.return_result_gauge = false;
+    projectSU3Quda(gauge, tol, &qudaGaugeParam);
+    markMilcLinksStale(gauge, qudaGaugeParam);
+    invalidate_quda_gauge = true;
+    qudamilc_called<false>(__func__);
+    return;
+  }
 
   if (!haveResidentGauge()) {
     qudaGaugeParam.make_resident_gauge = false;
@@ -662,17 +725,38 @@ void qudaMomResidentRestore(void)
   qudamilc_called<false>(__func__);
 }
 
+// whether MILC's links were stale when the resident gauge field was saved
+static bool saved_milc_links_stale = false;
+
 void qudaGaugeResidentSave(void)
 {
   qudamilc_called<true>(__func__);
   if (quda::residentGaugeSaved()) errorQuda("Resident gauge field is already saved");
   if (haveResidentGauge()) saveResidentGaugeQuda();
+  saved_milc_links_stale = milc_links_stale;
+  qudamilc_called<false>(__func__);
+}
+
+void qudaGaugeResidentDefer(void)
+{
+  qudamilc_called<true>(__func__);
+  defer_gauge_return = true;
+  qudamilc_called<false>(__func__);
+}
+
+void qudaGaugeResidentSync(void)
+{
+  qudamilc_called<true>(__func__);
+  syncMilcLinks();
+  defer_gauge_return = false;
   qudamilc_called<false>(__func__);
 }
 
 void qudaGaugeResidentRestore(void)
 {
   qudamilc_called<true>(__func__);
+  // MILC's links are as they were at the save: stale again if they were then
+  milc_links_stale = saved_milc_links_stale;
   if (quda::residentGaugeSaved()) {
     restoreResidentGaugeQuda();
     markResidentGauge();
@@ -802,6 +886,7 @@ void qudaGaugeForcePhased(int precision, int num_loop_types, double milc_loop_co
   if (phase_in) qudaGaugeParam.reconstruct = QUDA_RECONSTRUCT_NO;
 
   if (!haveResidentGauge()) {
+    syncMilcLinks();
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.use_resident_gauge = false;
   } else {
@@ -920,6 +1005,7 @@ static void loadGaugeForObservables(int precision, QudaMILCSiteArg_t *arg, int p
   quda::setResidentExtendedGaugeReconstruct(milcExtendedGaugeReconstruct());
   QudaGaugeParam qudaGaugeParam = createGaugeParamForObservables(precision, arg, phase_in);
   if (haveResidentGauge() && quda::residentGaugeMatches(qudaGaugeParam)) return;
+  syncMilcLinks();
   loadGaugeQuda(arg->site ? arg->site : arg->link, &qudaGaugeParam);
 }
 
@@ -1775,6 +1861,7 @@ void qudaExactCurrent(int external_precision, int quda_precision, const void *co
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  syncMilcLinks();
   rejectResidentLinks(inv_args, __func__);
 
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
@@ -1925,6 +2012,7 @@ void qudaShift(int external_precision, int quda_precision, const void *const lin
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  syncMilcLinks();
 
   // static const QudaVerbosity verbosity = getVerbosity();
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
@@ -1975,6 +2063,7 @@ void qudaSpinTaste(int external_precision, int quda_precision, const void *const
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  syncMilcLinks();
 
   // static const QudaVerbosity verbosity = getVerbosity();
   QudaPrecision host_precision = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
@@ -2585,6 +2674,7 @@ static int clover_alloc = 0;
 void* qudaCreateGaugeField(void* gauge, int geometry, int precision)
 {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
   QudaPrecision qudaPrecision = (precision==2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
   QudaGaugeParam qudaGaugeParam
     = newMILCGaugeParam(localDim, qudaPrecision, (geometry == 1) ? QUDA_GENERAL_LINKS : QUDA_SU3_LINKS);
@@ -2734,6 +2824,7 @@ void qudaLoadGaugeField(int external_precision,
     QudaInvertArgs_t inv_args,
     const void* milc_link) {
   qudamilc_called<true>(__func__);
+  syncMilcLinks();
   QudaGaugeParam qudaGaugeParam = newQudaGaugeParam();
   setGaugeParams(qudaGaugeParam, localDim, inv_args, external_precision, quda_precision);
 
@@ -3018,6 +3109,7 @@ void qudaGaugeFixingOVR(int precision, unsigned int gauge_dir, int Nsteps, int v
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  syncMilcLinks();
 
   QudaGaugeParam qudaGaugeParam = newMILCGaugeParam(localDim,
       (precision==1) ? QUDA_SINGLE_PRECISION : QUDA_DOUBLE_PRECISION,
@@ -3060,6 +3152,7 @@ void qudaTwoLinkGaussianSmear( int external_precision, int quda_precision, void 
 {
   static const QudaVerbosity verbosity = getVerbosity();
   qudamilc_called<true>(__func__, verbosity);
+  syncMilcLinks();
 
   QudaPrecision cpu_prec = (external_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
   QudaPrecision cuda_prec = (quda_precision == 2) ? QUDA_DOUBLE_PRECISION : QUDA_SINGLE_PRECISION;
