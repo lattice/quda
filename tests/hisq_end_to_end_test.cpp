@@ -1030,9 +1030,28 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   forceParam.return_result_mom = true;
   forceParam.make_resident_mom = false;
 
+  auto cleanup = [&]() {
+    for (int i = 0; i < 4; i++) {
+      host_free(qdp_v[i]);
+      host_free(qdp_w[i]);
+    }
+    host_free(milc_u_hp);
+    host_free(milc_v_hp);
+    host_free(milc_w_hp);
+    host_free(milc_mom_out);
+  };
+
   double dt = 1.0;
-  computeHISQForceQuda(milc_mom_out, dt, level2_coeff, fat7_act, milc_w_hp, milc_v_hp, milc_u_hp, fermion_ptrs,
-                        num_terms, num_naik_terms, coeff_ptrs, &forceParam);
+  // without verification, time the force over --niter calls instead
+  const int n_calls = verify_results ? 1 : niter;
+  for (int i = 0; i < n_calls; i++)
+    computeHISQForceQuda(milc_mom_out, dt, level2_coeff, fat7_act, milc_w_hp, milc_v_hp, milc_u_hp, fermion_ptrs,
+                         num_terms, num_naik_terms, coeff_ptrs, &forceParam);
+
+  if (!verify_results) {
+    cleanup();
+    return;
+  }
 
   // ---- 6. CPU reference mirroring computeHISQForceQuda's internal logic ----
   GaugeFieldParam momParam(gParam);
@@ -1148,14 +1167,7 @@ void HisqEndToEndTest::verify_hisq_force_interface()
   ASSERT_GE(accuracy_level, tolerance) << "computeHISQForceQuda momentum mismatch vs CPU reference";
 
   // ---- 8. Cleanup ----
-  for (int i = 0; i < 4; i++) {
-    host_free(qdp_v[i]);
-    host_free(qdp_w[i]);
-  }
-  host_free(milc_u_hp);
-  host_free(milc_v_hp);
-  host_free(milc_w_hp);
-  host_free(milc_mom_out);
+  cleanup();
 }
 
 // ============================================================
