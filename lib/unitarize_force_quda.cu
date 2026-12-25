@@ -61,6 +61,16 @@ namespace quda {
         checkPrecision(u, oldForce, newForce);
 
         if (!u.isNative() || !oldForce.isNative() || !newForce.isNative()) errorQuda("Only native order supported");
+        // the kernel runs over u's sites, which the force fields hold at the same place or within an
+        // extended border
+        for (int d = 0; d < 4; d++) {
+          if (oldForce.X()[d] != newForce.X()[d] || oldForce.R()[d] != newForce.R()[d])
+            errorQuda("Force fields have different layouts");
+          if (newForce.X()[d] - 2 * newForce.R()[d] != u.X()[d] - 2 * u.R()[d] || u.R()[d] > newForce.R()[d])
+            errorQuda("Link field dimension %d (%d, border %d) does not fit the force fields (%d, border %d)", d,
+                      u.X()[d], u.R()[d], newForce.X()[d], newForce.R()[d]);
+          if ((newForce.R()[d] - u.R()[d]) % 2 != 0) errorQuda("Odd border difference in dimension %d", d);
+        }
 
         instantiate<ForceUnitarize, ReconstructNone>(newForce, oldForce, u, fails);
         getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);

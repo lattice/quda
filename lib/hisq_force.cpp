@@ -163,11 +163,16 @@ namespace quda
       // Compute Naik three-link term contribution
       hisqLongLinkForce(link_force, smeared_force, w_link, act_path_coeff[1]);
 
-      link_force.exchangeExtendedGhost(R);
-
-      // Load the V field, which contains general matrices, to the device
+      // Load the V field, which contains general matrices, to the device.  Only the unitarization
+      // reads it, on the interior, so it is loaded unextended.
       w_link = GaugeField();
-      GaugeField v_link = load_link(HisqForceLink::V, linkParam(QUDA_RECONSTRUCT_NO));
+      GaugeFieldParam vParam(linkParam(QUDA_RECONSTRUCT_NO));
+      for (int dir = 0; dir < 4; dir++) {
+        vParam.x[dir] = param.x[dir];
+        vParam.r[dir] = 0;
+      }
+      vParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
+      GaugeField v_link = load_link(HisqForceLink::V, vParam);
 
       *fails_h = 0;
       unitarizeForce(smeared_force, link_force, v_link, fails_d);
@@ -175,6 +180,9 @@ namespace quda
       int fails = *fails_h;
       host_free(fails_h);
       if (fails > 0) errorQuda("Error in the unitarization component of the hisq fermion force: %d failures\n", fails);
+
+      // the unitarization fills the interior of smeared_force; the fat7 staples read its border
+      smeared_force.exchangeExtendedGhost(R);
 
       // Load the U field, which contains U(3) matrices, to the device
       // TODO: in theory these should just be SU(3) matrices with MILC phases?

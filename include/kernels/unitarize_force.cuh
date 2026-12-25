@@ -4,6 +4,7 @@
 #include <gauge_field_order.h>
 #include <color_spinor.h>
 #include <svd_quda.h>
+#include <index_helper.cuh>
 #include <kernel.h>
 
 namespace quda {
@@ -36,6 +37,10 @@ namespace quda {
       const int svd_only;
       const double svd_rel_error;
       const double svd_abs_error;
+      int X[4];        // dimensions of u, the sites the kernel runs over
+      int E[4];        // dimensions of the force fields
+      int R[4];        // offset of u's sites in the force fields
+      bool offset;     // whether the force fields are extended beyond u
 
       UnitarizeForceArg(GaugeField &force, const GaugeField &force_old, const GaugeField &u, int *fails,
 			double unitarize_eps, double force_filter, double max_det_error, int allow_svd,
@@ -51,7 +56,29 @@ namespace quda {
         allow_svd(allow_svd),
         svd_only(svd_only),
         svd_rel_error(svd_rel_error),
-        svd_abs_error(svd_abs_error) { }
+        svd_abs_error(svd_abs_error),
+        offset(false)
+      {
+        for (int d = 0; d < 4; d++) {
+          X[d] = u.X()[d];
+          E[d] = force.X()[d];
+          R[d] = force.R()[d] - u.R()[d];
+          offset = offset || R[d] != 0;
+        }
+      }
+
+      /**
+         @brief The checkerboard index in the force fields of site x_cb of u.  An extended field's
+         border is even in every dimension, so a site keeps its parity.
+       */
+      __device__ __host__ inline int forceIndex(int x_cb, int parity) const
+      {
+        if (!offset) return x_cb;
+        int x[4];
+        getCoords(x, x_cb, X, parity);
+        for (int d = 0; d < 4; d++) x[d] += R[d];
+        return linkIndex(x, E);
+      }
     };
 
     template <class Real> class DerivativeCoefficients {
@@ -347,8 +374,10 @@ namespace quda {
         Matrix<complex<double>,3> v, result, oprod;
         Matrix<complex<real>,3> v_tmp, result_tmp, oprod_tmp;
 
+        const int f_cb = arg.forceIndex(x_cb, parity);
+
         for (int dir=0; dir<4; ++dir) {
-          oprod_tmp = arg.force_old(dir, x_cb, parity);
+          oprod_tmp = arg.force_old(dir, f_cb, parity);
           v_tmp = arg.u(dir, x_cb, parity);
           v = v_tmp;
           oprod = oprod_tmp;
@@ -356,7 +385,7 @@ namespace quda {
           getUnitarizeForceSite<double>(result, v, oprod, arg);
           result_tmp = result;
 
-          arg.force(dir, x_cb, parity) = result_tmp;
+          arg.force(dir, f_cb, parity) = result_tmp;
         } // 4*4528 flops per site
       } // getUnitarizeForceField
     };

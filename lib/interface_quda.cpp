@@ -4476,9 +4476,10 @@ void computeKSLinkQuda(void *fatlink, void *longlink, void *ulink, void *inlink,
 
 /**
    @brief Parameters for a resident HISQ auxiliary link (V or W), as the HISQ fermion force lays
-   them out: general links with the staggered phases in the data, extended by R
+   them out: general links with the staggered phases in the data, extended by R (W) or not (V, which
+   the force reads only on the interior)
  */
-static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, QudaReconstructType recon)
+static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, QudaReconstructType recon, bool extended)
 {
   GaugeFieldParam param(u);
   param.location = QUDA_CUDA_FIELD_LOCATION;
@@ -4490,11 +4491,15 @@ static GaugeFieldParam hisqAuxParam(const GaugeField &u, QudaPrecision prec, Qud
   param.fixed = QUDA_GAUGE_FIXED_NO;
   param.reconstruct = recon;
   param.setPrecision(prec, true);
-  for (int d = 0; d < 4; d++) {
-    param.x[d] = u.X()[d] + 2 * R[d];
-    param.r[d] = R[d];
+  if (extended) {
+    for (int d = 0; d < 4; d++) {
+      param.x[d] = u.X()[d] + 2 * R[d];
+      param.r[d] = R[d];
+    }
+    param.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
+  } else {
+    param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
   }
-  param.ghostExchange = QUDA_GHOST_EXCHANGE_EXTENDED;
   return param;
 }
 
@@ -4534,8 +4539,9 @@ void computeHisqAuxResidentQuda(const QudaHisqCoeffs *coeffs, QudaGaugeParam *pa
 
   // V and W are computed straight into their resident layouts
   GaugeField *u_ex = createExtendedGauge(*gaugePrecise, R, profileFatLink);
-  auto [v, w] = computeHisqAuxLinks(std::move(*u_ex), hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO),
-                                    hisqAuxParam(*gaugePrecise, param->cuda_prec, w_recon), coeff.data());
+  auto [v, w] = computeHisqAuxLinks(std::move(*u_ex),
+                                    hisqAuxParam(*gaugePrecise, param->cuda_prec, QUDA_RECONSTRUCT_NO, false),
+                                    hisqAuxParam(*gaugePrecise, param->cuda_prec, w_recon, true), coeff.data());
   delete u_ex;
   hisqAuxV = std::move(v);
   hisqAuxW = std::move(w);
@@ -5359,7 +5365,8 @@ void computeHISQForceQuda(void* const milc_momentum,
 
     GaugeField device(device_param);
     device.copy(host);
-    device.exchangeExtendedGhost(device.R(), profileHISQForce);
+    if (device.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED)
+      device.exchangeExtendedGhost(device.R(), profileHISQForce);
     return device;
   };
 
@@ -5398,7 +5405,7 @@ void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const Qu
     lParam.setPrecision(param.Precision(), true);
     GaugeField field(lParam);
     field.copy(link);
-    field.exchangeExtendedGhost(field.R(), profileHISQForce);
+    if (field.GhostExchange() == QUDA_GHOST_EXCHANGE_EXTENDED) field.exchangeExtendedGhost(field.R(), profileHISQForce);
     return field;
   };
 
