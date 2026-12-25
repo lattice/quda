@@ -70,7 +70,9 @@ namespace quda
       }
 
       GaugeField smeared_force(exParam);
-      GaugeField link_force(exParam);
+      // link_force is first needed by the Naik terms: it is allocated then, leaving its memory to the
+      // regular terms' quark fields
+      GaugeField link_force;
       GaugeField naikOprod(oParam);
 
       double act_path_coeff[6] = {0, 1, level2_coeff[2], level2_coeff[3], level2_coeff[4], level2_coeff[5]};
@@ -91,25 +93,36 @@ namespace quda
         qParam.create = QUDA_NULL_FIELD_CREATE;
         qParam.location = QUDA_CUDA_FIELD_LOCATION;
 
+        // Add the outer products of n quark fields, from field first and coefficient first_coeff on,
+        // loading a batch of fields at a time.  The halo of a batch of up to 8 fields fits in the
+        // comms buffers of the extended force fields.  The fields are split into the fewest batches of
+        // at most 8, of sizes as equal as possible, which holds the fewest quark fields at a time.
+        auto oprod_terms = [&](GaugeField *oprod[2], int first, int first_coeff, int n) {
+          const int max_batch = std::min(8, static_cast<int>(get_max_multi_rhs()));
+          const int n_batch = (n + max_batch - 1) / max_batch;
+          for (int k = 0, b = 0; k < n_batch; k++) {
+            const int nb = n / n_batch + (k < n % n_batch ? 1 : 0);
+            std::vector<ColorSpinorField> quarks;
+            quarks.reserve(nb);
+            for (int i = 0; i < nb; i++) quarks.push_back(load_quark(first + b + i, qParam));
+            std::vector<std::array<double, 2>> c(coeff.begin() + first_coeff + b, coeff.begin() + first_coeff + b + nb);
+            computeStaggeredOprod(oprod, quarks, c, 3);
+            b += nb;
+          }
+        };
+
         { // regular terms
           GaugeField *oprod[2] = {&smeared_force, &naikOprod};
 
-          // loop over different quark fields
-          for (int i = 0; i < num_terms; ++i) {
-            ColorSpinorField quark = load_quark(i, qParam);
-            computeStaggeredOprod(oprod, quark, coeff[i].data(), 3);
-          }
+          oprod_terms(oprod, 0, 0, num_terms);
         }
 
         { // naik terms
+          link_force = GaugeField(exParam);
           link_force.copy(smeared_force, level2_coeff[0]);
           GaugeField *oprod[2] = {&link_force, &naikOprod};
 
-          // loop over different quark fields
-          for (int i = 0; i < num_naik_terms; ++i) {
-            ColorSpinorField quark = load_quark(i + num_terms - num_naik_terms, qParam);
-            computeStaggeredOprod(oprod, quark, coeff[i + num_terms].data(), 3);
-          }
+          oprod_terms(oprod, num_terms - num_naik_terms, num_terms, num_naik_terms);
         }
       }
 

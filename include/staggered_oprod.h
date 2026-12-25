@@ -24,4 +24,18 @@ namespace quda {
   */
   void computeStaggeredOprod(GaugeField *out[], ColorSpinorField& in, const double coeff[], int nFace);
 
+  /**
+     @brief Compute the outer products of a set of staggered quark fields, as above, added to out
+     together: field i with the coefficients coeff[i].  Each output link is read and written once
+     for a batch of fields of up to the maximum number of right-hand sides, and the fields' halos
+     are exchanged together.  The result is the same as that of a call for each field in turn.
+
+     @param[out] out Array of nFace outer-product matrix fields, added to
+     @param[in] in Input quark fields
+     @param[in] coeff Coefficients of the one- and three-hop terms of each field
+     @param[in] nFace Number of faces (1 or 3)
+  */
+  void computeStaggeredOprod(GaugeField *out[], cvector_ref<const ColorSpinorField> &in,
+                             const std::vector<std::array<double, 2>> &coeff, int nFace);
+
 } // namespace quda

@@ -5226,12 +5226,12 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   delete dirac;
 
   // compute quark-field outer product
-  for (int i=0; i<nvector; i++) {
-    ColorSpinorField &x = *(X[i]);
+  {
     // second component is zero since we have no three hop term
-    double coeff[2] = {inv_param->residue[i], 0.0};
-
-    // Operate on even-parity sites
+    std::vector<std::array<double, 2>> coeff(nvector);
+    for (int i = 0; i < nvector; i++) coeff[i] = {inv_param->residue[i], 0.0};
+    vector_ref<const ColorSpinorField> x;
+    for (auto x_i : X) x.push_back(*x_i);
     computeStaggeredOprod(cudaForce_, x, coeff, 1);
   }
 

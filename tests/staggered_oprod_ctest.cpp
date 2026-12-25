@@ -49,7 +49,13 @@ TEST_P(StaggeredOprodTest, benchmark) { staggered_oprod_test_wrapper.run_test(ni
 
 TEST_P(StaggeredOprodTest, verify)
 {
-  expect_oprod_results(staggered_oprod_test_wrapper.verify(), staggered_oprod_test_wrapper.n_out(),
+  expect_oprod_results(staggered_oprod_test_wrapper.verify(false), staggered_oprod_test_wrapper.n_out(),
+                       ::testing::get<0>(GetParam()));
+}
+
+TEST_P(StaggeredOprodTest, verify_batched)
+{
+  expect_oprod_results(staggered_oprod_test_wrapper.verify(true), staggered_oprod_test_wrapper.n_out(),
                        ::testing::get<0>(GetParam()));
 }
 
@@ -71,7 +77,7 @@ constexpr int n_partitions = is_multi_gpu() ? 16 : 1;
 
 INSTANTIATE_TEST_SUITE_P(QUDA, StaggeredOprodTest,
                          ::testing::Combine(::testing::Values(QUDA_DOUBLE_PRECISION, QUDA_SINGLE_PRECISION),
-                                            ::testing::Values(1, 3), ::testing::Values(1, 3),
+                                            ::testing::Values(1, 3), ::testing::Values(1, 3, 8),
                                             ::testing::Range(0, n_partitions)),
                          getStaggeredOprodTestName);
 

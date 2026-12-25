@@ -39,7 +39,7 @@ TEST_F(StaggeredOprodTest, verify)
 {
   if (!verify_results) GTEST_SKIP();
 
-  expect_oprod_results(staggered_oprod_test_wrapper.verify(), staggered_oprod_test_wrapper.n_out(), prec);
+  expect_oprod_results(staggered_oprod_test_wrapper.verify(true), staggered_oprod_test_wrapper.n_out(), prec);
 }
 
 int main(int argc, char **argv)

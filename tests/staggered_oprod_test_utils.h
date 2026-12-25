@@ -125,14 +125,12 @@ struct StaggeredOprodTestWrapper {
     GaugeField *out[2] = {&gpuOprod[0], &gpuOprod[1]};
     host_timer_t host_timer;
 
+    std::vector<std::array<double, 2>> coeff(Nsrc);
+    for (int k = 0; k < Nsrc; k++) coeff[k] = oprod_coeff(k);
+
     comm_barrier();
     host_timer.start();
-    for (int i = 0; i < niter; i++) {
-      for (int k = 0; k < Nsrc; k++) {
-        const auto coeff = oprod_coeff(k);
-        computeStaggeredOprod(out, cudaQuark[k], coeff.data(), nFace);
-      }
-    }
+    for (int i = 0; i < niter; i++) computeStaggeredOprod(out, cudaQuark, coeff, nFace);
     qudaDeviceSynchronize();
     host_timer.stop();
 
@@ -151,11 +149,12 @@ struct StaggeredOprodTestWrapper {
   }
 
   /**
-   * @brief Accumulate one pass of outer products into zeroed outputs, reassigning a single device quark field for each
-   *        term as the force interfaces do, and compare against the CPU reference
+   * @brief Accumulate one pass of outer products into zeroed outputs and compare against the CPU reference
+   * @param[in] batched Whether to add the outer products of all the fields in one call, else one call per field,
+   *            reassigning a single device quark field for each term
    * @return Per output (one-hop, then three-hop for nFace = 3): whether every element agrees, and the accuracy level
    */
-  std::array<std::pair<bool, int>, 2> verify()
+  std::array<std::pair<bool, int>, 2> verify(bool batched)
   {
     for (int i = 0; i < n_out(); i++) gpuOprod[i].zero();
     GaugeField *out[2] = {&gpuOprod[0], &gpuOprod[1]};
@@ -168,11 +167,20 @@ struct StaggeredOprodTestWrapper {
     std::array<GaugeField, 2> expectedOprod;
     for (int i = 0; i < n_out(); i++) expectedOprod[i] = GaugeField(oParam);
 
-    ColorSpinorField quark(cudaQuark[0]);
+    if (batched) {
+      std::vector<std::array<double, 2>> coeff(Nsrc);
+      for (int k = 0; k < Nsrc; k++) coeff[k] = oprod_coeff(k);
+      computeStaggeredOprod(out, cudaQuark, coeff, nFace);
+    } else {
+      ColorSpinorField quark(cudaQuark[0]);
+      for (int k = 0; k < Nsrc; k++) {
+        const auto coeff = oprod_coeff(k);
+        quark = cpuQuark[k];
+        computeStaggeredOprod(out, quark, coeff.data(), nFace);
+      }
+    }
     for (int k = 0; k < Nsrc; k++) {
       const auto coeff = oprod_coeff(k);
-      quark = cpuQuark[k];
-      computeStaggeredOprod(out, quark, coeff.data(), nFace);
       computeStaggeredOprodCPU(expectedOprod, cpuQuark[k], coeff.data(), nFace);
     }
 
