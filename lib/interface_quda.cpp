@@ -5012,7 +5012,8 @@ void restoreResidentGaugeQuda(void)
   gaugePrecise = gaugePreciseSaved;
   gaugePreciseSaved = nullptr;
   bumpResidentGaugeVersion();
-  updateExtendedGaugeResident(true, R, profileGaugeUpdate);
+  // the extended copy of U is stale; its next user rebuilds it in the layout and reconstruct it needs
+  dropExtendedGaugeResident();
 }
 
 bool quda::residentMomPresent() { return !momResident.empty(); }
