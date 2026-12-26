@@ -171,6 +171,73 @@ namespace quda
     }
   };
 
+  template <typename Float_, int nColor_, QudaReconstructType recon_out_, QudaReconstructType recon_in_,
+            QudaStaggeredPhase phase_>
+  struct CopyUnphasedArg : kernel_param<>, GaugePhaseGeometry {
+    using Float = Float_;
+    using real = typename mapper<Float>::type;
+    static constexpr int nColor = nColor_;
+    static_assert(nColor == 3, "Only nColor=3 enabled at this time");
+    static constexpr QudaStaggeredPhase phase = phase_;
+    using Out = typename gauge_mapper<Float, recon_out_>::type;
+    using In = typename gauge_mapper<Float, recon_in_>::type;
+
+    Out out;
+    const In in;
+    real tBoundary;
+    int_fastdiv Xout[4];
+    int R[4];
+    CopyUnphasedArg(GaugeField &out, const GaugeField &in) :
+      kernel_param(dim3(in.VolumeCB(), 2, 1)),
+      GaugePhaseGeometry(in),
+      out(out),
+      in(in),
+      tBoundary(static_cast<real>(static_cast<int>(in.TBoundary())))
+    {
+      for (int d = 0; d < 4; d++) {
+        Xout[d] = out.X()[d];
+        R[d] = out.R()[d];
+      }
+    }
+  };
+
+  template <int dim, typename Arg>
+  __device__ __host__ void copyUnphased(const int g[4], int x_cb, int out_cb, int parity, const Arg &arg)
+  {
+    using real = typename Arg::real;
+    real phase = getPhase<dim>(g[0], g[1], g[2], g[3], arg);
+    Matrix<complex<real>, Arg::nColor> u = arg.in(dim, x_cb, parity);
+    u *= phase;
+    arg.out(dim, out_cb, parity) = u;
+  }
+
+  /**
+     @brief Copy a regular gauge field that carries staggered phases into the interior of a field,
+     extended or not, without them.  The phases are +/-1, so the links copied are the input's links
+     to the bit.
+   */
+  template <typename Arg> struct CopyUnphased {
+    const Arg &arg;
+    constexpr CopyUnphased(const Arg &arg) : arg(arg) { }
+    static constexpr const char *filename() { return KERNEL_FILE; }
+
+    __device__ __host__ void operator()(int x_cb, int parity)
+    {
+      int x[4], g[4];
+      getCoords(x, x_cb, arg.E, parity);
+#pragma unroll
+      for (int d = 0; d < 4; d++) {
+        g[d] = arg.globalCoord(d, x[d]);
+        x[d] += arg.R[d];
+      }
+      const int out_cb = linkIndex(x, arg.Xout);
+      copyUnphased<0>(g, x_cb, out_cb, parity, arg);
+      copyUnphased<1>(g, x_cb, out_cb, parity, arg);
+      copyUnphased<2>(g, x_cb, out_cb, parity, arg);
+      copyUnphased<3>(g, x_cb, out_cb, parity, arg);
+    }
+  };
+
   template <typename Float_, int nColor_, QudaReconstructType recon_>
   struct GaugeTBoundaryArg : kernel_param<>, GaugePhaseGeometry {
     using Float = Float_;

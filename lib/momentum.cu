@@ -180,7 +180,7 @@ namespace quda {
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
     if (!force.isNative()) errorQuda("Unsupported output ordering: %d\n", force.Order());
     checkPrecision(force, U);
-    instantiate<UApply, ReconstructNo12>(U, force);
+    instantiate<UApply, ReconstructNo12_13>(U, force);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

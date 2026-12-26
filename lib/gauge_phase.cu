@@ -49,9 +49,77 @@ namespace quda {
       errorQuda("The imaginary chemical potential (i_mu = %g) is not supported on long links",
                 static_cast<double>(u.iMu()));
     getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
-    instantiate<GaugePhase_, ReconstructNone>(u);
+    instantiate<GaugePhase_, ReconstructNo13>(u);
     // ensure that ghosts are updated if needed
     if (u.GhostExchange() == QUDA_GHOST_EXCHANGE_PAD) u.exchangeGhost();
+    getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
+  }
+
+  template <typename Float, int nColor, QudaReconstructType recon_in> class CopyUnphased_ : TunableKernel2D
+  {
+    const GaugeField &in;
+    GaugeField &out;
+    unsigned int minThreads() const { return in.VolumeCB(); }
+
+    template <QudaReconstructType recon_out, QudaStaggeredPhase phase>
+    void launch_(const TuneParam &tp, const qudaStream_t &stream)
+    {
+      launch<CopyUnphased>(tp, stream, CopyUnphasedArg<Float, nColor, recon_out, recon_in, phase>(out, in));
+    }
+
+    template <QudaReconstructType recon_out> void launch_(const TuneParam &tp, const qudaStream_t &stream)
+    {
+      switch (in.StaggeredPhase()) {
+      case QUDA_STAGGERED_PHASE_MILC: launch_<recon_out, QUDA_STAGGERED_PHASE_MILC>(tp, stream); break;
+      case QUDA_STAGGERED_PHASE_CHROMA: launch_<recon_out, QUDA_STAGGERED_PHASE_CHROMA>(tp, stream); break;
+      case QUDA_STAGGERED_PHASE_TIFR: launch_<recon_out, QUDA_STAGGERED_PHASE_TIFR>(tp, stream); break;
+      default: errorQuda("Undefined phase type %d", in.StaggeredPhase());
+      }
+    }
+
+  public:
+    CopyUnphased_(const GaugeField &in, GaugeField &out) : TunableKernel2D(in, 2), in(in), out(out)
+    {
+      strcat(aux, ",unphased_copy,out_recon=");
+      strcat(aux, out.Reconstruct() == QUDA_RECONSTRUCT_12 ? "12," : "18,");
+      strcat(aux, out.VolString().c_str());
+      apply(device::get_default_stream());
+    }
+
+    void apply(const qudaStream_t &stream)
+    {
+      TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
+      if (out.Reconstruct() == QUDA_RECONSTRUCT_12) {
+        if constexpr (is_enabled<QUDA_RECONSTRUCT_12>()) launch_<QUDA_RECONSTRUCT_12>(tp, stream);
+      } else {
+        launch_<QUDA_RECONSTRUCT_NO>(tp, stream);
+      }
+    }
+
+    void preTune() { out.backup(); }
+    void postTune() { out.restore(); }
+
+    long long bytes() const { return in.Bytes() + out.Bytes() * in.Volume() / out.Volume(); }
+  };
+
+  void copyRemoveStaggeredPhase(GaugeField &out, const GaugeField &in)
+  {
+    if (!in.StaggeredPhaseApplied()) errorQuda("The input field does not carry staggered phases");
+    if (in.iMu() != 0.0)
+      errorQuda("The imaginary chemical potential (i_mu = %g) is not supported", static_cast<double>(in.iMu()));
+    if (out.StaggeredPhaseApplied()) errorQuda("The output field is labelled as carrying staggered phases");
+    if (out.TBoundary() != QUDA_PERIODIC_T) errorQuda("The output field must have a periodic t boundary");
+    if (out.Reconstruct() != QUDA_RECONSTRUCT_NO && out.Reconstruct() != QUDA_RECONSTRUCT_12)
+      errorQuda("Output reconstruct %d not supported", out.Reconstruct());
+    checkPrecision(out, in);
+    for (int d = 0; d < 4; d++) {
+      if (in.R()[d] != 0) errorQuda("The input field must not be extended");
+      if (out.X()[d] - 2 * out.R()[d] != in.X()[d])
+        errorQuda("Output interior %d does not match the input lattice %d in dimension %d",
+                  out.X()[d] - 2 * out.R()[d], in.X()[d], d);
+    }
+    getProfile().TPSTART(QUDA_PROFILE_COMPUTE);
+    instantiate<CopyUnphased_, ReconstructNo13>(in, out);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

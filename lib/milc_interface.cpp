@@ -367,6 +367,25 @@ static QudaReconstructType milcExtendedGaugeReconstruct()
   }
 }
 
+/**
+   @brief The reconstruct U is uploaded in when it is to stay resident on the device: 13 when
+   QUDA_MILC_HISQ_RECONSTRUCT is 13 or 9 and U carries the staggered phases, which 13 stores with
+   the links (the link build, update, force and SU(3) projection read 13, not 9), otherwise U's own
+   (uncompressed)
+   @param[in] phase_in Whether MILC's links carry the staggered phases
+ */
+static QudaReconstructType milcResidentGaugeReconstruct(int phase_in)
+{
+  QudaReconstructType recon, recon_sloppy;
+  getReconstruct(recon, recon_sloppy);
+  if (!phase_in) return QUDA_RECONSTRUCT_NO;
+  switch (recon) {
+  case QUDA_RECONSTRUCT_13:
+  case QUDA_RECONSTRUCT_9: return QUDA_RECONSTRUCT_13;
+  default: return QUDA_RECONSTRUCT_NO;
+  }
+}
+
 // qudaMultishiftInvert and qudaInvert convention promotes the outer/fine solve precision to double
 // when single is requested (the sloppy precision stays single, giving a mixed-precision solve). See
 // QUDA PR #1035. Set QUDA_MILC_OVERRIDE_DOUBLE_MULTISHIFT to a non-zero value to disable the promotion.
@@ -485,6 +504,7 @@ void qudaHisqLinksResident(int prec, const double fat7_coeff[6], const double le
     u_param.staggered_phase_applied = 1;
     u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
     u_param.t_boundary = QUDA_ANTI_PERIODIC_T;
+    u_param.reconstruct_sloppy = u_param.reconstruct = milcResidentGaugeReconstruct(1);
     loadGaugeQuda(arg->site ? arg->site : arg->link, &u_param);
     markResidentGauge();
   }
@@ -573,6 +593,7 @@ void qudaUpdateUPhasedPipeline(int prec, double eps, QudaMILCSiteArg_t *arg, int
   if (want_gaugepipe) {
     qudaGaugeParam.make_resident_gauge = true;
     qudaGaugeParam.return_result_gauge = !defer;
+    qudaGaugeParam.reconstruct_sloppy = qudaGaugeParam.reconstruct = milcResidentGaugeReconstruct(phase_in);
     if (!haveResidentGauge()) {
       qudaGaugeParam.use_resident_gauge = false;
       if (getVerbosity() >= QUDA_VERBOSE) { printfQuda("QUDA_MILC_INTERFACE: Using gauge pipeline \n"); }
@@ -883,7 +904,7 @@ void qudaGaugeForcePhased(int precision, int num_loop_types, double milc_loop_co
   qudaGaugeParam.staggered_phase_applied = phase_in;
   qudaGaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
-  if (phase_in) qudaGaugeParam.reconstruct = QUDA_RECONSTRUCT_NO;
+  qudaGaugeParam.reconstruct = milcResidentGaugeReconstruct(phase_in);
 
   if (!haveResidentGauge()) {
     syncMilcLinks();
@@ -982,7 +1003,7 @@ QudaGaugeParam createGaugeParamForObservables(int precision, QudaMILCSiteArg_t *
   qudaGaugeParam.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   // MILC's phases include the antiperiodic boundary sign, which QUDA removes with them, as for the other phased links
   if (phase_in) qudaGaugeParam.t_boundary = QUDA_ANTI_PERIODIC_T;
-  if (phase_in) qudaGaugeParam.reconstruct_sloppy = qudaGaugeParam.reconstruct = QUDA_RECONSTRUCT_NO;
+  qudaGaugeParam.reconstruct_sloppy = qudaGaugeParam.reconstruct = milcResidentGaugeReconstruct(phase_in);
 
   if (!haveResidentGauge()) {
     qudaGaugeParam.make_resident_gauge = false;

@@ -159,7 +159,7 @@ namespace quda {
     if (u.StaggeredPhaseApplied())
       errorQuda("Cannot project gauge field with staggered phases applied");
 
-    instantiate<ProjectSU3>(u, tol, fails);
+    instantiate<ProjectSU3, ReconstructNo12_13>(u, tol, fails);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

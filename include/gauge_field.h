@@ -827,6 +827,16 @@ namespace quda {
   void applyGaugePhase(GaugeField &u);
 
   /**
+     @brief Copy a gauge field that carries staggered phases into the interior of another, extended
+     or not, without the phases (and the t boundary sign they carry).  The input is left as it is,
+     and its reconstruct may be 13, which 12 cannot store with the phases applied.  The output's halo
+     is not filled.
+     @param[out] out The field without phases: reconstruct 18 or 12, periodic t boundary
+     @param[in] in The regular field with the staggered phases applied: reconstruct 18 or 13
+  */
+  void copyRemoveStaggeredPhase(GaugeField &out, const GaugeField &in);
+
+  /**
      @brief Negate the t links that cross the t boundary: those of the last global time slice, or of the last three
      for long links, halo included.  The field's t boundary label is left to the caller.
      @param[in,out] u The gauge field, in native order with reconstruct NO, 13, 12, 9 or 8 (NO, 13 or 9 for long

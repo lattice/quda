@@ -67,7 +67,7 @@ namespace quda {
     checkLocation(out, in, mom);
     checkReconstruct(out, in);
     if (mom.Reconstruct() != QUDA_RECONSTRUCT_10) errorQuda("Reconstruction type %d not supported", mom.Reconstruct());
-    instantiate<UpdateGaugeField,ReconstructNo12>(out, in, mom, dt, conj_mom, exact);
+    instantiate<UpdateGaugeField, ReconstructNo12_13>(out, in, mom, dt, conj_mom, exact);
     getProfile().TPSTOP(QUDA_PROFILE_COMPUTE);
   }
 

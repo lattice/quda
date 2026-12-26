@@ -17,6 +17,7 @@
 #include <dirac_quda.h>
 #include <invert_quda.h>
 #include <malloc_quda.h>
+#include <resident_gauge_state.h>
 
 #include <gtest/gtest.h>
 
@@ -194,15 +195,16 @@ static std::vector<Slot> hostPath(QudaReconstructType long_recon, double eps, vo
   return slots;
 }
 
-// parameters of the resident gauge field as MILC loads it: phases applied, uncompressed, double
-static QudaGaugeParam residentUParam()
+// parameters of the resident gauge field as MILC loads it: phases applied, double, uncompressed unless
+// u_recon says otherwise
+static QudaGaugeParam residentUParam(QudaReconstructType u_recon = QUDA_RECONSTRUCT_NO)
 {
   QudaGaugeParam u_param = gauge_param;
   u_param.type = QUDA_WILSON_LINKS;
   u_param.staggered_phase_type = QUDA_STAGGERED_PHASE_MILC;
   u_param.staggered_phase_applied = 1;
-  u_param.reconstruct = u_param.reconstruct_sloppy = u_param.reconstruct_precondition = QUDA_RECONSTRUCT_NO;
-  u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = QUDA_RECONSTRUCT_NO;
+  u_param.reconstruct = u_param.reconstruct_sloppy = u_param.reconstruct_precondition = u_recon;
+  u_param.reconstruct_refinement_sloppy = u_param.reconstruct_eigensolver = u_recon;
   u_param.cuda_prec_sloppy = u_param.cuda_prec_precondition = QUDA_DOUBLE_PRECISION;
   u_param.cuda_prec_refinement_sloppy = u_param.cuda_prec_eigensolver = QUDA_DOUBLE_PRECISION;
   return u_param;
@@ -704,9 +706,9 @@ static void expectSameObservables(const Observables &ref, const Observables &res
   for (size_t i = 0; i < ref.traces.size(); i++) EXPECT_EQ(ref.traces[i], res.traces[i]) << "loop trace " << i / 2;
 }
 
-static Observables freshObservables(void *u)
+static Observables freshObservables(void *u, QudaReconstructType u_recon)
 {
-  QudaGaugeParam u_param = residentUParam();
+  QudaGaugeParam u_param = residentUParam(u_recon);
   loadGaugeQuda(u, &u_param);
   auto o = residentObservables();
   freeGaugeQuda();
@@ -722,13 +724,20 @@ static size_t countDiffs(const std::vector<double> &a, const std::vector<double>
   return static_cast<size_t>(n);
 }
 
-class HisqResidentUpdateTest : public ::testing::TestWithParam<QudaReconstructType>
+// the reconstruct of W and the long links, of the resident U, and of the extended copy of U without its
+// phases (INVALID: none unless U's reconstruct needs one)
+using UpdateParam = std::tuple<QudaReconstructType, QudaReconstructType, QudaReconstructType>;
+
+class HisqResidentUpdateTest : public ::testing::TestWithParam<UpdateParam>
 {
+protected:
+  void TearDown() override { quda::setResidentExtendedGaugeReconstruct(QUDA_RECONSTRUCT_INVALID); }
 };
 
 TEST_P(HisqResidentUpdateTest, u_changes)
 {
-  const auto recon = GetParam();
+  const auto [recon, u_recon, ex_recon] = GetParam();
+  quda::setResidentExtendedGaugeReconstruct(ex_recon);
   auto quarks = makeQuarks();
   double c[num_terms + num_naik_terms][2];
   memcpy(c, force_coeff, sizeof(c));
@@ -739,7 +748,7 @@ TEST_P(HisqResidentUpdateTest, u_changes)
   // the gauge field the step starts from, with HISQ links built and installed from it
   const size_t n_link = 4 * V * gauge_site_size;
   std::vector<double> u(static_cast<double *>(milc_sitelink), static_cast<double *>(milc_sitelink) + n_link);
-  QudaGaugeParam u_param = residentUParam();
+  QudaGaugeParam u_param = residentUParam(u_recon);
   loadGaugeQuda(u.data(), &u_param);
   QudaGaugeParam aux_param = gauge_param;
   aux_param.reconstruct = recon;
@@ -771,7 +780,7 @@ TEST_P(HisqResidentUpdateTest, u_changes)
     loop_coeff[i] = 1.0;
   }
 
-  QudaGaugeParam step_param = residentUParam();
+  QudaGaugeParam step_param = residentUParam(u_recon);
   step_param.use_resident_gauge = 1;
   step_param.make_resident_gauge = 1;
   // the momentum is kept resident, as MILC keeps it across a step
@@ -823,10 +832,10 @@ TEST_P(HisqResidentUpdateTest, u_changes)
   freeGaugeQuda();
 
   // references from freshly loaded fields and the host path
-  expectSameObservables(freshObservables(milc_sitelink), before, "before the update");
+  expectSameObservables(freshObservables(milc_sitelink, u_recon), before, "before the update");
   for (auto &st : stages) {
     SCOPED_TRACE(st.name);
-    expectSameObservables(freshObservables(st.u.data()), st.obs, st.name);
+    expectSameObservables(freshObservables(st.u.data(), u_recon), st.obs, st.name);
 
     auto ref_links = hostPath(recon, 0.0, st.u.data());
     for (size_t i = 0; i < ref_links.size(); i++) {
@@ -842,9 +851,9 @@ TEST_P(HisqResidentUpdateTest, u_changes)
       comm_allreduce_max(max_ref);
       printfQuda("%s, %-18s prec %d recon %2d: %8zu values differ, max |diff| / max |x| = %.3e\n", st.name,
                  slot_name[i], res.prec, res.recon, n, max_diff / max_ref);
-      if (recon == QUDA_RECONSTRUCT_NO)
+      if (recon == QUDA_RECONSTRUCT_NO && u_recon == QUDA_RECONSTRUCT_NO)
         EXPECT_EQ(0u, n) << "links differ from the host path on the new U";
-      else // W in recon 13 rounds differently from the host path's recon-18 W
+      else // W in recon 13, or V and W built from U in recon 13, round differently from the host path's recon 18
         EXPECT_LE(max_diff / max_ref,
                   res.prec == QUDA_HALF_PRECISION     ? 2e-3 :
                     res.prec == QUDA_SINGLE_PRECISION ? 1e-6 :
@@ -854,15 +863,34 @@ TEST_P(HisqResidentUpdateTest, u_changes)
 
     auto ref_force = hostForce(recon, quarks, coeff, st.u.data());
     auto n = countDiffs(ref_force, st.force);
-    printfQuda("%s, force recon %2d: %zu of %zu momentum values differ\n", st.name, recon, n, ref_force.size());
-    EXPECT_EQ(0u, n) << "force differs from the host path on the new U";
+    double max_diff = 0.0, max_ref = 0.0;
+    for (size_t j = 0; j < ref_force.size(); j++) {
+      max_diff = std::max(max_diff, std::abs(ref_force[j] - st.force[j]));
+      max_ref = std::max(max_ref, std::abs(ref_force[j]));
+    }
+    comm_allreduce_max(max_diff);
+    comm_allreduce_max(max_ref);
+    printfQuda("%s, force recon %2d: %zu of %zu momentum values differ, max |diff| / max |x| = %.3e\n", st.name, recon,
+               n, ref_force.size(), max_diff / max_ref);
+    if (u_recon == QUDA_RECONSTRUCT_NO)
+      EXPECT_EQ(0u, n) << "force differs from the host path on the new U";
+    else // V and W from U in recon 13
+      EXPECT_LE(max_diff / max_ref, 1e-13) << "force differs from the host path on the new U";
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentUpdateTest, ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
-                         [](testing::TestParamInfo<QudaReconstructType> info) {
-                           return std::string("recon") + std::to_string(info.param);
-                         });
+INSTANTIATE_TEST_SUITE_P(
+  QUDA, HisqResidentUpdateTest,
+  ::testing::Values(UpdateParam {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_INVALID},
+                    UpdateParam {QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_INVALID},
+                    UpdateParam {QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12},
+                    UpdateParam {QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_12},
+                    UpdateParam {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13, QUDA_RECONSTRUCT_INVALID}),
+  [](testing::TestParamInfo<UpdateParam> info) {
+    auto name = [](QudaReconstructType r) { return r == QUDA_RECONSTRUCT_INVALID ? std::string("none") : std::to_string(r); };
+    return "recon" + name(std::get<0>(info.param)) + "_u" + name(std::get<1>(info.param)) + "_ex"
+      + name(std::get<2>(info.param));
+  });
 
 int main(int argc, char **argv)
 {

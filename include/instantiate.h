@@ -165,6 +165,22 @@ namespace quda
     static constexpr std::array<QudaReconstructType, 2> recon = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12};
   };
 
+  /**
+     The two 12-real compressions alongside the uncompressed links: 12 for SU(3) links, and 13 for
+     links that carry a phase, such as a gauge field with the staggered phases applied
+   */
+  struct ReconstructNo12_13 {
+    static constexpr std::array<QudaReconstructType, 3> recon
+      = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_12, QUDA_RECONSTRUCT_13};
+  };
+
+  /**
+     The reconstructs that can carry a phase applied to SU(3) links, uncompressed or compressed
+   */
+  struct ReconstructNo13 {
+    static constexpr std::array<QudaReconstructType, 2> recon = {QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13};
+  };
+
   struct ReconstructNone {
     static constexpr std::array<QudaReconstructType, 1> recon = {QUDA_RECONSTRUCT_NO};
   };
