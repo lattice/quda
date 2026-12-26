@@ -334,6 +334,8 @@ module quda_fortran
 
      ! Parameters for setting data residency of the solver
      integer(4)::make_resident_solution ! Whether to make the solution vector(s) after the solve
+     integer(4)::append_resident_solution ! With make_resident_solution, whether a multi-shift solve appends
+                                          ! its solution vector(s) to those already resident (default 0: replace)
      integer(4)::use_resident_solution  ! Whether to use the resident solution vector(s)
 
      ! Whether to use the solution vector to augment the chronological forecast

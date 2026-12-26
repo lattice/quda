@@ -24,6 +24,7 @@
 #include <llfat.h>
 #include <unitarization_links.h>
 #include <algorithm>
+#include <limits>
 #include <staggered_oprod.h>
 #include <spin_taste.h>
 #include <ks_improved_force.h>
@@ -169,6 +170,13 @@ namespace quda
 {
 
   std::vector<ColorSpinorField> solutionResident;
+
+  /**
+     The Naik epsilon of the resident links (loadKSLinkResidentQuda) each resident solution was solved
+     with, NaN if its links were not resident, set by the multi-shift solves that make their solutions
+     resident and cleared when the resident solutions are set otherwise
+   */
+  std::vector<double> solutionResidentNaikEpsilon;
 
 }
 
@@ -1767,6 +1775,7 @@ void endQuda(void)
     flushChrono();
 
     solutionResident.clear();
+    solutionResidentNaikEpsilon.clear();
     momResident = GaugeField();
     momResidentSaved = GaugeField();
     mom_resident_saved = false;
@@ -4195,20 +4204,33 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   // Create the solution fields filled with zero
   cudaParam.create = QUDA_ZERO_FIELD_CREATE;
 
-  // now check if we need to invalidate the solution vectors
-  for (auto &v : solutionResident) {
-    if (cudaParam.Precision() != v.Precision()) {
-      solutionResident.clear();
-      break;
+  // Solutions appended to the resident ones are solved into new fields, moved to the resident ones once
+  // solved; otherwise the resident solution fields are reused
+  const bool append = param->make_resident_solution && param->append_resident_solution;
+  std::vector<ColorSpinorField> x_append;
+  if (append) {
+    for (auto &v : solutionResident)
+      if (cudaParam.Precision() != v.Precision() || cudaParam.siteSubset != v.SiteSubset())
+        errorQuda("Cannot append solutions of precision %d to resident solutions of precision %d",
+                  cudaParam.Precision(), v.Precision());
+    resize(x_append, param->num_offset, cudaParam);
+  } else {
+    // now check if we need to invalidate the solution vectors
+    for (auto &v : solutionResident) {
+      if (cudaParam.Precision() != v.Precision()) {
+        solutionResident.clear();
+        break;
+      }
     }
+
+    // grow/shrink resident solutions to be correct size
+    auto old_size = solutionResident.size();
+    solutionResident.resize(param->num_offset);
+    for (auto i = old_size; i < solutionResident.size(); i++) solutionResident[i] = ColorSpinorField(cudaParam);
+    solutionResidentNaikEpsilon.clear();
   }
 
-  // grow/shrink resident solutions to be correct size
-  auto old_size = solutionResident.size();
-  solutionResident.resize(param->num_offset);
-  for (auto i = old_size; i < solutionResident.size(); i++) solutionResident[i] = ColorSpinorField(cudaParam);
-
-  std::vector<ColorSpinorField> &x = solutionResident;
+  std::vector<ColorSpinorField> &x = append ? x_append : solutionResident;
   std::vector<ColorSpinorField> p;
 
   profileMulti.TPSTART(QUDA_PROFILE_PREAMBLE);
@@ -4398,7 +4420,18 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
 
   profileMulti.TPSTART(QUDA_PROFILE_EPILOGUE);
 
-  if (!param->make_resident_solution) solutionResident.clear();
+  if (param->make_resident_solution) {
+    // record the Naik epsilon of the links of this solve, known if they are resident
+    const auto &st = residentGaugeState();
+    const double naik_epsilon = st.x_version != 0 ? st.x_naik_epsilon : std::numeric_limits<double>::quiet_NaN();
+    if (append) {
+      solutionResidentNaikEpsilon.resize(solutionResident.size(), std::numeric_limits<double>::quiet_NaN());
+      for (auto &v : x_append) solutionResident.push_back(std::move(v));
+    }
+    solutionResidentNaikEpsilon.resize(solutionResident.size(), naik_epsilon);
+  } else {
+    solutionResident.clear();
+  }
 
   profileMulti.TPSTOP(QUDA_PROFILE_EPILOGUE);
 
@@ -4687,6 +4720,16 @@ struct ResidentLinkBuild {
   }
 };
 
+/**
+   The gauge parameters of the fat and long links loadKSLinkResidentQuda last built, with which they are
+   rebuilt for another Naik epsilon, e.g. for the HISQ force's Dslash on resident solutions
+ */
+static struct {
+  bool set = false;
+  QudaGaugeParam fat_param;
+  QudaGaugeParam long_param;
+} residentKSLinkParams;
+
 void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, QudaGaugeParam *fat_param,
                             QudaGaugeParam *long_param)
 {
@@ -4695,6 +4738,9 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   checkGaugeParam(long_param);
   if (fat_param->type != QUDA_ASQTAD_FAT_LINKS) errorQuda("Invalid fat link type %d", fat_param->type);
   if (long_param->type != QUDA_ASQTAD_LONG_LINKS) errorQuda("Invalid long link type %d", long_param->type);
+  residentKSLinkParams.set = true;
+  residentKSLinkParams.fat_param = *fat_param;
+  residentKSLinkParams.long_param = *long_param;
 
   // The links' sloppy, precondition, refinement and eigensolver copies are needed only during solves, so the solves
   // create them (see solveLifetimeLinks), unless overlap fields are wanted or the fat copies are to take another
@@ -5316,6 +5362,111 @@ static fermion_force::HisqForceQuarkLoader hisqForceHostQuarks(void **fermion)
 }
 
 /**
+   @brief Make the resident single-parity solutions into the HISQ force's quark fields: full-parity fields
+   holding each solution on the parity of inv_param->matpc_type and its Dslash on the other.  The Dslash
+   of each solution is applied with the fat and long links of its solve's Naik epsilon, rebuilt as
+   loadKSLinkResidentQuda last built them, starting with the links installed.  The resident solutions are
+   released and the fat and long links freed, as the rest of the force does not read them.
+   @param coeffs Path coefficients of the links
+   @param num The number of quark fields expected
+   @param inv_param Dirac parameters of the solves
+   @return The quark fields
+ */
+static std::vector<ColorSpinorField> hisqForceQuarksFromResidentSolutions(const QudaHisqCoeffs *coeffs, int num,
+                                                                          QudaInvertParam *inv_param)
+{
+  if (solutionResident.size() != static_cast<size_t>(num))
+    errorQuda("HISQ force with %d quark fields given %lu resident solutions", num, solutionResident.size());
+  if (solutionResidentNaikEpsilon.size() != solutionResident.size())
+    errorQuda("Resident solutions were not all made by multi-shift solves");
+  for (auto e : solutionResidentNaikEpsilon)
+    if (std::isnan(e)) errorQuda("Resident solution was not solved with resident links (loadKSLinkResidentQuda)");
+  if (!residentKSLinkParams.set) errorQuda("No resident fat and long links were built");
+  if (inv_param->dslash_type != QUDA_ASQTAD_DSLASH)
+    errorQuda("HISQ force on resident solutions needs dslash_type QUDA_ASQTAD_DSLASH, not %d", inv_param->dslash_type);
+
+  const QudaParity parity
+    = (inv_param->matpc_type == QUDA_MATPC_EVEN_EVEN || inv_param->matpc_type == QUDA_MATPC_EVEN_EVEN_ASYMMETRIC) ?
+    QUDA_EVEN_PARITY :
+    QUDA_ODD_PARITY;
+  const QudaParity other = parity == QUDA_EVEN_PARITY ? QUDA_ODD_PARITY : QUDA_EVEN_PARITY;
+
+  // the Naik epsilons in the order their links are loaded: that of the links installed first
+  std::vector<double> epsilon;
+  for (auto e : solutionResidentNaikEpsilon)
+    if (std::find(epsilon.begin(), epsilon.end(), e) == epsilon.end()) epsilon.push_back(e);
+  const auto &st = residentGaugeState();
+  if (gaugeFatPrecise && gaugeLongPrecise && st.x_version != 0)
+    std::stable_partition(epsilon.begin(), epsilon.end(), [&](double e) { return e == st.x_naik_epsilon; });
+
+  std::vector<ColorSpinorField> quark(num);
+  for (auto e : epsilon) {
+    // make each solution of this epsilon a full-parity field holding it, one at a time to hold the fewest
+    // fields at once
+    std::vector<ColorSpinorField> in, out;
+    for (int i = 0; i < num; i++) {
+      if (solutionResidentNaikEpsilon[i] != e) continue;
+      auto &x = solutionResident[i];
+      if (x.SiteSubset() != QUDA_PARITY_SITE_SUBSET) errorQuda("Resident solution %d is not of a single parity", i);
+      ColorSpinorParam qParam(x);
+      qParam.siteSubset = QUDA_FULL_SITE_SUBSET;
+      qParam.x[0] *= 2;
+      qParam.create = QUDA_NULL_FIELD_CREATE;
+      quark[i] = ColorSpinorField(qParam);
+      quark[i][parity] = x;
+      x = ColorSpinorField();
+      in.push_back(quark[i][parity].create_alias());
+      out.push_back(quark[i][other].create_alias());
+    }
+
+    QudaGaugeParam fat_param = residentKSLinkParams.fat_param;
+    QudaGaugeParam long_param = residentKSLinkParams.long_param;
+    loadKSLinkResidentQuda(coeffs, e, &fat_param, &long_param);
+
+    DiracParam diracParam;
+    setDiracParam(diracParam, inv_param, true);
+    std::unique_ptr<Dirac> dirac(Dirac::create(diracParam));
+
+    // The Dslash takes at most twice as many single-parity fields at a time as the outer products take
+    // full-parity fields, split into the fewest batches, of sizes as equal as possible: their halos are
+    // then the same size, so the comms buffers need not grow
+    const int n = in.size();
+    const int max_batch = std::min(2 * fermion_force::hisq_force_max_batch, static_cast<int>(get_max_multi_rhs()));
+    const int n_batch = (n + max_batch - 1) / max_batch;
+    for (int k = 0, first = 0; k < n_batch; k++) {
+      const int nb = n / n_batch + (k < n % n_batch ? 1 : 0);
+      cvector_ref<ColorSpinorField> out_b {out.begin() + first, out.begin() + first + nb};
+      cvector_ref<const ColorSpinorField> in_b {in.begin() + first, in.begin() + first + nb};
+      dirac->Dslash(out_b, in_b, other);
+      first += nb;
+    }
+  }
+
+  solutionResident.clear();
+  solutionResidentNaikEpsilon.clear();
+  freeKSLinkResidentQuda();
+  return quark;
+}
+
+/**
+   @brief Load the HISQ force's quark fields from device fields, as aliases where their layout is the
+   force's
+ */
+static fermion_force::HisqForceQuarkLoader hisqForceDeviceQuarks(std::vector<ColorSpinorField> &quark)
+{
+  return [&quark](int i, const ColorSpinorParam &param) {
+    auto &q = quark[i];
+    bool same = q.Precision() == param.Precision() && q.FieldOrder() == param.fieldOrder
+      && q.SiteSubset() == param.siteSubset && q.Nspin() == param.nSpin;
+    for (int d = 0; d < 4; d++) same = same && q.X()[d] == param.x[d];
+    if (same) return q.create_alias();
+    ColorSpinorField copy(param);
+    copy = q;
+    return copy;
+  };
+}
+
+/**
    @brief Add the HISQ force times dt to the momentum, keeping or returning the momentum as gParam
    asks
  */
@@ -5397,7 +5548,8 @@ void computeHISQForceQuda(void* const milc_momentum,
 }
 
 void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const QudaHisqCoeffs *coeffs, void **fermion,
-                                  int num_terms, int num_naik_terms, double **coeff, QudaGaugeParam *gParam)
+                                  int num_terms, int num_naik_terms, double **coeff, QudaGaugeParam *gParam,
+                                  QudaInvertParam *inv_param)
 {
   auto profile = pushProfile(profileHISQForce);
   checkGaugeParam(gParam);
@@ -5408,6 +5560,10 @@ void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const Qu
     errorQuda("HISQ auxiliary links were not built from the current resident gauge field with these coefficients");
   if (!gaugePrecise->StaggeredPhaseApplied())
     errorQuda("Resident gauge field does not carry the staggered phases the HISQ force expects");
+
+  const bool resident_quarks = inv_param && inv_param->use_resident_solution;
+  std::vector<ColorSpinorField> quark;
+  if (resident_quarks) quark = hisqForceQuarksFromResidentSolutions(coeffs, num_terms, inv_param);
 
   // Use a resident link as it is when its layout is the force's, otherwise copy it into the
   // force's layout, keeping its reconstruct
@@ -5458,7 +5614,8 @@ void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const Qu
   auto force = fermion_force::computeHisqForce(hisqForceParam(*gParam), coeffs->level2_coeff, coeffs->fat7_coeff,
                                                num_terms, num_naik_terms,
                                                hisqForceCoeffs(coeff, num_terms, num_naik_terms), gParam->reconstruct,
-                                               hisqForceHostQuarks(fermion), load_link);
+                                               resident_quarks ? hisqForceDeviceQuarks(quark) : hisqForceHostQuarks(fermion),
+                                               load_link, [&quark]() { quark.clear(); });
 
   updateHisqMomentum(milc_momentum, dt, force, *gParam);
 }

@@ -82,6 +82,13 @@ namespace quda {
     using HisqForceQuarkLoader = std::function<ColorSpinorField(int i, const ColorSpinorParam &)>;
 
     /**
+       The most full-parity quark fields the HISQ force's outer products take at a time.  The halo
+       of such a batch sets the size of the force's comms buffers, whatever the precision; a batch
+       of single-parity fields, whose halos are half the size, may be twice as large.
+    */
+    constexpr int hisq_force_max_batch = 8;
+
+    /**
        @brief Compute the HISQ fermion force, in the force's extended layout, before it is multiplied
        by the step size and added to the momentum
        @param[in] param The links' lattice, precision and metadata (general links with the
@@ -96,12 +103,15 @@ namespace quda {
        @param[in] load_quark Loader for the quark fields, called for each term in order
        @param[in] load_link Loader for the links, called once each in the order W, V, U, each only
        once the previous link is released
+       @param[in] quarks_done Called, if given, once the force has loaded and used every quark field, so
+       the caller can release the fields before the rest of the force
        @return The force
     */
     GaugeField computeHisqForce(const GaugeFieldParam &param, const double level2_coeff[6],
                                 const double fat7_coeff[6], int num_terms, int num_naik_terms,
                                 const std::vector<std::array<double, 2>> &coeff, QudaReconstructType link_recon,
-                                const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link);
+                                const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link,
+                                const std::function<void()> &quarks_done = {});
 
  } // namespace fermion_force
 }  // namespace quda

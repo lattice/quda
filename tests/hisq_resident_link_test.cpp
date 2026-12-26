@@ -620,7 +620,7 @@ static std::vector<double> residentForce(QudaReconstructType recon, std::vector<
   void *fermion[num_terms];
   for (int i = 0; i < num_terms; i++) fermion[i] = quarks[i].data();
   QudaGaugeParam f = forceParam(recon);
-  computeHISQForceResidentQuda(mom.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f);
+  computeHISQForceResidentQuda(mom.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f, nullptr);
 
   freeGaugeQuda();
   return mom;
@@ -813,7 +813,7 @@ TEST_P(HisqResidentUpdateTest, u_changes)
     loadKSLinkResidentQuda(&coeffs, 0.0, &fat_param, &long_param);
     st.links = downloadInstalled(fat_param);
     QudaGaugeParam f = forceParam(recon);
-    computeHISQForceResidentQuda(st.force.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f);
+    computeHISQForceResidentQuda(st.force.data(), 0.37, &coeffs, fermion, num_terms, num_naik_terms, coeff, &f, nullptr);
     stages.push_back(std::move(st));
   };
 

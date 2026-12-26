@@ -13,7 +13,8 @@ namespace quda
     GaugeField computeHisqForce(const GaugeFieldParam &param, const double level2_coeff[6],
                                 const double fat7_coeff[6], int num_terms, int num_naik_terms,
                                 const std::vector<std::array<double, 2>> &coeff, QudaReconstructType link_recon,
-                                const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link)
+                                const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link,
+                                const std::function<void()> &quarks_done)
     {
       if (coeff.size() != static_cast<size_t>(num_terms + num_naik_terms))
         errorQuda("Expected %d coefficients, got %lu", num_terms + num_naik_terms, coeff.size());
@@ -94,11 +95,11 @@ namespace quda
         qParam.location = QUDA_CUDA_FIELD_LOCATION;
 
         // Add the outer products of n quark fields, from field first and coefficient first_coeff on,
-        // loading a batch of fields at a time.  The halo of a batch of up to 8 fields fits in the
-        // comms buffers of the extended force fields.  The fields are split into the fewest batches of
-        // at most 8, of sizes as equal as possible, which holds the fewest quark fields at a time.
+        // loading a batch of fields at a time.  The fields are split into the fewest batches of at
+        // most hisq_force_max_batch, whose halo the comms buffers hold, of sizes as equal as possible,
+        // which holds the fewest quark fields at a time.
         auto oprod_terms = [&](GaugeField *oprod[2], int first, int first_coeff, int n) {
-          const int max_batch = std::min(8, static_cast<int>(get_max_multi_rhs()));
+          const int max_batch = std::min(hisq_force_max_batch, static_cast<int>(get_max_multi_rhs()));
           const int n_batch = (n + max_batch - 1) / max_batch;
           for (int k = 0, b = 0; k < n_batch; k++) {
             const int nb = n / n_batch + (k < n % n_batch ? 1 : 0);
@@ -125,6 +126,9 @@ namespace quda
           oprod_terms(oprod, num_terms - num_naik_terms, num_terms, num_naik_terms);
         }
       }
+
+      // the quark fields are not needed past the outer products
+      if (quarks_done) quarks_done();
 
       // Parameters of the device fields the links are loaded into
       auto linkParam = [&](QudaReconstructType recon) {

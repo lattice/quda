@@ -424,6 +424,10 @@ extern "C" {
     /** Whether to make the solution vector(s) after the solve */
     int make_resident_solution;
 
+    /** With make_resident_solution, whether a multi-shift solve appends its solution vectors to those
+        already resident, rather than replacing them (default 0: replace) */
+    int append_resident_solution;
+
     /** Whether to use the resident solution vector(s) */
     int use_resident_solution;
 
@@ -1718,14 +1722,23 @@ extern "C" {
    * @param dt         The stepsize used to integrate the momentum
    * @param coeffs     Path coefficients (fat7_coeff and level2_coeff are
    *                   used); fat7_coeff must be those V and W were built with
-   * @param quark      The input fermion fields
+   * @param quark      The input fermion fields, full parity (host); ignored with resident solutions
    * @param num        The number of quark fields
    * @param num_naik   The number of naik contributions
    * @param coeff      The coefficients multiplying the fermion fields in the outer product
    * @param param      The field parameters
+   * @param inv_param  NULL, or with use_resident_solution set, the Dirac parameters of the
+   *                   single-parity solutions made resident (make_resident_solution) by the
+   *                   multi-shift solves, which are used as the quark fields instead of quark,
+   *                   as computeStaggeredForceQuda does.  Their parity is that of
+   *                   inv_param->matpc_type; the other parity is filled with the Dslash, using for
+   *                   each solution the fat and long links of its solve's Naik epsilon, rebuilt
+   *                   from the resident W as loadKSLinkResidentQuda last built them.  The fat and
+   *                   long links are then freed, and the resident solutions are released once the
+   *                   force has used them.
    */
   void computeHISQForceResidentQuda(void *momentum, double dt, const QudaHisqCoeffs *coeffs, void **quark, int num,
-                                    int num_naik, double **coeff, QudaGaugeParam *param);
+                                    int num_naik, double **coeff, QudaGaugeParam *param, QudaInvertParam *inv_param);
 
   /**
      @brief Generate Gaussian distributed fields and store in the

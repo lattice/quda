@@ -321,6 +321,7 @@ namespace quda
                           bool use_smeared_gauge);
 
   extern std::vector<ColorSpinorField> solutionResident;
+  extern std::vector<double> solutionResidentNaikEpsilon;
 
   void solve(const std::vector<void *> &hp_x, const std::vector<void *> &hp_b, QudaInvertParam &param,
              const GaugeField &u)
@@ -378,6 +379,7 @@ namespace quda
     std::vector<ColorSpinorField> x;
     resize(x, n_src, cudaParam);
     if (param.use_resident_solution == 1) {
+      solutionResidentNaikEpsilon.clear();
       for (auto &v : solutionResident) {
         if (b[0].Precision() != v.Precision() || b[0].SiteSubset() != v.SiteSubset()) {
           solutionResident.clear();

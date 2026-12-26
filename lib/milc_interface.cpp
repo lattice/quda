@@ -528,6 +528,11 @@ void qudaHisqLinksResidentInvalidate(void)
   qudamilc_called<false>(__func__);
 }
 
+static void setInvertParams(QudaPrecision cpu_prec, QudaPrecision cuda_prec, QudaPrecision cuda_prec_sloppy,
+                            double mass, double target_residual, double target_residual_hq, int maxiter,
+                            double reliable_delta, QudaParity parity, QudaVerbosity verbosity,
+                            QudaInverterType inverter, QudaInvertParam *invertParam);
+
 void qudaHisqForceResident(int prec, int num_terms, int num_naik_terms, double dt, double **coeff, void **quark_field,
                            void *const milc_momentum)
 {
@@ -550,13 +555,25 @@ void qudaHisqForceResident(int prec, int num_terms, int num_naik_terms, double d
     gParam.return_result_mom = true;
   }
 
-  // free the fat and long links to lower the force's memory high-water mark; the next solve that
-  // uses them rebuilds them
-  freeKSLinkResidentQuda();
+  // With no quark fields, the force uses the solutions the multi-shift solves made resident, even-parity
+  // solutions whose odd parity is their Dslash, as MILC's force fields hold them; the force applies the
+  // Dslash with the links of each solution's solve
+  QudaInvertParam invertParam = newQudaInvertParam();
+  if (!quark_field) {
+    const QudaPrecision precision = gParam.cpu_prec;
+    const double null_mass = -1;
+    setInvertParams(precision, precision, precision, null_mass, 0.0, 0.0, 0, 0.0, QUDA_EVEN_PARITY, getVerbosity(),
+                    QUDA_CG_INVERTER, &invertParam);
+    invertParam.use_resident_solution = 1;
+  }
+
+  // free the fat and long links to lower the force's memory high-water mark, as the force does once its
+  // Dslash on resident solutions is done; the next solve that uses them rebuilds them
+  if (quark_field) freeKSLinkResidentQuda();
   invalidate_quda_gauge = true;
 
   computeHISQForceResidentQuda(milc_momentum, dt, &milc_hisq_coeffs, quark_field, num_terms, num_naik_terms, coeff,
-                               &gParam);
+                               &gParam, quark_field ? nullptr : &invertParam);
 
   qudamilc_called<false>(__func__);
 }
@@ -1476,6 +1493,8 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
 
   for (int i = 0; i < num_offsets; ++i) sln_pointer[i] = static_cast<char *>(solutionArray[i]) + quark_offset;
 
+  invertParam.make_resident_solution = inv_args.make_resident_solution;
+  invertParam.append_resident_solution = inv_args.append_resident_solution;
   invertMultiShiftQuda(sln_pointer, src_pointer, &invertParam);
   host_free(sln_pointer);
 

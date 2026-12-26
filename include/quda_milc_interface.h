@@ -43,6 +43,8 @@ extern "C" {
     int mixed_precision; /** Whether to use mixed precision or not (1 - yes, 0 - no) */
     double boundary_phase[4]; /** Boundary conditions */
     int make_resident_solution; /** Make the solution resident and don't copy back */
+    int append_resident_solution; /** qudaMultishiftInvert, with make_resident_solution: append the solutions
+                                      to those already resident, rather than replacing them (default 0) */
     int use_resident_solution; /** Use the resident solution */
     int use_resident_links;    /** Use the resident fat and long links for naik_epsilon, built from the
                                    resident gauge field by qudaHisqLinksResident; the fatlink and
@@ -982,7 +984,10 @@ extern "C" {
    * @param[in] num_naik_terms The number of naik contributions
    * @param[in] dt Integrating step size
    * @param[in] coeff The coefficients multiplying the fermion fields in the outer product
-   * @param[in] quark_field The input fermion fields (host, MILC order)
+   * @param[in] quark_field The input fermion fields (host, MILC order), or NULL to use the num_terms
+   * even-parity solutions made resident by qudaMultishiftInvert with make_resident_solution, in the order
+   * solved; their odd parity is filled with the Dslash, with the links of each solution's solve, and they
+   * are released when the force returns
    * @param[in,out] milc_momentum The momentum, updated in place or kept resident as for qudaHisqForce
    */
   void qudaHisqForceResident(int precision, int num_terms, int num_naik_terms, double dt, double **coeff,
