@@ -132,6 +132,31 @@ CloverField *cloverEigensolver = nullptr;
 GaugeField momResident;
 static GaugeField momResidentSaved; // saveResidentMomQuda
 static bool mom_resident_saved = false;
+// The zero momentum saveResidentMomQuda leaves in place of the saved one is allocated only when it is
+// first used, so a force that adds into it does not hold it while it runs (see residentMom)
+static std::unique_ptr<GaugeFieldParam> momResidentZeroParam;
+
+/**
+   @return The resident momentum, allocating the zero momentum that saveResidentMomQuda left pending
+ */
+static GaugeField &residentMom()
+{
+  if (momResidentZeroParam) {
+    momResidentZeroParam->create = QUDA_ZERO_FIELD_CREATE;
+    momResident = GaugeField(*momResidentZeroParam);
+    momResidentZeroParam.reset();
+  }
+  return momResident;
+}
+
+/**
+   @brief Free the resident momentum, or drop the zero momentum pending in its place
+ */
+static void dropResidentMom()
+{
+  momResident = GaugeField();
+  momResidentZeroParam.reset();
+}
 static GaugeField *gaugePreciseSaved = nullptr; // saveResidentGaugeQuda
 
 // Resident HISQ auxiliary links, built from gaugePrecise by computeHisqAuxResidentQuda.  Both are
@@ -1776,7 +1801,7 @@ void endQuda(void)
 
     solutionResident.clear();
     solutionResidentNaikEpsilon.clear();
-    momResident = GaugeField();
+    dropResidentMom();
     momResidentSaved = GaugeField();
     mom_resident_saved = false;
     hisqAuxV = GaugeField();
@@ -4907,7 +4932,7 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
 
   GaugeField cpuMom = !qudaGaugeParam->use_resident_mom ? GaugeField(gParamMom) : GaugeField();
 
-  if (qudaGaugeParam->use_resident_mom && momResident.empty()) errorQuda("No resident momentum field to use");
+  if (qudaGaugeParam->use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident momentum field to use");
   gParamMom.location = QUDA_CUDA_FIELD_LOCATION;
   gParamMom.create = qudaGaugeParam->overwrite_mom ? QUDA_ZERO_FIELD_CREATE : QUDA_COPY_FIELD_CREATE;
   gParamMom.field = &cpuMom;
@@ -4915,8 +4940,8 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
   gParamMom.setPrecision(qudaGaugeParam->cuda_prec, true);
 
   // free the old resident momentum before the new one is allocated, so the pool can reuse its block
-  if (!qudaGaugeParam->use_resident_mom) momResident = GaugeField();
-  GaugeField cudaMom = qudaGaugeParam->use_resident_mom ? momResident.create_alias() : GaugeField(gParamMom);
+  if (!qudaGaugeParam->use_resident_mom) dropResidentMom();
+  GaugeField cudaMom = qudaGaugeParam->use_resident_mom ? residentMom().create_alias() : GaugeField(gParamMom);
   if (qudaGaugeParam->use_resident_mom && qudaGaugeParam->overwrite_mom) cudaMom.zero();
 
   // the force reads U without its phases: this copy can be made compressed
@@ -4969,7 +4994,7 @@ int computeGaugeForceQuda(void* mom, void* siteLink,  int*** input_path_buf, int
   if (qudaGaugeParam->make_resident_mom && !qudaGaugeParam->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!qudaGaugeParam->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 
   return 0;
 }
@@ -5041,20 +5066,27 @@ int computeGaugePathQuda(void *out, void *siteLink, int ***input_path_buf, int *
 
 void saveResidentMomQuda(int zero)
 {
-  if (momResident.empty()) errorQuda("No resident momentum field to save");
+  if (!quda::residentMomPresent()) errorQuda("No resident momentum field to save");
   if (mom_resident_saved) errorQuda("Resident momentum is already saved");
 
-  GaugeFieldParam param(momResident);
-  param.create = QUDA_NULL_FIELD_CREATE;
-  momResidentSaved = GaugeField(param);
-  std::swap(momResident, momResidentSaved);
-  if (zero) momResident.zero();
+  GaugeFieldParam param(residentMom());
+  if (zero) {
+    // the zero momentum is allocated when a force or update first uses it: a force-gradient step's
+    // auxiliary force then holds only the saved momentum until it adds its result
+    momResidentSaved = std::exchange(momResident, GaugeField());
+    momResidentZeroParam = std::make_unique<GaugeFieldParam>(param);
+  } else {
+    param.create = QUDA_NULL_FIELD_CREATE;
+    momResidentSaved = GaugeField(param);
+    std::swap(momResident, momResidentSaved);
+  }
   mom_resident_saved = true;
 }
 
 void restoreResidentMomQuda(void)
 {
   if (!mom_resident_saved) errorQuda("No saved resident momentum to restore");
+  momResidentZeroParam.reset(); // a zero momentum nothing used is never allocated
   std::swap(momResident, momResidentSaved);
   momResidentSaved = GaugeField(); // free it, so it does not add to the memory used outside the force-gradient step
   mom_resident_saved = false;
@@ -5082,7 +5114,7 @@ void restoreResidentGaugeQuda(void)
   dropExtendedGaugeResident();
 }
 
-bool quda::residentMomPresent() { return !momResident.empty(); }
+bool quda::residentMomPresent() { return !momResident.empty() || momResidentZeroParam; }
 
 bool quda::residentGaugeSaved() { return gaugePreciseSaved != nullptr; }
 
@@ -5104,10 +5136,10 @@ void momResidentQuda(void *mom, QudaGaugeParam *param)
     gParamMom.setPrecision(param->cuda_prec, true);
     gParamMom.create = QUDA_ZERO_FIELD_CREATE;
     // free the old resident momentum before the new one is allocated, so the pool can reuse its block
-    momResident = GaugeField();
+    dropResidentMom();
     momResident = GaugeField(gParamMom);
   } else if (param->return_result_mom && !param->make_resident_mom) {
-    if (momResident.empty()) errorQuda("No resident momentum to return");
+    if (!quda::residentMomPresent()) errorQuda("No resident momentum to return");
   } else {
     errorQuda("Unexpected combination make_resident_mom = %d return_result_mom = %d", param->make_resident_mom,
               param->return_result_mom);
@@ -5118,8 +5150,8 @@ void momResidentQuda(void *mom, QudaGaugeParam *param)
     momResident.copy(cpuMom);
   } else if (param->return_result_mom) {
     // we are uploading the momentum to the host
-    cpuMom.copy(momResident);
-    momResident = GaugeField();
+    cpuMom.copy(residentMom());
+    dropResidentMom();
   }
 }
 
@@ -5213,7 +5245,7 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   GaugeField cpuMom(gParam);
 
   // create the device momentum field
-  if (gauge_param->use_resident_mom && momResident.empty())
+  if (gauge_param->use_resident_mom && !quda::residentMomPresent())
     errorQuda("Cannot use resident momentum field since none appears resident");
   gParam.location = QUDA_CUDA_FIELD_LOCATION;
   gParam.link_type = QUDA_ASQTAD_MOM_LINKS;
@@ -5222,8 +5254,8 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   gParam.reconstruct = QUDA_RECONSTRUCT_10;
   gParam.setPrecision(gParam.Precision(), true);
   // free the old resident momentum before the new one is allocated, so the pool can reuse its block
-  if (!gauge_param->use_resident_mom) momResident = GaugeField();
-  GaugeField cudaMom = gauge_param->use_resident_mom ? momResident.create_alias() : GaugeField(gParam);
+  if (!gauge_param->use_resident_mom) dropResidentMom();
+  GaugeField cudaMom = gauge_param->use_resident_mom ? residentMom().create_alias() : GaugeField(gParam);
 
   // create temporary field for quark-field outer product
   gParam.reconstruct = QUDA_RECONSTRUCT_NO;
@@ -5318,7 +5350,7 @@ void computeStaggeredForceQuda(void *h_mom, double dt, double delta, void *, voi
   if (gauge_param->make_resident_mom && !gauge_param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!gauge_param->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 
   for (int i=0; i<nvector; i++) delete X[i];
 }
@@ -5487,10 +5519,10 @@ static void updateHisqMomentum(void *milc_momentum, double dt, GaugeField &force
   param.create = QUDA_ZERO_FIELD_CREATE;
   param.setPrecision(param.Precision(), true);
 
-  if (gParam.use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
+  if (gParam.use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident momentum field to use");
   // free the old resident momentum before the new one is allocated, so the pool can reuse its block
-  if (!gParam.use_resident_mom) momResident = GaugeField();
-  GaugeField mom = gParam.use_resident_mom ? momResident.create_alias() : GaugeField(param);
+  if (!gParam.use_resident_mom) dropResidentMom();
+  GaugeField mom = gParam.use_resident_mom ? residentMom().create_alias() : GaugeField(param);
   updateMomentum(mom, dt, force, "hisq");
 
   // Close the paths, make anti-hermitian, and store in compressed format
@@ -5499,7 +5531,7 @@ static void updateHisqMomentum(void *milc_momentum, double dt, GaugeField &force
   if (gParam.make_resident_mom && !gParam.use_resident_mom)
     std::exchange(momResident, mom);
   else if (!gParam.make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 }
 
 static std::vector<std::array<double, 2>> hisqForceCoeffs(double **coeff, int num_terms, int num_naik_terms)
@@ -5649,8 +5681,8 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
   fParam.reconstruct = QUDA_RECONSTRUCT_10;
   fParam.setPrecision(gauge_param->cuda_prec, true);
 
-  if (gauge_param->use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
-  GaugeField cudaMom = gauge_param->use_resident_mom ? momResident.create_alias() : GaugeField(fParam);
+  if (gauge_param->use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident momentum field to use");
+  GaugeField cudaMom = gauge_param->use_resident_mom ? residentMom().create_alias() : GaugeField(fParam);
   if (gauge_param->use_resident_mom && gauge_param->overwrite_mom) cudaMom.zero();
 
   if (inv_param->solution_type != QUDA_MATPCDAG_MATPC_SOLUTION)
@@ -5698,7 +5730,7 @@ void computeCloverForceQuda(void *h_mom, double dt, void **h_x, void **, double 
   if (gauge_param->make_resident_mom && gauge_param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!gauge_param->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 }
 
 void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coeff, int nvector,
@@ -5724,8 +5756,8 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
   gParamMom.reconstruct = QUDA_RECONSTRUCT_10;
   gParamMom.setPrecision(gauge_param->cuda_prec, true);
 
-  if (gauge_param->use_resident_mom && !momResident.Length()) errorQuda("No resident momentum field to use");
-  GaugeField gpuMom = gauge_param->use_resident_mom ? momResident.create_alias() : GaugeField(gParamMom);
+  if (gauge_param->use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident momentum field to use");
+  GaugeField gpuMom = gauge_param->use_resident_mom ? residentMom().create_alias() : GaugeField(gParamMom);
   if (gauge_param->use_resident_mom && gauge_param->overwrite_mom) gpuMom.zero();
 
   if (inv_param->solution_type != QUDA_MATPCDAG_MATPC_SOLUTION)
@@ -5780,7 +5812,7 @@ void computeTMCloverForceQuda(void *h_mom, void **h_x, void **h_x0, double *coef
   if (gauge_param->make_resident_mom && gauge_param->use_resident_mom)
     std::exchange(momResident, gpuMom);
   else if (!gauge_param->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 }
 
 void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, int exact, QudaGaugeParam *param)
@@ -5798,7 +5830,7 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
   GaugeField cpuMom = !param->use_resident_mom ? GaugeField(gParamMom) : GaugeField();
 
   // create the device fields
-  if (param->use_resident_mom && momResident.empty()) errorQuda("No resident mom field allocated");
+  if (param->use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident mom field allocated");
   gParam.location = QUDA_CUDA_FIELD_LOCATION;
   gParam.create = QUDA_COPY_FIELD_CREATE;
   gParam.field = &cpuMom;
@@ -5807,7 +5839,7 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
   gParam.setPrecision(gParam.Precision(), true);
   gParam.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
   gParam.pad = 0;
-  GaugeField cudaMom = param->use_resident_mom ? momResident.create_alias() : GaugeField(gParam);
+  GaugeField cudaMom = param->use_resident_mom ? residentMom().create_alias() : GaugeField(gParam);
 
   if (param->use_resident_gauge && !gaugePrecise) errorQuda("No resident gauge field allocated");
   gParam.link_type = QUDA_SU3_LINKS;
@@ -5837,7 +5869,7 @@ void updateGaugeFieldQuda(void *gauge, void *momentum, double dt, int conj_mom, 
   if (param->make_resident_mom && !param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!param->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 }
 
 void projectSU3Quda(void *gauge_h, double tol, QudaGaugeParam *param)
@@ -5948,8 +5980,8 @@ double momActionQuda(void* momentum, QudaGaugeParam* param)
   gParam.reconstruct = QUDA_RECONSTRUCT_10;
   gParam.setPrecision(param->cuda_prec, true);
 
-  if (param->use_resident_mom && momResident.empty()) errorQuda("No resident mom field allocated");
-  GaugeField cudaMom = param->use_resident_mom ? momResident.create_alias() : GaugeField(gParam);
+  if (param->use_resident_mom && !quda::residentMomPresent()) errorQuda("No resident mom field allocated");
+  GaugeField cudaMom = param->use_resident_mom ? residentMom().create_alias() : GaugeField(gParam);
 
   // perform the update
   double action = computeMomAction(cudaMom);
@@ -5957,7 +5989,7 @@ double momActionQuda(void* momentum, QudaGaugeParam* param)
   if (param->make_resident_mom && !param->use_resident_mom)
     std::exchange(momResident, cudaMom);
   else if (!param->make_resident_mom)
-    momResident = GaugeField();
+    dropResidentMom();
 
   return action;
 }
@@ -5976,8 +6008,8 @@ void gaussGaugeQuda(unsigned long long seed, double sigma)
 void gaussMomQuda(unsigned long long seed, double sigma)
 {
   auto profile = pushProfile(profileGauss);
-  if (momResident.empty()) errorQuda("Cannot generate Gauss GaugeField as there is no resident momentum field");
-  quda::gaugeGauss(momResident, seed, sigma);
+  if (!quda::residentMomPresent()) errorQuda("Cannot generate Gauss GaugeField as there is no resident momentum field");
+  quda::gaugeGauss(residentMom(), seed, sigma);
 }
 
 /*
