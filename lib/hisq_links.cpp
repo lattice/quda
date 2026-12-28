@@ -14,15 +14,22 @@ namespace quda
   }
 
   void changeHisqLinksNaik(GaugeField &fat, GaugeField &lng, const GaugeField &w, double one_link_delta,
-                           double long_ratio)
+                           double long_ratio, const double coeff[6])
   {
-    for (auto f : {&fat, &lng})
-      if (f->Reconstruct() != QUDA_RECONSTRUCT_NO || f->Precision() != w.Precision())
-        errorQuda("Links must be reconstruct 18 in W's precision (have reconstruct %d precision %d, W precision %d)",
-                  f->Reconstruct(), f->Precision(), w.Precision());
+    if (fat.Reconstruct() != QUDA_RECONSTRUCT_NO || fat.Precision() != w.Precision())
+      errorQuda("Fat links must be reconstruct 18 in W's precision (have reconstruct %d precision %d, W precision %d)",
+                fat.Reconstruct(), fat.Precision(), w.Precision());
+    if (lng.Reconstruct() == QUDA_RECONSTRUCT_NO && lng.Precision() != w.Precision())
+      errorQuda("Reconstruct-18 long links must be in W's precision (have precision %d, W precision %d)",
+                lng.Precision(), w.Precision());
 
     addOneLink(fat, w, one_link_delta);
-    ax(long_ratio, lng);
+    // A compressed long link does not store the third row a rescale needs, nor its phase
+    // separately from the rows, so it is recomputed from W, as computeHisqLinks computes it
+    if (lng.Reconstruct() == QUDA_RECONSTRUCT_NO)
+      ax(long_ratio, lng);
+    else
+      longKSLink(lng, w, coeff);
   }
 
   std::pair<GaugeField, GaugeField> computeHisqAuxLinks(GaugeField &&u, const GaugeFieldParam &v_param,

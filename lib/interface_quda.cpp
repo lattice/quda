@@ -4671,9 +4671,9 @@ struct ResidentLinkBuild {
 
   /**
      @brief Reuse the installed precise field old, whose sloppy copies are already freed.  X is
-     updated in old itself when old is a reconstruct-18 field in the build precision and the new
-     parameters keep it so; otherwise X is updated in a reconstruct-18 copy in the build
-     precision, and old is freed before the new precise field is allocated
+     updated in old itself when old is a reconstruct-18 or (long links) reconstruct-13 field in the
+     build precision and the new parameters keep it so; otherwise X is updated in a reconstruct-18
+     copy in the build precision, and old is freed before the new precise field is allocated
    */
   ResidentLinkBuild(QudaGaugeParam *param, QudaPrecision build_prec, GaugeField *old) :
     param(param), gauge_param(preciseLinkParam(param))
@@ -4683,9 +4683,11 @@ struct ResidentLinkBuild {
     build_param.setPrecision(build_prec, true);
     build_param.ghostExchange = QUDA_GHOST_EXCHANGE_NO;
 
-    if (old->Precision() == build_prec && old->Reconstruct() == QUDA_RECONSTRUCT_NO
-        && gauge_param.Precision() == build_prec && gauge_param.reconstruct == QUDA_RECONSTRUCT_NO) {
-      // the long-link scale follows the Naik epsilon; a reconstruct-18 field only carries it
+    if (old->Precision() == build_prec && gauge_param.Precision() == build_prec
+        && old->Reconstruct() == gauge_param.reconstruct
+        && (gauge_param.reconstruct == QUDA_RECONSTRUCT_NO || gauge_param.reconstruct == QUDA_RECONSTRUCT_13)) {
+      // the long-link scale follows the Naik epsilon: a reconstruct-18 field only carries it, and
+      // changeHisqLinksNaik recomputes a reconstruct-13 field in place with it
       precise = old;
       precise->Scale(gauge_param.scale);
       return;
@@ -4804,7 +4806,7 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
 
     ResidentLinkBuild lng(long_param, hisqAuxW.Precision(), long_old);
     ResidentLinkBuild fat(fat_param, hisqAuxW.Precision(), fat_old);
-    changeHisqLinksNaik(*fat.target(), *lng.target(), hisqAuxW, one_link_delta, long_ratio);
+    changeHisqLinksNaik(*fat.target(), *lng.target(), hisqAuxW, one_link_delta, long_ratio, coeff.data());
     lng.install(solve_lifetime);
     fat.install(solve_lifetime);
 

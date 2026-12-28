@@ -65,14 +65,17 @@ namespace quda {
      @brief Change the Naik epsilon of HISQ fat and long links computed from W.  The Naik
      correction has only one-link and Naik terms, so the links for the new epsilon follow from
      those for the old one: the fat links gain a multiple of W, and the long links, which are
-     the Naik term alone, are rescaled.
+     the Naik term alone, are rescaled.  Compressed long links are recomputed from W instead, in
+     place, as computeHisqLinks computes them.
      @param[in,out] fat The fat links, reconstruct 18, in W's precision
-     @param[in,out] lng The long links, reconstruct 18, in W's precision
+     @param[in,out] lng The long links: reconstruct 18 in W's precision, or compressed with the
+     scale of the new Naik coefficient
      @param[in] w W, as given to computeHisqLinks
      @param[in] one_link_delta Change in the effective one-link coefficient
      @param[in] long_ratio Ratio of the new Naik coefficient to the old one
+     @param[in] coeff The new link coefficients, as given to computeHisqLinks
   */
   void changeHisqLinksNaik(GaugeField &fat, GaugeField &lng, const GaugeField &w, double one_link_delta,
-                           double long_ratio);
+                           double long_ratio, const double coeff[6]);
 
 } // namespace quda
