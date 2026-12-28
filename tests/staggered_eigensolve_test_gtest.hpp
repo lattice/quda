@@ -173,6 +173,7 @@ TEST_P(StaggeredEigensolveTest, verify)
     // a deviation between the Ritz values computed by the Lanczos and the
     // exact eigenvalues.
     tol *= 5;
+    //tol *= 8; // needed for DirectEvenOdd/StaggeredEigensolveTest.verify/double_trlm_direct_evenodd_noSVD_LR on Aurora (old value 5)
   }
 
   // with block TRLM some of eigenvectors can have a small deviation
