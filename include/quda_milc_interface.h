@@ -59,11 +59,17 @@ extern "C" {
     QudaComputeAction compute_action; /** qudaMultishiftInvert only: evaluate the action from the solutions, as
                              QudaInvertParam::compute_action, with residue and action below (default
                              QUDA_COMPUTE_ACTION_NO).  With QUDA_COMPUTE_ACTION_RATIONAL_SUM only the rational
-                             function sum s = sum_k residue[k] (A + offset[k])^{-1} b
+                             function r(A) b = residue_constant b + sum_k residue[k] (A + offset[k])^{-1} b
                              is returned, in solutionArray[0] if solutionArray and it are not null, and
-                             action[0] = |s|^2, action[1] = Re(b^dagger s) */
+                             action[0] = |r(A) b|^2, action[1] = Re(b^dagger r(A) b) */
     const double *residue; /** With compute_action: the residue of each offset */
     double *action;        /** With compute_action: where the two action values are returned */
+    double residue_constant;   /** With QUDA_COMPUTE_ACTION_RATIONAL_SUM: the constant term of r(A) */
+    int make_resident_source;  /** qudaMultishiftInvert only: keep r(A) b (QUDA_COMPUTE_ACTION_RATIONAL_SUM),
+                                   or else the source, on the GPU as resident source resident_source_index */
+    int use_resident_source;   /** qudaMultishiftInvert only: solve from resident source resident_source_index;
+                                   the source is then not read and may be NULL */
+    int resident_source_index; /** The resident source made or used */
   } QudaInvertArgs_t;
 
   /**
@@ -694,7 +700,7 @@ extern "C" {
    * @param[in] target_relative_residual Array of target Fermilab residuals per shift
    * @param[in] milc_fatlink Fat-link field on the host
    * @param[in] milc_longlink Long-link field on the host
-   * @param[in] source Right-hand side source field
+   * @param[in] source Right-hand side source field (NULL with inv_args.use_resident_source)
    * @param[out] solutionArray Array of solution spinor fields (with inv_args.compute_action
    *                           QUDA_COMPUTE_ACTION_RATIONAL_SUM, see
    *                           QudaInvertArgs_t::compute_action)

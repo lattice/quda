@@ -224,13 +224,15 @@ extern "C" {
     /** Residuals in the partial faction expansion */
     double residue[QUDA_MAX_MULTI_SHIFT];
 
+    /** The constant term of the partial fraction expansion, with QUDA_COMPUTE_ACTION_RATIONAL_SUM */
+    double residue_constant;
+
     /** Whether we should evaluate the action after the linear solver: QUDA_COMPUTE_ACTION_NO, or
         QUDA_COMPUTE_ACTION_BILINEAR, the bilinear action below, or, multi-shift solver only,
-        QUDA_COMPUTE_ACTION_RATIONAL_SUM, the parts of the squared norm of the rational function
-        r(A) b = residue_0 b + s, s = sum_k residue[k] * (A + offset[k])^{-1} b, whose constant residue_0 the
-        caller applies: action[0] = |s|^2 and action[1] = Re(b^\dagger s), so |r(A) b|^2 =
-        residue_0^2 |b|^2 + 2 residue_0 action[1] + action[0].  The solutions are then not returned: if the
-        first solution pointer is not null s is returned there, and the others are not read.  Staggered mass
+        QUDA_COMPUTE_ACTION_RATIONAL_SUM, the rational function
+        r(A) b = residue_constant b + sum_k residue[k] * (A + offset[k])^{-1} b, with action[0] = |r(A) b|^2
+        and action[1] = Re(b^\dagger r(A) b).  The solutions are then not returned: if the first solution
+        pointer is not null r(A) b is returned there, and the others are not read.  Staggered mass
         normalization only, and not with make_resident_solution. */
     QudaComputeAction compute_action;
 
@@ -438,6 +440,17 @@ extern "C" {
 
     /** Whether to use the resident solution vector(s) */
     int use_resident_solution;
+
+    /** Multi-shift solver: whether to keep a source resident, as resident source resident_source_index:
+        with QUDA_COMPUTE_ACTION_RATIONAL_SUM the rational function r(A) b, otherwise the source b itself */
+    int make_resident_source;
+
+    /** Multi-shift solver: whether the source is resident source resident_source_index, in place of the
+        host source, which is then not read */
+    int use_resident_source;
+
+    /** The resident source made or used, with make_resident_source or use_resident_source */
+    int resident_source_index;
 
     /** Whether to use the solution vector to augment the chronological basis */
     int chrono_make_resident;
@@ -1279,8 +1292,8 @@ extern "C" {
   /**
    * Solve for multiple shifts (e.g., masses).
    * @param _hp_x    Array of solution spinor fields (with QUDA_COMPUTE_ACTION_RATIONAL_SUM, only the first is
-   *                 written, with the rational function sum, and only if it is not null)
-   * @param _hp_b    Source spinor fields
+   *                 written, with the rational function, and only if it is not null)
+   * @param _hp_b    Source spinor fields (not read, and may be null, with use_resident_source)
    * @param param  Contains all metadata regarding host and device
    *               storage and solver parameters
    */

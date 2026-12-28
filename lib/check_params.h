@@ -506,6 +506,11 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(compute_action, QUDA_COMPUTE_ACTION_INVALID);
   P(compute_true_res, INVALID_INT);
 #endif
+#ifdef INIT_PARAM
+  P(residue_constant, 0.0);
+#else
+  if (param->compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM) P(residue_constant, INVALID_DOUBLE);
+#endif
 #ifdef CHECK_PARAM
   if (param->compute_action != QUDA_COMPUTE_ACTION_NO && param->compute_action != QUDA_COMPUTE_ACTION_BILINEAR
       && param->compute_action != QUDA_COMPUTE_ACTION_RATIONAL_SUM)
@@ -746,10 +751,16 @@ void printQudaInvertParam(QudaInvertParam *param) {
   P(use_resident_solution, 0);
   P(make_resident_solution, 0);
   P(append_resident_solution, 0);
+  P(make_resident_source, 0);
+  P(use_resident_source, 0);
+  P(resident_source_index, 0);
 #else
   P(use_resident_solution, INVALID_INT);
   P(make_resident_solution, INVALID_INT);
   P(append_resident_solution, INVALID_INT);
+  P(make_resident_source, INVALID_INT);
+  P(use_resident_source, INVALID_INT);
+  if (param->make_resident_source || param->use_resident_source) P(resident_source_index, INVALID_INT);
 #endif
 
 

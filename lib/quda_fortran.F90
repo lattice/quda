@@ -164,6 +164,9 @@ module quda_fortran
      ! Residuals in the partial faction expansion
      real(8), dimension(QUDA_MAX_MULTI_SHIFT) :: residue
 
+     ! The constant term of the partial fraction expansion, with QUDA_COMPUTE_ACTION_RATIONAL_SUM
+     real(8) :: residue_constant
+
      ! Whether we should evaluate the action after the linear solve
      QudaComputeAction :: compute_action
 
@@ -337,6 +340,10 @@ module quda_fortran
      integer(4)::append_resident_solution ! With make_resident_solution, whether a multi-shift solve appends
                                           ! its solution vector(s) to those already resident (default 0: replace)
      integer(4)::use_resident_solution  ! Whether to use the resident solution vector(s)
+     integer(4)::make_resident_source   ! Multi-shift: whether to keep r(A) b (QUDA_COMPUTE_ACTION_RATIONAL_SUM),
+                                        ! or else the source, as resident source resident_source_index
+     integer(4)::use_resident_source    ! Multi-shift: whether the source is resident source resident_source_index
+     integer(4)::resident_source_index  ! The resident source made or used
 
      ! Whether to use the solution vector to augment the chronological forecast
      integer(4)::chrono_make_resident

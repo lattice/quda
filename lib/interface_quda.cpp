@@ -203,6 +203,21 @@ namespace quda
    */
   std::vector<double> solutionResidentNaikEpsilon;
 
+  /**
+     The resident sources of the multi-shift solver, indexed by resident_source_index, made with
+     make_resident_source and used with use_resident_source
+   */
+  static std::vector<ColorSpinorField> sourceResident;
+
+  /**
+     @brief Keep a copy of a field as resident source index
+   */
+  static void makeResidentSource(int index, const ColorSpinorField &v)
+  {
+    if (index >= static_cast<int>(sourceResident.size())) sourceResident.resize(index + 1);
+    sourceResident[index] = ColorSpinorField(v);
+  }
+
 }
 
 // Mapped memory buffer used to hold unitarization failures
@@ -1801,6 +1816,7 @@ void endQuda(void)
 
     solutionResident.clear();
     solutionResidentNaikEpsilon.clear();
+    sourceResident.clear();
     dropResidentMom();
     momResidentSaved = GaugeField();
     mom_resident_saved = false;
@@ -4120,6 +4136,16 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   }
   const int n_host = !rational ? param->num_offset : (hp_x[0] ? 1 : 0);
 
+  // the source may be a resident one, in place of the host source, and the source, or with
+  // QUDA_COMPUTE_ACTION_RATIONAL_SUM the rational function, may be kept as one
+  const bool use_resident_source = param->use_resident_source;
+  if ((use_resident_source || param->make_resident_source) && param->resident_source_index < 0)
+    errorQuda("Invalid resident_source_index %d", param->resident_source_index);
+  if (use_resident_source
+      && (param->resident_source_index >= static_cast<int>(sourceResident.size())
+          || sourceResident[param->resident_source_index].empty()))
+    errorQuda("Resident source %d not present", param->resident_source_index);
+
   // Copies of links with solve lifetime that this solve creates are freed when it returns.  The multi-shift solve
   // reads the refinement-sloppy links only in the sequential refinement after it, so their copies are left for that
   // to create, if it is reached.  Other solvers may use all their precisions at once, so this is done only here.
@@ -4219,7 +4245,7 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   // then be used as 'instructions' to create the actual
   // ColorSpinorField
   ColorSpinorParam cpuParam(hp_b, *param, X, pc_solution, param->input_location);
-  ColorSpinorField h_b(cpuParam);
+  ColorSpinorField h_b = use_resident_source ? ColorSpinorField() : ColorSpinorField(cpuParam);
 
   std::vector<ColorSpinorField> h_x;
   h_x.resize(n_host);
@@ -4232,10 +4258,22 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
 
   // Now I need a colorSpinorParam for the device
   ColorSpinorParam cudaParam(cpuParam, *param, QUDA_CUDA_FIELD_LOCATION);
-  // This setting will download a host vector
-  cudaParam.create = QUDA_COPY_FIELD_CREATE;
-  cudaParam.field = &h_b;
-  ColorSpinorField b(cudaParam); // Creates b and downloads h_b to it
+  ColorSpinorField b;
+  if (use_resident_source) {
+    // copy the resident source, converting its precision if needed
+    const auto &s = sourceResident[param->resident_source_index];
+    cudaParam.create = QUDA_NULL_FIELD_CREATE;
+    b = ColorSpinorField(cudaParam);
+    if (s.SiteSubset() != b.SiteSubset() || s.Volume() != b.Volume())
+      errorQuda("Resident source %d does not match the solve", param->resident_source_index);
+    blas::copy(b, s);
+  } else {
+    // This setting will download a host vector
+    cudaParam.create = QUDA_COPY_FIELD_CREATE;
+    cudaParam.field = &h_b;
+    b = ColorSpinorField(cudaParam); // Creates b and downloads h_b to it
+  }
+  if (param->make_resident_source && !rational) makeResidentSource(param->resident_source_index, b);
 
   // Create the solution fields filled with zero
   cudaParam.create = QUDA_ZERO_FIELD_CREATE;
@@ -4455,15 +4493,18 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   }
 
   if (rational) {
-    // s = sum_k residue[k] x[k], formed in place of the first solution, which is not resident
+    // r(A) b = residue_constant b + sum_k residue[k] x[k], formed in place of the first solution, which is not
+    // resident.  b was normalized with the source; with mass normalization the staggered source is not mass
+    // rescaled
+    const real_t b_scale = param->solver_normalization == QUDA_SOURCE_NORMALIZATION ? quda::sqrt(nb) : real_t(1.0);
     blas::ax(param->residue[0], x[0]);
     for (int i = 1; i < param->num_offset; i++) blas::axpy(param->residue[i], x[i], x[0]);
-    // b was normalized with the source; with mass normalization the staggered source is not mass rescaled
-    const real_t b_scale = param->solver_normalization == QUDA_SOURCE_NORMALIZATION ? quda::sqrt(nb) : real_t(1.0);
+    if (param->residue_constant != 0.0) blas::axpy(param->residue_constant * b_scale, b, x[0]);
     param->action[0] = static_cast<double>(blas::norm2(x[0]));
     param->action[1] = static_cast<double>(b_scale * blas::reDotProduct(b, x[0]));
-    logQuda(QUDA_VERBOSE, "Rational function sum: |s|^2 = %.16e, Re(b^dagger s) = %.16e\n", param->action[0],
-            param->action[1]);
+    logQuda(QUDA_VERBOSE, "Rational function: |r(A) b|^2 = %.16e, Re(b^dagger r(A) b) = %.16e\n",
+            param->action[0], param->action[1]);
+    if (param->make_resident_source) makeResidentSource(param->resident_source_index, x[0]);
     if (n_host) h_x[0] = x[0];
   }
 

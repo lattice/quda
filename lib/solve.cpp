@@ -130,6 +130,8 @@ namespace quda
   {
     if (param.compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM)
       errorQuda("QUDA_COMPUTE_ACTION_RATIONAL_SUM is supported by the multi-shift solver only");
+    if (param.make_resident_source || param.use_resident_source)
+      errorQuda("Resident sources are supported by the multi-shift solver only");
 
     getProfile().TPSTART(QUDA_PROFILE_PREAMBLE);
 

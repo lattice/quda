@@ -1489,7 +1489,8 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
 
   void **sln_pointer = (void **)safe_malloc(num_offsets * sizeof(void *));
   int quark_offset = getColorVectorOffset(local_parity, false, localDim) * host_precision;
-  void* src_pointer = static_cast<char*>(source) + quark_offset;
+  void *src_pointer = source ? static_cast<char *>(source) + quark_offset : nullptr;
+  if (!src_pointer && !inv_args.use_resident_source) errorQuda("Null source without use_resident_source");
 
   // with QUDA_COMPUTE_ACTION_RATIONAL_SUM only the rational function sum is returned, in the first solution if one
   // is given
@@ -1505,7 +1506,11 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
     if (!inv_args.residue || !inv_args.action) errorQuda("compute_action requires residue and action");
     invertParam.compute_action = inv_args.compute_action;
     for (int i = 0; i < num_offsets; ++i) invertParam.residue[i] = inv_args.residue[i];
+    invertParam.residue_constant = inv_args.residue_constant;
   }
+  invertParam.make_resident_source = inv_args.make_resident_source;
+  invertParam.use_resident_source = inv_args.use_resident_source;
+  invertParam.resident_source_index = inv_args.resident_source_index;
   invertMultiShiftQuda(sln_pointer, src_pointer, &invertParam);
   host_free(sln_pointer);
   if (inv_args.compute_action != QUDA_COMPUTE_ACTION_NO) {
