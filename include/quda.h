@@ -1292,7 +1292,8 @@ extern "C" {
   /**
    * Solve for multiple shifts (e.g., masses).
    * @param _hp_x    Array of solution spinor fields (with QUDA_COMPUTE_ACTION_RATIONAL_SUM, only the first is
-   *                 written, with the rational function, and only if it is not null)
+   *                 written, with the rational function, and only if it is not null; with
+   *                 make_resident_solution, none is written, and they may be null)
    * @param _hp_b    Source spinor fields (not read, and may be null, with use_resident_source)
    * @param param  Contains all metadata regarding host and device
    *               storage and solver parameters

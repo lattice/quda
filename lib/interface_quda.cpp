@@ -4134,7 +4134,8 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
         || param->mass_normalization != QUDA_MASS_NORMALIZATION)
       errorQuda("QUDA_COMPUTE_ACTION_RATIONAL_SUM requires a staggered operator with mass normalization");
   }
-  const int n_host = !rational ? param->num_offset : (hp_x[0] ? 1 : 0);
+  // solutions kept on the device are not returned, so they need no host fields, and hp_x may hold null
+  const int n_host = rational ? (hp_x[0] ? 1 : 0) : (param->make_resident_solution ? 0 : param->num_offset);
 
   // the source may be a resident one, in place of the host source, and the source, or with
   // QUDA_COMPUTE_ACTION_RATIONAL_SUM the rational function, may be kept as one

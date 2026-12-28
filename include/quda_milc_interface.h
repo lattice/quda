@@ -703,7 +703,8 @@ extern "C" {
    * @param[in] source Right-hand side source field (NULL with inv_args.use_resident_source)
    * @param[out] solutionArray Array of solution spinor fields (with inv_args.compute_action
    *                           QUDA_COMPUTE_ACTION_RATIONAL_SUM, see
-   *                           QudaInvertArgs_t::compute_action)
+   *                           QudaInvertArgs_t::compute_action; with inv_args.make_resident_solution,
+   *                           not written, and it or its elements may be NULL)
    * @param[in] final_residual Array of true residuals
    * @param[in] final_relative_residual Array of true Fermilab residuals
    * @param[in] num_iters Number of iterations taken
@@ -1004,7 +1005,8 @@ extern "C" {
    * even-parity solutions made resident by qudaMultishiftInvert with make_resident_solution, in the order
    * solved; their odd parity is filled with the Dslash, with the links of each solution's solve, and they
    * are released when the force returns
-   * @param[in,out] milc_momentum The momentum, updated in place or kept resident as for qudaHisqForce
+   * @param[in,out] milc_momentum The momentum, updated in place or kept resident as for qudaHisqForce;
+   * not used, and may be NULL, when the momentum is resident
    */
   void qudaHisqForceResident(int precision, int num_terms, int num_naik_terms, double dt, double **coeff,
                              void **quark_field, void *const milc_momentum);
@@ -1026,7 +1028,8 @@ extern "C" {
    * original links.
    * @param[in] v_link          Fat7 link variables.
    * @param[in] u_link          SU(3) think link variables.
-   * @param[in] milc_momentum        The momentum contribution from the quark action.
+   * @param[in] milc_momentum        The momentum contribution from the quark action; not used, and may
+   * be NULL, when the momentum is resident (see qudaMomLoad).
    */
   void qudaHisqForce(int precision,
                      int num_terms,

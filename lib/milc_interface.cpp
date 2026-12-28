@@ -461,6 +461,7 @@ void qudaHisqForce(int prec, int num_terms, int num_naik_terms, double dt, doubl
   // Use to specify the reconstruct for the HISQ force calculation
   getReconstruct(gParam.reconstruct, gParam.reconstruct_sloppy);
 
+  if (!milc_momentum && !quda::residentMomPresent()) errorQuda("Null momentum without a resident momentum");
   if (quda::residentMomPresent()) {
     gParam.use_resident_mom = true;
     gParam.make_resident_mom = true;
@@ -545,6 +546,7 @@ void qudaHisqForceResident(int prec, int num_terms, int num_naik_terms, double d
   // Use to specify the reconstruct for the HISQ force calculation
   getReconstruct(gParam.reconstruct, gParam.reconstruct_sloppy);
 
+  if (!milc_momentum && !quda::residentMomPresent()) errorQuda("Null momentum without a resident momentum");
   if (quda::residentMomPresent()) {
     gParam.use_resident_mom = true;
     gParam.make_resident_mom = true;
@@ -1496,7 +1498,10 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
   // is given
   const bool rational = inv_args.compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM;
   for (int i = 0; i < num_offsets; ++i) {
-    void *sln = rational ? (i == 0 && solutionArray ? solutionArray[0] : nullptr) : solutionArray[i];
+    void *sln = solutionArray && (!rational || i == 0) ? solutionArray[i] : nullptr;
+    // solutions kept on the device are not returned, so they need no host field
+    if (!sln && !rational && !inv_args.make_resident_solution)
+      errorQuda("Null solution %d without make_resident_solution", i);
     sln_pointer[i] = sln ? static_cast<char *>(sln) + quark_offset : nullptr;
   }
 
