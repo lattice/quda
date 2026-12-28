@@ -165,7 +165,7 @@ module quda_fortran
      real(8), dimension(QUDA_MAX_MULTI_SHIFT) :: residue
 
      ! Whether we should evaluate the action after the linear solve
-     integer(4) :: compute_action
+     QudaComputeAction :: compute_action
 
      ! Computed value of the bilinear action (complex valued)
      !   invert: \phi^\dagger A^{-1} \phi

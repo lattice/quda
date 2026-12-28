@@ -1220,7 +1220,7 @@ static void setInvertParams(QudaPrecision cpu_prec, QudaPrecision cuda_prec, Qud
   invertParam->maxiter_precondition = 2;
   invertParam->verbosity_precondition = QUDA_SILENT;
 
-  invertParam->compute_action = 0;
+  invertParam->compute_action = QUDA_COMPUTE_ACTION_NO;
 }
 
 
@@ -1491,12 +1491,27 @@ void qudaMultishiftInvert(int external_precision, int quda_precision, int num_of
   int quark_offset = getColorVectorOffset(local_parity, false, localDim) * host_precision;
   void* src_pointer = static_cast<char*>(source) + quark_offset;
 
-  for (int i = 0; i < num_offsets; ++i) sln_pointer[i] = static_cast<char *>(solutionArray[i]) + quark_offset;
+  // with QUDA_COMPUTE_ACTION_RATIONAL_SUM only the rational function sum is returned, in the first solution if one
+  // is given
+  const bool rational = inv_args.compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM;
+  for (int i = 0; i < num_offsets; ++i) {
+    void *sln = rational ? (i == 0 && solutionArray ? solutionArray[0] : nullptr) : solutionArray[i];
+    sln_pointer[i] = sln ? static_cast<char *>(sln) + quark_offset : nullptr;
+  }
 
   invertParam.make_resident_solution = inv_args.make_resident_solution;
   invertParam.append_resident_solution = inv_args.append_resident_solution;
+  if (inv_args.compute_action != QUDA_COMPUTE_ACTION_NO) {
+    if (!inv_args.residue || !inv_args.action) errorQuda("compute_action requires residue and action");
+    invertParam.compute_action = inv_args.compute_action;
+    for (int i = 0; i < num_offsets; ++i) invertParam.residue[i] = inv_args.residue[i];
+  }
   invertMultiShiftQuda(sln_pointer, src_pointer, &invertParam);
   host_free(sln_pointer);
+  if (inv_args.compute_action != QUDA_COMPUTE_ACTION_NO) {
+    inv_args.action[0] = invertParam.action[0];
+    inv_args.action[1] = invertParam.action[1];
+  }
 
   // return the number of iterations taken by the inverter
   *num_iters = invertParam.iter;
@@ -2855,7 +2870,7 @@ void setInvertParam(QudaInvertParam &invertParam, QudaInvertArgs_t &inv_args,
   invertParam.clover_cuda_prec_precondition = device_precision_sloppy;
   invertParam.clover_order                  = QUDA_PACKED_CLOVER_ORDER;
 
-  invertParam.compute_action = 0;
+  invertParam.compute_action = QUDA_COMPUTE_ACTION_NO;
 }
 
 

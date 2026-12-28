@@ -1369,7 +1369,8 @@ static void *openQCD_qudaSolverReadIn(int id)
       param->tol_hq_offset[i] = kv.get<double>(section, sub_key, param->tol_hq_offset[i]);
     }
 
-    param->compute_action = kv.get<int>(section, "compute_action", param->compute_action);
+    param->compute_action
+      = static_cast<QudaComputeAction>(kv.get<int>(section, "compute_action", param->compute_action));
 
     param->solution_type = kv.get<QudaSolutionType>(section, "solution_type", param->solution_type);
     param->solve_type = kv.get<QudaSolveType>(section, "solve_type", param->solve_type);

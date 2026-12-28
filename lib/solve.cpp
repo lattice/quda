@@ -128,6 +128,9 @@ namespace quda
   void solve(cvector_ref<ColorSpinorField> &x, cvector_ref<ColorSpinorField> &b, Dirac &dirac, Dirac &diracSloppy,
              Dirac &diracPre, Dirac &diracEig, QudaInvertParam &param)
   {
+    if (param.compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM)
+      errorQuda("QUDA_COMPUTE_ACTION_RATIONAL_SUM is supported by the multi-shift solver only");
+
     getProfile().TPSTART(QUDA_PROFILE_PREAMBLE);
 
     bool mat_solution = (param.solution_type == QUDA_MAT_SOLUTION) || (param.solution_type == QUDA_MATPC_SOLUTION);
@@ -308,7 +311,7 @@ namespace quda
       for (auto i = 0u; i < x.size(); i++) printfQuda("Reconstructed Solution = %g\n", x_norm[i]);
     }
 
-    if (param.compute_action) {
+    if (param.compute_action == QUDA_COMPUTE_ACTION_BILINEAR) {
       auto action = blas::cDotProduct(b, x);
       param.action[0] = static_cast<std::remove_cvref_t<decltype(param.action[0])>>(action[0].real());
       param.action[1] = static_cast<std::remove_cvref_t<decltype(param.action[1])>>(action[0].imag());

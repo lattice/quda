@@ -56,6 +56,14 @@ extern "C" {
                         HISQ fermions since the tadpole factor is
                         baked into the links during their construction */
     double naik_epsilon; /** Naik epsilon parameter (HISQ fermions only).*/
+    QudaComputeAction compute_action; /** qudaMultishiftInvert only: evaluate the action from the solutions, as
+                             QudaInvertParam::compute_action, with residue and action below (default
+                             QUDA_COMPUTE_ACTION_NO).  With QUDA_COMPUTE_ACTION_RATIONAL_SUM only the rational
+                             function sum s = sum_k residue[k] (A + offset[k])^{-1} b
+                             is returned, in solutionArray[0] if solutionArray and it are not null, and
+                             action[0] = |s|^2, action[1] = Re(b^dagger s) */
+    const double *residue; /** With compute_action: the residue of each offset */
+    double *action;        /** With compute_action: where the two action values are returned */
   } QudaInvertArgs_t;
 
   /**
@@ -687,7 +695,9 @@ extern "C" {
    * @param[in] milc_fatlink Fat-link field on the host
    * @param[in] milc_longlink Long-link field on the host
    * @param[in] source Right-hand side source field
-   * @param[out] solutionArray Array of solution spinor fields
+   * @param[out] solutionArray Array of solution spinor fields (with inv_args.compute_action
+   *                           QUDA_COMPUTE_ACTION_RATIONAL_SUM, see
+   *                           QudaInvertArgs_t::compute_action)
    * @param[in] final_residual Array of true residuals
    * @param[in] final_relative_residual Array of true Fermilab residuals
    * @param[in] num_iters Number of iterations taken

@@ -454,6 +454,13 @@ typedef enum QudaUseInitGuess_s {
   QUDA_USE_INIT_GUESS_INVALID = QUDA_INVALID_ENUM
 } QudaUseInitGuess;
 
+typedef enum QudaComputeAction_s {
+  QUDA_COMPUTE_ACTION_NO = 0,           // no action is computed
+  QUDA_COMPUTE_ACTION_BILINEAR = 1,     // the bilinear action b^dagger r(A) b
+  QUDA_COMPUTE_ACTION_RATIONAL_SUM = 2, // multi-shift only: the sum over the poles of the rational function
+  QUDA_COMPUTE_ACTION_INVALID = QUDA_INVALID_ENUM
+} QudaComputeAction;
+
 typedef enum QudaDeflatedGuess_s {
   QUDA_DEFLATED_GUESS_NO,
   QUDA_DEFLATED_GUESS_YES,

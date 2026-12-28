@@ -224,12 +224,20 @@ extern "C" {
     /** Residuals in the partial faction expansion */
     double residue[QUDA_MAX_MULTI_SHIFT];
 
-    /** Whether we should evaluate the action after the linear solver*/
-    int compute_action;
+    /** Whether we should evaluate the action after the linear solver: QUDA_COMPUTE_ACTION_NO, or
+        QUDA_COMPUTE_ACTION_BILINEAR, the bilinear action below, or, multi-shift solver only,
+        QUDA_COMPUTE_ACTION_RATIONAL_SUM, the parts of the squared norm of the rational function
+        r(A) b = residue_0 b + s, s = sum_k residue[k] * (A + offset[k])^{-1} b, whose constant residue_0 the
+        caller applies: action[0] = |s|^2 and action[1] = Re(b^\dagger s), so |r(A) b|^2 =
+        residue_0^2 |b|^2 + 2 residue_0 action[1] + action[0].  The solutions are then not returned: if the
+        first solution pointer is not null s is returned there, and the others are not read.  Staggered mass
+        normalization only, and not with make_resident_solution. */
+    QudaComputeAction compute_action;
 
-    /** Computed value of the bilinear action (complex-valued)
+    /** Computed value of the bilinear action (complex-valued), with QUDA_COMPUTE_ACTION_BILINEAR
 	invert: \phi^\dagger A^{-1} \phi
-	multishift: \phi^\dagger r(x) \phi = \phi^\dagger (sum_k residue[k] * (A + offset[k])^{-1} ) \phi */
+	multishift: \phi^\dagger r(x) \phi = \phi^\dagger (sum_k residue[k] * (A + offset[k])^{-1} ) \phi
+        With QUDA_COMPUTE_ACTION_RATIONAL_SUM, see compute_action */
     double action[2];
 
     QudaSolutionType solution_type;  /**< Type of system to solve */
@@ -1270,7 +1278,8 @@ extern "C" {
 
   /**
    * Solve for multiple shifts (e.g., masses).
-   * @param _hp_x    Array of solution spinor fields
+   * @param _hp_x    Array of solution spinor fields (with QUDA_COMPUTE_ACTION_RATIONAL_SUM, only the first is
+   *                 written, with the rational function sum, and only if it is not null)
    * @param _hp_b    Source spinor fields
    * @param param  Contains all metadata regarding host and device
    *               storage and solver parameters

@@ -4109,6 +4109,17 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
 
   checkInvertParam(param, hp_x[0], hp_b);
 
+  // with QUDA_COMPUTE_ACTION_RATIONAL_SUM the rational function sum, not the solutions, is returned, in the first host field if given
+  const bool rational = param->compute_action == QUDA_COMPUTE_ACTION_RATIONAL_SUM;
+  if (rational) {
+    if (param->make_resident_solution)
+      errorQuda("QUDA_COMPUTE_ACTION_RATIONAL_SUM cannot be combined with make_resident_solution");
+    if (!(param->dslash_type == QUDA_ASQTAD_DSLASH || param->dslash_type == QUDA_STAGGERED_DSLASH)
+        || param->mass_normalization != QUDA_MASS_NORMALIZATION)
+      errorQuda("QUDA_COMPUTE_ACTION_RATIONAL_SUM requires a staggered operator with mass normalization");
+  }
+  const int n_host = !rational ? param->num_offset : (hp_x[0] ? 1 : 0);
+
   // Copies of links with solve lifetime that this solve creates are freed when it returns.  The multi-shift solve
   // reads the refinement-sloppy links only in the sequential refinement after it, so their copies are left for that
   // to create, if it is reached.  Other solvers may use all their precisions at once, so this is done only here.
@@ -4211,10 +4222,10 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   ColorSpinorField h_b(cpuParam);
 
   std::vector<ColorSpinorField> h_x;
-  h_x.resize(param->num_offset);
+  h_x.resize(n_host);
 
   cpuParam.location = param->output_location;
-  for(int i=0; i < param->num_offset; i++) {
+  for (int i = 0; i < n_host; i++) {
     cpuParam.v = hp_x[i];
     h_x[i] = ColorSpinorField(cpuParam);
   }
@@ -4427,7 +4438,7 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   // restore shifts
   for (int i = 0; i < param->num_offset; i++) param->offset[i] = unscaled_shifts[i];
 
-  if (param->compute_action) {
+  if (param->compute_action == QUDA_COMPUTE_ACTION_BILINEAR) {
     complex_t action(0);
     for (int i = 0; i < param->num_offset; i++) action += real_t(param->residue[i]) * blas::cDotProduct(b, x[i]);
     param->action[0] = static_cast<double>(action.real());
@@ -4440,7 +4451,20 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     }
 
     logQuda(QUDA_VERBOSE, "Solution %d = %g\n", i, blas::norm2(x[i]));
-    if (!param->make_resident_solution) h_x[i] = x[i];
+    if (!param->make_resident_solution && !rational) h_x[i] = x[i];
+  }
+
+  if (rational) {
+    // s = sum_k residue[k] x[k], formed in place of the first solution, which is not resident
+    blas::ax(param->residue[0], x[0]);
+    for (int i = 1; i < param->num_offset; i++) blas::axpy(param->residue[i], x[i], x[0]);
+    // b was normalized with the source; with mass normalization the staggered source is not mass rescaled
+    const real_t b_scale = param->solver_normalization == QUDA_SOURCE_NORMALIZATION ? quda::sqrt(nb) : real_t(1.0);
+    param->action[0] = static_cast<double>(blas::norm2(x[0]));
+    param->action[1] = static_cast<double>(b_scale * blas::reDotProduct(b, x[0]));
+    logQuda(QUDA_VERBOSE, "Rational function sum: |s|^2 = %.16e, Re(b^dagger s) = %.16e\n", param->action[0],
+            param->action[1]);
+    if (n_host) h_x[0] = x[0];
   }
 
   profileMulti.TPSTART(QUDA_PROFILE_EPILOGUE);

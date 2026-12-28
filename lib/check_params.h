@@ -500,11 +500,16 @@ void printQudaInvertParam(QudaInvertParam *param) {
 #endif
 
 #ifdef INIT_PARAM
-  P(compute_action, 0);
+  P(compute_action, QUDA_COMPUTE_ACTION_NO);
   P(compute_true_res, 1);
 #else
-  P(compute_action, INVALID_INT);
+  P(compute_action, QUDA_COMPUTE_ACTION_INVALID);
   P(compute_true_res, INVALID_INT);
+#endif
+#ifdef CHECK_PARAM
+  if (param->compute_action != QUDA_COMPUTE_ACTION_NO && param->compute_action != QUDA_COMPUTE_ACTION_BILINEAR
+      && param->compute_action != QUDA_COMPUTE_ACTION_RATIONAL_SUM)
+    errorQuda("Invalid compute_action %d", param->compute_action);
 #endif
 
   if (param->num_offset > 0) {
@@ -518,7 +523,7 @@ void printQudaInvertParam(QudaInvertParam *param) {
       P(true_res_offset[i], INVALID_DOUBLE);
       P(iter_res_offset[i], INVALID_DOUBLE);
 #endif
-      if (param->compute_action) P(residue[i], INVALID_DOUBLE);
+      if (param->compute_action != QUDA_COMPUTE_ACTION_NO) P(residue[i], INVALID_DOUBLE);
     }
 #ifndef CHECK_PARAM
     P(action[0], INVALID_DOUBLE);
