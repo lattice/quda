@@ -14,7 +14,7 @@ namespace quda
                                 const double fat7_coeff[6], int num_terms, int num_naik_terms,
                                 const std::vector<std::array<double, 2>> &coeff, QudaReconstructType link_recon,
                                 const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link,
-                                const std::function<void()> &quarks_done)
+                                const std::function<void(int, int)> &release_quarks)
     {
       if (coeff.size() != static_cast<size_t>(num_terms + num_naik_terms))
         errorQuda("Expected %d coefficients, got %lu", num_terms + num_naik_terms, coeff.size());
@@ -118,6 +118,9 @@ namespace quda
           oprod_terms(oprod, 0, 0, num_terms);
         }
 
+        // the fields with no Naik term are not needed again: release them before link_force is allocated
+        if (release_quarks) release_quarks(0, num_terms - num_naik_terms);
+
         { // naik terms
           link_force = GaugeField(exParam);
           link_force.copy(smeared_force, level2_coeff[0]);
@@ -128,7 +131,7 @@ namespace quda
       }
 
       // the quark fields are not needed past the outer products
-      if (quarks_done) quarks_done();
+      if (release_quarks) release_quarks(num_terms - num_naik_terms, num_naik_terms);
 
       // Parameters of the device fields the links are loaded into
       auto linkParam = [&](QudaReconstructType recon) {

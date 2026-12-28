@@ -5611,11 +5611,16 @@ void computeHISQForceResidentQuda(void *const milc_momentum, double dt, const Qu
     return GaugeField();
   };
 
+  // free the resident quark fields as soon as the force is done with them
+  auto release_quarks = [&quark](int first, int n) {
+    for (int i = first; i < first + n && i < static_cast<int>(quark.size()); i++) quark[i] = ColorSpinorField();
+  };
+
   auto force = fermion_force::computeHisqForce(hisqForceParam(*gParam), coeffs->level2_coeff, coeffs->fat7_coeff,
                                                num_terms, num_naik_terms,
                                                hisqForceCoeffs(coeff, num_terms, num_naik_terms), gParam->reconstruct,
                                                resident_quarks ? hisqForceDeviceQuarks(quark) : hisqForceHostQuarks(fermion),
-                                               load_link, [&quark]() { quark.clear(); });
+                                               load_link, release_quarks);
 
   updateHisqMomentum(milc_momentum, dt, force, *gParam);
 }

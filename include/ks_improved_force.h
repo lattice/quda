@@ -103,15 +103,16 @@ namespace quda {
        @param[in] load_quark Loader for the quark fields, called for each term in order
        @param[in] load_link Loader for the links, called once each in the order W, V, U, each only
        once the previous link is released
-       @param[in] quarks_done Called, if given, once the force has loaded and used every quark field, so
-       the caller can release the fields before the rest of the force
+       @param[in] release_quarks Called, if given, with the first and number of a range of quark fields
+       that the force will not load again, so the caller can release them early: the fields with no
+       Naik term once the regular terms are done, then the rest once the Naik terms are done
        @return The force
     */
     GaugeField computeHisqForce(const GaugeFieldParam &param, const double level2_coeff[6],
                                 const double fat7_coeff[6], int num_terms, int num_naik_terms,
                                 const std::vector<std::array<double, 2>> &coeff, QudaReconstructType link_recon,
                                 const HisqForceQuarkLoader &load_quark, const HisqForceLinkLoader &load_link,
-                                const std::function<void()> &quarks_done = {});
+                                const std::function<void(int, int)> &release_quarks = {});
 
  } // namespace fermion_force
 }  // namespace quda
