@@ -123,10 +123,11 @@ namespace quda
 
   /**
      @brief Interior thread index -> checkerboard site index.  With arg.slab = 0 this is the identity (lexicographic
-     order, t slowest).  Otherwise each time slice is cut into slabs of arg.slab checkerboard sites (whole z-layers, so
-     a slab is a contiguous index range) and each slab is swept through all t before the next one.  This shortens the
-     reuse distance of the t-neighbour spinor reads so that they hit in L2 when many sources or a long fifth dimension
-     are in flight.  For 5-d fields the remap acts on the 4-d part of the index.  Every block maps to a contiguous range
+     order, t slowest).  Otherwise the z dimension is cut into slabs of nz z-layers (arg.slab checkerboard sites each,
+     a contiguous index range), and each slab is swept through all t before the next one: the lexicographic order
+     (x, y, z, t, s), x fastest, becomes (x, y, z % nz, t, z / nz, s).  This shortens the reuse distance of the
+     t-neighbour spinor reads so that they hit in L2 when many sources or a long fifth dimension are in flight.  For
+     5-d fields the remap acts on the 4-d part of the index (s stays slowest).  Every block maps to a contiguous range
      provided arg.slab is a multiple of the block size, which the tuner enforces (required by TMA prefetch).
      @param[in] idx Interior thread index (< arg.threads)
      @param[in] arg Dslash argument struct
