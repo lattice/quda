@@ -277,13 +277,38 @@ namespace quda
   */
   void comm_create_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, void *local);
 
+#ifdef MNNVL_COMMS
+  // Values 0x00 through 0x0F designate individual uGPUs. MLOPart uses the two special values.
+  enum QudaBufferLocalization : uint8_t {
+    QUDA_LOCALIZE_UGPU0 = 0x00,
+    QUDA_LOCALIZE_UGPU1 = 0x01,
+    QUDA_LOCALIZE_NONE = 0xF0,
+    QUDA_LOCALIZE_DEFAULT = 0xFF
+  };
+
+  void comm_init_buffer_localization();
+
+  /**
+     @brief Whether VMM communication buffers are shared with CUDA Fabric handles (the
+     default) or with POSIX file descriptors. Controlled by QUDA_ENABLE_FABRIC_HANDLES
+     (default 1). Fabric handles allow peers on other nodes but need fabric support on the system; file
+     descriptors need no fabric support but restrict peer-to-peer links to ranks on the same node.
+  */
+  bool comm_fabric_handles_enabled();
+  QudaBufferLocalization comm_localize_p2p_buffers();
+  QudaBufferLocalization comm_localize_gdr_buffers();
+  bool comm_buffer_requires_rdma_capability(QudaBufferLocalization localization);
+
   /**
      @brief Allocate local Fabric memory and map peer-to-peer neighbors
      @param[out] remote Array of remote pointers; null for inaccessible links
      @param[in] bytes Local allocation size in bytes
+     @param[in] localization Placement of the local allocation
      @return Local memory pointer
   */
-  void *comm_create_local_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, size_t bytes);
+  void *comm_create_local_neighbor_memory(array_2d<void *, QUDA_MAX_DIM, 2> &remote, size_t bytes,
+                                          QudaBufferLocalization localization);
+#endif
 
   /**
      @brief Deallocate the remote addresses to logically neighboring

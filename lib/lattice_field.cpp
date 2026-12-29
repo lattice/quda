@@ -279,27 +279,11 @@ namespace quda {
     // only allocate if not already allocated or buffer required is bigger than previously
     if ( !initGhostFaceBuffer || ghost_bytes > ghostFaceBytes) {
 
-      if (initGhostFaceBuffer) {
-        if (ghostFaceBytes) {
-          // remove potential for inter-process race conditions
-          // ensures that all outstanding communication is complete
-          // before we free any comms buffers
-          qudaDeviceSynchronize();
-          comm_barrier();
-          // Tear down any existing IPC comms before freeing the ghost
-          // buffers.  Otherwise a peer rank can still hold an
-          // hipIpcOpenMemHandle mapping of a buffer we are about to
-          // hipFree, and a subsequent hipMalloc that lands at the same
-          // virtual address can then fail hipIpcGetMemHandle with
-          // hipErrorInvalidValue.
-          destroyIPCComms();
-          for (int b=0; b<2; b++) {
-            if (!use_mnnvl_vmm_comms()) device_comms_pinned_free(ghost_recv_buffer_d[b]);
-            device_comms_pinned_free(ghost_send_buffer_d[b]);
-            host_free(ghost_pinned_send_buffer_h[b]);
-            host_free(ghost_pinned_recv_buffer_h[b]);
-          }
-        }
+      if (initGhostFaceBuffer && ghostFaceBytes) {
+        // Finish outstanding communication before replacing the halo buffers.
+        qudaDeviceSynchronize();
+        comm_barrier();
+        freeGhostBuffer();
       }
 
       if (ghost_bytes > 0) {
@@ -315,6 +299,15 @@ namespace quda {
           ghost_send_buffer_d[b] = device_comms_pinned_malloc(ghost_bytes);
           // silence any false cuda-memcheck initcheck errors
           qudaMemset(ghost_send_buffer_d[b], 0, ghost_bytes);
+
+#ifdef MNNVL_COMMS
+          if (use_mnnvl_vmm_comms() && comm_gdr_enabled()) {
+            ghost_gdr_send_buffer_d[b] = device_gdr_malloc(ghost_bytes);
+            ghost_gdr_recv_buffer_d[b] = device_gdr_malloc(ghost_bytes);
+            qudaMemset(ghost_gdr_send_buffer_d[b], 0, ghost_bytes);
+            qudaMemset(ghost_gdr_recv_buffer_d[b], 0, ghost_bytes);
+          }
+#endif
 
           // pinned buffer used for sending
           ghost_pinned_send_buffer_h[b] = host_pinned_malloc(ghost_bytes);
@@ -340,6 +333,7 @@ namespace quda {
 
   void LatticeField::freeGhostBuffer(void)
   {
+    // Close peer mappings before returning the buffers to the allocator.
     destroyIPCComms();
 
     if (!initGhostFaceBuffer) return;
@@ -354,6 +348,11 @@ namespace quda {
       // free send buffer
       if (ghost_send_buffer_d[b]) device_comms_pinned_free(ghost_send_buffer_d[b]);
       ghost_send_buffer_d[b] = nullptr;
+
+      if (ghost_gdr_send_buffer_d[b]) device_comms_pinned_free(ghost_gdr_send_buffer_d[b]);
+      if (ghost_gdr_recv_buffer_d[b]) device_comms_pinned_free(ghost_gdr_recv_buffer_d[b]);
+      ghost_gdr_send_buffer_d[b] = nullptr;
+      ghost_gdr_recv_buffer_d[b] = nullptr;
 
       // free pinned send memory buffer
       if (ghost_pinned_recv_buffer_h[b]) host_free(ghost_pinned_recv_buffer_h[b]);
@@ -409,7 +408,7 @@ namespace quda {
       }   // loop over direction
     } // loop over dimension
 
-    bool gdr = comm_gdr_enabled(); // only allocate rdma buffers if GDR enabled
+    bool gdr = comm_gdr_enabled();
 
     // initialize the message handlers
     for (int i=0; i<nDimComms; i++) {
@@ -420,11 +419,17 @@ namespace quda {
         for (int b = 0; b < 2; ++b) {
           mh_send[b][i][dir] = comm_declare_send_relative(my_face_dim_dir_h[b][i][dir], i, hop, ghost_face_bytes[i]);
           mh_recv[b][i][dir] = comm_declare_receive_relative(from_face_dim_dir_h[b][i][dir], i, hop, ghost_face_bytes[i]);
-          mh_send_rdma[b][i][dir]
-            = gdr ? comm_declare_send_relative(my_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]) : nullptr;
-          mh_recv_rdma[b][i][dir] = gdr && from_face_dim_dir_d[b][i][dir] ?
-            comm_declare_receive_relative(from_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]) :
-            nullptr;
+          if (gdr) {
+            // Declare both transports even on P2P links, since the tuner can disable P2P.
+            void *send = ghost_gdr_send_buffer_d[b] ?
+              static_cast<char *>(ghost_gdr_send_buffer_d[b]) + ghost_offset[i][dir] :
+              my_face_dim_dir_d[b][i][dir];
+            void *recv = ghost_gdr_recv_buffer_d[b] ?
+              static_cast<char *>(ghost_gdr_recv_buffer_d[b]) + ghost_offset[i][dir] :
+              from_face_dim_dir_d[b][i][dir];
+            if (send) mh_send_rdma[b][i][dir] = comm_declare_send_relative(send, i, hop, ghost_face_bytes[i]);
+            if (recv) mh_recv_rdma[b][i][dir] = comm_declare_receive_relative(recv, i, hop, ghost_face_bytes[i]);
+          }
         }
       } // loop over b
 
@@ -519,7 +524,8 @@ namespace quda {
       if (ghostFaceBytes == 0) return;
       for (int b = 0; b < 2; b++) {
         // set remote send buffer to ghost receive buffers on neighboring processes
-        ghost_recv_buffer_d[b] = comm_create_local_neighbor_memory(ghost_remote_send_buffer_d[b], ghostFaceBytes);
+        ghost_recv_buffer_d[b] = comm_create_local_neighbor_memory(ghost_remote_send_buffer_d[b], ghostFaceBytes,
+                                                                   comm_localize_p2p_buffers());
         from_face_d[b] = ghost_recv_buffer_d[b];
       }
       comm_peer2peer_finalize_validation();
@@ -537,19 +543,6 @@ namespace quda {
       }   // loop over direction
     }     // loop over dimension
 
-    if (!comm_nvshmem_enabled() && comm_gdr_enabled()) {
-      for (int i = 0; i < nDimComms; i++) {
-        if (!commDimPartitioned(i)) continue;
-        for (int dir = 0; dir < 2; dir++) {
-          int hop = dir == 0 ? -1 : +1;
-          for (int b = 0; b < 2; ++b) {
-            if (mh_recv_rdma[b][i][dir]) comm_free(mh_recv_rdma[b][i][dir]);
-            mh_recv_rdma[b][i][dir]
-              = comm_declare_receive_relative(from_face_dim_dir_d[b][i][dir], i, hop, ghost_face_bytes[i]);
-          }
-        }
-      }
-    }
 #endif
 
     // zero the host-side signaling buffers
@@ -644,7 +637,19 @@ namespace quda {
 
   void *LatticeField::myFace_hd(int dir, int dim) const { return my_face_dim_dir_hd[bufferIndex][dim][dir]; }
 
-  void *LatticeField::myFace_d(int dir, int dim) const { return my_face_dim_dir_d[bufferIndex][dim][dir]; }
+  void *LatticeField::myFace_d(int dir, int dim) const
+  {
+    if (ghost_gdr_send_buffer_d[bufferIndex] && !comm_peer2peer_enabled(dir, dim))
+      return static_cast<char *>(ghost_gdr_send_buffer_d[bufferIndex]) + ghost_offset[dim][dir];
+    return my_face_dim_dir_d[bufferIndex][dim][dir];
+  }
+
+  void *LatticeField::recvFace_d(int dir, int dim) const
+  {
+    if (ghost_gdr_recv_buffer_d[bufferIndex] && !comm_peer2peer_enabled(dir, dim))
+      return static_cast<char *>(ghost_gdr_recv_buffer_d[bufferIndex]) + ghost_offset[dim][dir];
+    return from_face_dim_dir_d[bufferIndex][dim][dir];
+  }
 
   void *LatticeField::remoteFace_d(int dir, int dim) const { return ghost_remote_send_buffer_d[bufferIndex][dim][dir]; }
 

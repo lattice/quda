@@ -773,6 +773,12 @@ namespace quda
     }
   }
 
+  void *ColorSpinorField::GhostFace(int dim, int dir) const
+  {
+    if (bufferIndex < 2) return recvFace_d(dir, dim);
+    return static_cast<char *>(ghost_pinned_recv_buffer_hd[bufferIndex % 2]) + ghost_offset[dim][dir];
+  }
+
   /*
     Convert from 1-dimensional index to the n-dimensional spatial index.
     With full fields, we assume that the field is even-odd ordered.  The
@@ -1041,7 +1047,7 @@ namespace quda
         switch (location[2 * dim + dir]) {
 
         case Device: // pack to local device buffer
-          packBuffer[2 * dim + dir] = my_face_dim_dir_d[bufferIndex][dim][dir];
+          packBuffer[2 * dim + dir] = myFace_d(dir, dim);
           packBuffer[2 * QUDA_MAX_DIM + 2 * dim + dir] = nullptr;
           break;
         case Shmem:
@@ -1086,8 +1092,7 @@ namespace quda
                                    const qudaStream_t &stream) const
   {
     if (Location() == QUDA_CPU_FIELD_LOCATION) errorQuda("Host field not supported");
-    void *gpu_buf
-      = (dir == QUDA_BACKWARDS) ? my_face_dim_dir_d[bufferIndex][dim][0] : my_face_dim_dir_d[bufferIndex][dim][1];
+    void *gpu_buf = myFace_d(dir == QUDA_BACKWARDS ? 0 : 1, dim);
     qudaMemcpyAsync(ghost_spinor, gpu_buf, ghost_face_bytes[dim], qudaMemcpyDeviceToHost, stream);
   }
 
@@ -1095,11 +1100,8 @@ namespace quda
                                      const qudaStream_t &stream) const
   {
     if (Location() == QUDA_CPU_FIELD_LOCATION) errorQuda("Host field not supported");
-    const void *src = ghost_spinor;
-    auto offset = (dir == QUDA_BACKWARDS) ? ghost_offset[dim][0] : ghost_offset[dim][1];
-    void *ghost_dst = static_cast<char *>(ghost_recv_buffer_d[bufferIndex]) + offset;
-
-    qudaMemcpyAsync(ghost_dst, src, ghost_face_bytes[dim], qudaMemcpyHostToDevice, stream);
+    void *ghost_dst = recvFace_d(dir == QUDA_BACKWARDS ? 0 : 1, dim);
+    qudaMemcpyAsync(ghost_dst, ghost_spinor, ghost_face_bytes[dim], qudaMemcpyHostToDevice, stream);
   }
 
   void ColorSpinorField::gather(int dir, const qudaStream_t &stream) const
@@ -1361,11 +1363,11 @@ namespace quda
         void *send[4 * QUDA_MAX_DIM];
         for (int d = 0; d < nDimComms; d++) {
           for (int dir = 0; dir < 2; dir++) {
-            send[2 * d + dir] = pack_destination[2 * d + dir] == Host ? my_face_dim_dir_hd[bufferIndex][d][dir] :
-                                                                        my_face_dim_dir_d[bufferIndex][d][dir];
+            send[2 * d + dir]
+              = pack_destination[2 * d + dir] == Host ? my_face_dim_dir_hd[bufferIndex][d][dir] : myFace_d(dir, d);
             send[2 * QUDA_MAX_DIM + 2 * d + dir] = nullptr;
-            ghost_buf[2 * d + dir] = halo_location[2 * d + dir] == Host ? from_face_dim_dir_hd[bufferIndex][d][dir] :
-                                                                          from_face_dim_dir_d[bufferIndex][d][dir];
+            ghost_buf[2 * d + dir]
+              = halo_location[2 * d + dir] == Host ? from_face_dim_dir_hd[bufferIndex][d][dir] : recvFace_d(dir, d);
           }
 
           // if doing p2p, then we must pack to and load the halo from device memory
@@ -1406,21 +1408,23 @@ namespace quda
                 if (pack_destination[2 * i + 0] == Device && !comm_peer2peer_enabled(0, i)
                     && // fuse forwards and backwards if possible
                     pack_destination[2 * i + 1] == Device && !comm_peer2peer_enabled(1, i)) {
-                  qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][0], my_face_dim_dir_d[bufferIndex][i][0],
-                                  2 * ghost_face_bytes_aligned[i], qudaMemcpyDeviceToHost, device::get_default_stream());
+                  qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][0], myFace_d(0, i), 2 * ghost_face_bytes_aligned[i],
+                                  qudaMemcpyDeviceToHost, device::get_default_stream());
                 } else {
                   if (pack_destination[2 * i + 0] == Device && !comm_peer2peer_enabled(0, i))
-                    qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][0], my_face_dim_dir_d[bufferIndex][i][0],
-                                    ghost_face_bytes[i], qudaMemcpyDeviceToHost, device::get_default_stream());
+                    qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][0], myFace_d(0, i), ghost_face_bytes[i],
+                                    qudaMemcpyDeviceToHost, device::get_default_stream());
                   if (pack_destination[2 * i + 1] == Device && !comm_peer2peer_enabled(1, i))
-                    qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][1], my_face_dim_dir_d[bufferIndex][i][1],
-                                    ghost_face_bytes[i], qudaMemcpyDeviceToHost, device::get_default_stream());
+                    qudaMemcpyAsync(my_face_dim_dir_h[bufferIndex][i][1], myFace_d(1, i), ghost_face_bytes[i],
+                                    qudaMemcpyDeviceToHost, device::get_default_stream());
                 }
               }
             }
           } else if (total_bytes && !pack_host) {
-            qudaMemcpyAsync(my_face_h[bufferIndex], ghost_send_buffer_d[bufferIndex], total_bytes,
-                            qudaMemcpyDeviceToHost, device::get_default_stream());
+            auto *send = ghost_gdr_send_buffer_d[bufferIndex] ? ghost_gdr_send_buffer_d[bufferIndex] :
+                                                                ghost_send_buffer_d[bufferIndex];
+            qudaMemcpyAsync(my_face_h[bufferIndex], send, total_bytes, qudaMemcpyDeviceToHost,
+                            device::get_default_stream());
           }
         }
 
@@ -1475,21 +1479,23 @@ namespace quda
                 if (halo_location[2 * i + 0] == Device && !comm_peer2peer_enabled(0, i)
                     && // fuse forwards and backwards if possible
                     halo_location[2 * i + 1] == Device && !comm_peer2peer_enabled(1, i)) {
-                  qudaMemcpyAsync(from_face_dim_dir_d[bufferIndex][i][0], from_face_dim_dir_h[bufferIndex][i][0],
+                  qudaMemcpyAsync(recvFace_d(0, i), from_face_dim_dir_h[bufferIndex][i][0],
                                   2 * ghost_face_bytes_aligned[i], qudaMemcpyHostToDevice, device::get_default_stream());
                 } else {
                   if (halo_location[2 * i + 0] == Device && !comm_peer2peer_enabled(0, i))
-                    qudaMemcpyAsync(from_face_dim_dir_d[bufferIndex][i][0], from_face_dim_dir_h[bufferIndex][i][0],
-                                    ghost_face_bytes[i], qudaMemcpyHostToDevice, device::get_default_stream());
+                    qudaMemcpyAsync(recvFace_d(0, i), from_face_dim_dir_h[bufferIndex][i][0], ghost_face_bytes[i],
+                                    qudaMemcpyHostToDevice, device::get_default_stream());
                   if (halo_location[2 * i + 1] == Device && !comm_peer2peer_enabled(1, i))
-                    qudaMemcpyAsync(from_face_dim_dir_d[bufferIndex][i][1], from_face_dim_dir_h[bufferIndex][i][1],
-                                    ghost_face_bytes[i], qudaMemcpyHostToDevice, device::get_default_stream());
+                    qudaMemcpyAsync(recvFace_d(1, i), from_face_dim_dir_h[bufferIndex][i][1], ghost_face_bytes[i],
+                                    qudaMemcpyHostToDevice, device::get_default_stream());
                 }
               }
             }
           } else if (total_bytes && !halo_host) {
-            qudaMemcpyAsync(ghost_recv_buffer_d[bufferIndex], from_face_h[bufferIndex], total_bytes,
-                            qudaMemcpyHostToDevice, device::get_default_stream());
+            auto *recv = ghost_gdr_recv_buffer_d[bufferIndex] ? ghost_gdr_recv_buffer_d[bufferIndex] :
+                                                                ghost_recv_buffer_d[bufferIndex];
+            qudaMemcpyAsync(recv, from_face_h[bufferIndex], total_bytes, qudaMemcpyHostToDevice,
+                            device::get_default_stream());
           }
         }
 

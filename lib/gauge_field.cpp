@@ -449,6 +449,12 @@ namespace quda {
 
     if (!comm_peer2peer_enabled(dir, dim)) {
       if (comm_gdr_enabled()) {
+        if (ghost_gdr_send_buffer_d[bufferIndex]) {
+          // Gauge packing uses a contiguous buffer for both signs of an extended face.
+          qudaMemcpyAsync(myFace_d(dir, dim), my_face_dim_dir_d[bufferIndex][dim][dir], ghost_face_bytes[dim],
+                          qudaMemcpyDeviceToDevice, stream);
+          qudaStreamSynchronize(stream);
+        }
         comm_start(mh_send_rdma[bufferIndex][dim][dir]);
       } else {
         comm_start(mh_send[bufferIndex][dim][dir]);
@@ -482,6 +488,10 @@ namespace quda {
 #endif
     } else if (comm_gdr_enabled()) {
       comm_wait(mh_recv_rdma[bufferIndex][dim][1 - dir]);
+      if (ghost_gdr_recv_buffer_d[bufferIndex]) {
+        qudaMemcpyAsync(from_face_dim_dir_d[bufferIndex][dim][1 - dir], recvFace_d(1 - dir, dim), ghost_face_bytes[dim],
+                        qudaMemcpyDeviceToDevice, device::get_default_stream());
+      }
     } else {
       comm_wait(mh_recv[bufferIndex][dim][1 - dir]);
     }

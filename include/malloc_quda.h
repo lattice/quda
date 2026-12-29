@@ -56,6 +56,9 @@ namespace quda {
   void *device_malloc_(const char *func, const char *file, int line, size_t size);
   void *device_pinned_malloc_(const char *func, const char *file, int line, size_t size);
   void *device_comms_pinned_malloc_(const char *func, const char *file, int line, size_t size);
+#ifdef MNNVL_COMMS
+  void *device_gdr_malloc_(const char *func, const char *file, int line, size_t size);
+#endif
   void *safe_malloc_(const char *func, const char *file, int line, size_t size);
   void *host_pinned_malloc_(const char *func, const char *file, int line, size_t size);
   void *managed_malloc_(const char *func, const char *file, int line, size_t size);
@@ -88,6 +91,9 @@ namespace quda {
 #define device_pinned_malloc(size) quda::device_pinned_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)
 #define device_comms_pinned_malloc(size)                                                                               \
   quda::device_comms_pinned_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)
+#ifdef MNNVL_COMMS
+#define device_gdr_malloc(size) quda::device_gdr_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)
+#endif
 #define safe_malloc(size) quda::safe_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)
 #define host_pinned_malloc(size) quda::host_pinned_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)
 #define managed_malloc(size) quda::managed_malloc_(__func__, quda::file_name(__FILE__), __LINE__, size)

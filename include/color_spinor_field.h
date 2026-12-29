@@ -752,6 +752,9 @@ namespace quda
 
     const void *Ghost2() const;
 
+    /** Return a halo face for the current communication policy and buffer index. */
+    void *GhostFace(int dim, int dir) const;
+
     /**
        Return array of pointers to the ghost zones (ordering dim*2+dir)
      */
