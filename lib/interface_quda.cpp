@@ -118,6 +118,59 @@ static bool solveLifetimeLinks()
     && gaugeLongPrecise == solve_link_precise[1];
 }
 
+/**
+   The precision links with solve lifetime are kept in between solves, if a solve has promoted them (see
+   promoteSolveLinks), else QUDA_INVALID_PRECISION
+ */
+static QudaPrecision solve_link_kept_prec = QUDA_INVALID_PRECISION;
+
+/**
+   @brief Replace each of the fat and long fields, gaugeFatPrecise and gaugeLongPrecise, with a copy of it in
+   precision prec, freeing the original
+ */
+static void convertSolveLinks(QudaPrecision prec)
+{
+  for (int link = 0; link < 2; link++) {
+    GaugeField *&precise = link == 0 ? gaugeFatPrecise : gaugeLongPrecise;
+    GaugeFieldParam param(*precise);
+    param.setPrecision(prec, true);
+    param.create = QUDA_NULL_FIELD_CREATE;
+    auto *converted = new GaugeField(param);
+    converted->copy(*precise);
+    delete precise;
+    precise = converted;
+    solve_link_precise[link] = converted;
+  }
+}
+
+/**
+   @brief Links with solve lifetime are kept in the precision they were installed in, which may be lower than a solve's
+   precise precision: a single-precision host keeps them in single while the solve runs its outer precision in double.
+   For such a solve the precise fields are replaced by copies in the solve's precision, until demoteSolveLinks
+   restores them; the conversion back is exact.
+ */
+static void promoteSolveLinks(QudaPrecision prec)
+{
+  if (!solveLifetimeLinks() || prec == gaugeFatPrecise->Precision()) return;
+  if (solve_link_kept_prec != QUDA_INVALID_PRECISION) errorQuda("Links with solve lifetime are already promoted");
+  if (gaugeLongPrecise->Precision() != gaugeFatPrecise->Precision())
+    errorQuda("Fat and long links of different precisions %d and %d", gaugeFatPrecise->Precision(),
+              gaugeLongPrecise->Precision());
+  solve_link_kept_prec = gaugeFatPrecise->Precision();
+  convertSolveLinks(prec);
+}
+
+/**
+   @brief Restore links promoted by promoteSolveLinks to the precision they are kept in
+ */
+static void demoteSolveLinks()
+{
+  if (solve_link_kept_prec == QUDA_INVALID_PRECISION) return;
+  const QudaPrecision prec = solve_link_kept_prec;
+  solve_link_kept_prec = QUDA_INVALID_PRECISION;
+  if (solveLifetimeLinks()) convertSolveLinks(prec);
+}
+
 GaugeField *gaugeSmeared = nullptr;
 
 // Holds the Two Link gauge
@@ -873,6 +926,7 @@ static void installGaugeField(GaugeField *precise, const QudaGaugeParam *param, 
   if (link >= 0) {
     // the record of links with solve lifetime is kept through split-grid swaps, so it is checked by identity
     if (solve_link_precise[link] == precise) solve_link_precise[link] = nullptr;
+    solve_link_kept_prec = QUDA_INVALID_PRECISION;
     if (solve_lifetime) {
       solve_link_precise[link] = precise;
       solve_link_param[link] = *param;
@@ -1441,7 +1495,10 @@ void freeUniqueGaugeUtility(GaugeField *&precise, GaugeField *&sloppy, GaugeFiel
 
   if (precise && !preserve_precise) {
     for (auto &p : solve_link_precise)
-      if (p == precise) p = nullptr;
+      if (p == precise) {
+        p = nullptr;
+        solve_link_kept_prec = QUDA_INVALID_PRECISION;
+      }
     delete precise;
     precise = nullptr;
   }
@@ -1721,6 +1778,9 @@ static bool createSolveLinks(const QudaInvertParam &param,
   if (!solveLifetimeLinks() || param.dslash_type != QUDA_ASQTAD_DSLASH || gaugeFatSloppy || gaugeLongSloppy)
     return false;
 
+  // the precise links in the solve's precision, if they are kept in another
+  promoteSolveLinks(param.cuda_prec);
+
   const QudaGaugeParam &lng = solve_link_param[1];
   QudaPrecision prec[4] = {param.cuda_prec_sloppy, param.cuda_prec_precondition, param.cuda_prec_refinement_sloppy,
                            param.cuda_prec_eigensolver};
@@ -1757,7 +1817,11 @@ bool createSolveLinksQuda(const QudaInvertParam &param) { return createSolveLink
 /**
    @brief Free the copies createSolveLinksQuda created
  */
-void freeSolveLinksQuda() { freeSloppyGauge(false); }
+void freeSolveLinksQuda()
+{
+  freeSloppyGauge(false);
+  demoteSolveLinks();
+}
 
 void freeSloppyCloverQuda()
 {
@@ -2908,6 +2972,10 @@ void checkClover(QudaInvertParam *param) {
 
 quda::GaugeField *checkGauge(QudaInvertParam *param)
 {
+  // links with solve lifetime get their copies here if the solve has not created them, and with them precise
+  // links in the solve's precision; those it creates stay
+  if (param->dslash_type == QUDA_ASQTAD_DSLASH) createSolveLinks(*param);
+
   quda::GaugeField *U = param->dslash_type == QUDA_ASQTAD_DSLASH ? gaugeFatPrecise :
                                                                    gaugePrecise;
 
@@ -2938,9 +3006,6 @@ quda::GaugeField *checkGauge(QudaInvertParam *param)
     if (param->overlap && gaugeExtended == nullptr) errorQuda("Extended gauge field doesn't exist");
   } else {
     if (gaugeLongPrecise == nullptr) errorQuda("Precise gauge long field doesn't exist");
-
-    // links with solve lifetime get their copies here if the solve has not created them; those it creates stay
-    createSolveLinks(*param);
 
     // with solve lifetime, refinement links that point at the sloppy links are those a solve has deferred
     auto refinement_matches = [&](const GaugeField *refinement, const GaugeField *sloppy) {
@@ -3522,7 +3587,7 @@ void invertQuda(void *hp_x, void *hp_b, QudaInvertParam *param)
   solve({hp_x}, {hp_b}, *param, *cudaGauge);
 
   if (param->use_resident_solution && !param->make_resident_solution) solutionResident.clear();
-  if (created_links) freeSloppyGauge(false);
+  if (created_links) freeSolveLinksQuda();
 
   profilerStop(__func__);
   popVerbosity();
@@ -3965,7 +4030,7 @@ void callMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param, // col
     if (solve_lifetime) {
       solve_link_precise[0] = gaugeFatPrecise;
       solve_link_precise[1] = gaugeLongPrecise;
-      if (created_links) freeSloppyGauge(false);
+      if (created_links) freeSolveLinksQuda();
     }
 
     profileInvertMultiSrc.TPSTOP(QUDA_PROFILE_EPILOGUE);
@@ -3982,7 +4047,7 @@ void invertMultiSrcQuda(void **_hp_x, void **_hp_b, QudaInvertParam *param)
     // check the gauge fields have been created
     GaugeField *gauge = checkGauge(&param);
     solve(_x, _b, param, *gauge);
-    if (created_links) freeSloppyGauge(false);
+    if (created_links) freeSolveLinksQuda();
   };
   callMultiSrcQuda(_hp_x, _hp_b, param, op);
 }
@@ -4568,7 +4633,7 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     // free the copies this solve created: the sloppy ones the refinement released point at the precise links
     released_sloppy.clear();
     released_refinement.clear();
-    freeSloppyGauge(false);
+    freeSolveLinksQuda();
   } else {
     // leave the sloppy and refinement links as checkGauge made them
     restoreSloppyGauge(released_sloppy);
@@ -4864,9 +4929,6 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   checkGaugeParam(long_param);
   if (fat_param->type != QUDA_ASQTAD_FAT_LINKS) errorQuda("Invalid fat link type %d", fat_param->type);
   if (long_param->type != QUDA_ASQTAD_LONG_LINKS) errorQuda("Invalid long link type %d", long_param->type);
-  residentKSLinkParams.set = true;
-  residentKSLinkParams.fat_param = *fat_param;
-  residentKSLinkParams.long_param = *long_param;
 
   // The links' sloppy, precondition, refinement and eigensolver copies are needed only during solves, so the solves
   // create them (see solveLifetimeLinks), unless overlap fields are wanted or the fat copies are to take another
@@ -4876,6 +4938,25 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
       && p.reconstruct_refinement_sloppy == p.reconstruct && p.reconstruct_eigensolver == p.reconstruct;
   };
   const bool solve_lifetime = !fat_param->overlap && !long_param->overlap && fat_recon_kept(*fat_param);
+
+  // links a solve left promoted are restored first (see promoteSolveLinks)
+  if (solve_link_kept_prec != QUDA_INVALID_PRECISION) {
+    freeSloppyGauge(false);
+    demoteSolveLinks();
+  }
+
+  // Links with solve lifetime are kept at the host precision, the one the host would otherwise have held them in, if
+  // that is lower than the solve's: a single-precision host then keeps them in single, and each solve in a higher
+  // precision makes its own precise copies (see promoteSolveLinks)
+  QudaGaugeParam fat_kept = *fat_param, long_kept = *long_param;
+  if (solve_lifetime) {
+    for (auto p : {&fat_kept, &long_kept}) p->cuda_prec = std::min(p->cpu_prec, p->cuda_prec);
+    fat_param = &fat_kept;
+    long_param = &long_kept;
+  }
+  residentKSLinkParams.set = true;
+  residentKSLinkParams.fat_param = *fat_param;
+  residentKSLinkParams.long_param = *long_param;
 
   // the solve that follows does not read the extended U: free it whether or not X is rebuilt
   dropExtendedGaugeResident();
