@@ -84,6 +84,7 @@ namespace quda
         ColorSpinorParam qParam;
         qParam.nColor = 3;
         qParam.nSpin = 1;
+        qParam.gammaBasis = QUDA_DEGRAND_ROSSI_GAMMA_BASIS; // as every staggered field has
         qParam.siteSubset = QUDA_FULL_SITE_SUBSET;
         qParam.siteOrder = QUDA_EVEN_ODD_SITE_ORDER;
         qParam.nDim = 4;

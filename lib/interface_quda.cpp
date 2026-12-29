@@ -4279,16 +4279,24 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
   // Create the solution fields filled with zero
   cudaParam.create = QUDA_ZERO_FIELD_CREATE;
 
-  // Solutions appended to the resident ones are solved into new fields, moved to the resident ones once
-  // solved; otherwise the resident solution fields are reused
+  // Resident solutions are kept at the host precision, the one the host would otherwise have been given them
+  // in, if that is lower than the solve's: a single-precision host then holds them in single.  Solutions
+  // appended to the resident ones, or to be converted, are solved into new fields and moved or converted to
+  // the resident ones once solved; otherwise the resident solution fields are reused
   const bool append = param->make_resident_solution && param->append_resident_solution;
-  std::vector<ColorSpinorField> x_append;
+  const QudaPrecision resident_prec = std::min(param->cpu_prec, cudaParam.Precision());
+  const bool convert = param->make_resident_solution && resident_prec != cudaParam.Precision();
+  std::vector<ColorSpinorField> x_new;
   if (append) {
     for (auto &v : solutionResident)
-      if (cudaParam.Precision() != v.Precision() || cudaParam.siteSubset != v.SiteSubset())
-        errorQuda("Cannot append solutions of precision %d to resident solutions of precision %d",
-                  cudaParam.Precision(), v.Precision());
-    resize(x_append, param->num_offset, cudaParam);
+      if (resident_prec != v.Precision() || cudaParam.siteSubset != v.SiteSubset())
+        errorQuda("Cannot append solutions of precision %d to resident solutions of precision %d", resident_prec,
+                  v.Precision());
+    resize(x_new, param->num_offset, cudaParam);
+  } else if (convert) {
+    solutionResident.clear();
+    solutionResidentNaikEpsilon.clear();
+    resize(x_new, param->num_offset, cudaParam);
   } else {
     // now check if we need to invalidate the solution vectors
     for (auto &v : solutionResident) {
@@ -4305,7 +4313,7 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     solutionResidentNaikEpsilon.clear();
   }
 
-  std::vector<ColorSpinorField> &x = append ? x_append : solutionResident;
+  std::vector<ColorSpinorField> &x = (append || convert) ? x_new : solutionResident;
   std::vector<ColorSpinorField> p;
 
   profileMulti.TPSTART(QUDA_PROFILE_PREAMBLE);
@@ -4515,9 +4523,21 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     // record the Naik epsilon of the links of this solve, known if they are resident
     const auto &st = residentGaugeState();
     const double naik_epsilon = st.x_version != 0 ? st.x_naik_epsilon : std::numeric_limits<double>::quiet_NaN();
-    if (append) {
+    if (append || convert) {
       solutionResidentNaikEpsilon.resize(solutionResident.size(), std::numeric_limits<double>::quiet_NaN());
-      for (auto &v : x_append) solutionResident.push_back(std::move(v));
+      for (auto &v : x_new) {
+        if (convert) { // one at a time, to hold the fewest fields at once
+          ColorSpinorParam rParam(v);
+          rParam.setPrecision(resident_prec, resident_prec, true);
+          rParam.create = QUDA_NULL_FIELD_CREATE;
+          ColorSpinorField r(rParam);
+          r = v;
+          v = ColorSpinorField();
+          solutionResident.push_back(std::move(r));
+        } else {
+          solutionResident.push_back(std::move(v));
+        }
+      }
     }
     solutionResidentNaikEpsilon.resize(solutionResident.size(), naik_epsilon);
   } else {
@@ -5504,8 +5524,10 @@ static std::vector<ColorSpinorField> hisqForceQuarksFromResidentSolutions(const 
     // make each solution of this epsilon a full-parity field holding it, one at a time to hold the fewest
     // fields at once
     std::vector<ColorSpinorField> in, out;
+    int first_of_epsilon = -1;
     for (int i = 0; i < num; i++) {
       if (solutionResidentNaikEpsilon[i] != e) continue;
+      if (first_of_epsilon < 0) first_of_epsilon = i;
       auto &x = solutionResident[i];
       if (x.SiteSubset() != QUDA_PARITY_SITE_SUBSET) errorQuda("Resident solution %d is not of a single parity", i);
       ColorSpinorParam qParam(x);
@@ -5523,8 +5545,24 @@ static std::vector<ColorSpinorField> hisqForceQuarksFromResidentSolutions(const 
     QudaGaugeParam long_param = residentKSLinkParams.long_param;
     loadKSLinkResidentQuda(coeffs, e, &fat_param, &long_param);
 
+    // The Dslash runs at the precision of the resident solutions, on links of that precision: the precise links,
+    // or copies of them made as for a solve (createSolveLinks) and freed after it.  This can differ from the
+    // force's precision: the outer products convert the quark fields to it as they load them
+    const QudaPrecision prec = quark[first_of_epsilon].Precision();
+    QudaInvertParam dslash_param = *inv_param;
+    dslash_param.cuda_prec = gaugeFatPrecise->Precision();
     DiracParam diracParam;
-    setDiracParam(diracParam, inv_param, true);
+    bool created_links = false;
+    if (prec == gaugeFatPrecise->Precision()) {
+      setDiracParam(diracParam, &dslash_param, true);
+    } else {
+      dslash_param.cuda_prec_sloppy = dslash_param.cuda_prec_precondition = prec;
+      dslash_param.cuda_prec_refinement_sloppy = dslash_param.cuda_prec_eigensolver = prec;
+      created_links = createSolveLinks(dslash_param);
+      if (!gaugeFatSloppy || gaugeFatSloppy->Precision() != prec || gaugeLongSloppy->Precision() != prec)
+        errorQuda("No links of the precision %d of the resident solutions", prec);
+      setDiracSloppyParam(diracParam, &dslash_param, true);
+    }
     std::unique_ptr<Dirac> dirac(Dirac::create(diracParam));
 
     // The Dslash takes at most twice as many single-parity fields at a time as the outer products take
@@ -5540,6 +5578,8 @@ static std::vector<ColorSpinorField> hisqForceQuarksFromResidentSolutions(const 
       dirac->Dslash(out_b, in_b, other);
       first += nb;
     }
+    dirac.reset();
+    if (created_links) freeSolveLinksQuda();
   }
 
   solutionResident.clear();
