@@ -374,9 +374,11 @@ namespace quda
       return MAX_MULTI_RHS_TILE_HALF;
     else if constexpr (std::is_same_v<Float, float>)
       return MAX_MULTI_RHS_TILE_SINGLE;
-    else
+    else if constexpr (std::is_same_v<Float, double> || is_floatfloat_v<Float>)
       return MAX_MULTI_RHS_TILE_DOUBLE;
   }
+    else
+      static_assert(!sizeof(Float *), "Unsupported storage type for max_multi_rhs_tile");
 
   template <typename Float_, int nDim_, typename DDArg, int nFace_ = 1, int n_src_tile_ = 1> struct DslashArg {
 
