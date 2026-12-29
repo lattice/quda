@@ -1048,6 +1048,8 @@ namespace quda
           // this is the remote buffer when using shmem ...
           // if the ghost_remote_send_buffer_d exists we can directly use it
           // - else we need pack locally and send data to the recv buffer
+          if (ghost_remote_send_buffer_d[bufferIndex][dim][dir] != nullptr)
+            p2pWaitRemoteBufferFree(bufferIndex, dim, dir); // a gauge exchange may have left it in use
           packBuffer[2 * dim + dir] = ghost_remote_send_buffer_d[bufferIndex][dim][dir] != nullptr ?
             static_cast<char *>(ghost_remote_send_buffer_d[bufferIndex][dim][dir]) + ghost_offset[dim][1 - dir] :
             my_face_dim_dir_d[bufferIndex][dim][dir];
@@ -1059,6 +1061,7 @@ namespace quda
           packBuffer[2 * dim + dir] = my_face_dim_dir_hd[bufferIndex][dim][dir];
           break;
         case Remote: // pack to remote peer memory
+          p2pWaitRemoteBufferFree(bufferIndex, dim, dir); // a gauge exchange may have left it in use
           packBuffer[2 * dim + dir]
             = static_cast<char *>(ghost_remote_send_buffer_d[bufferIndex][dim][dir]) + ghost_offset[dim][1 - dir];
           break;
@@ -1164,6 +1167,7 @@ namespace quda
         void *ghost_dst
           = static_cast<char *>(ghost_remote_send_buffer_d[bufferIndex][dim][dir]) + ghost_offset[dim][(dir + 1) % 2];
 
+        p2pWaitRemoteBufferFree(bufferIndex, dim, dir); // a gauge exchange may have left it in use
         qudaMemcpyP2PAsync(ghost_dst, my_face_dim_dir_d[bufferIndex][dim][dir], ghost_face_bytes[dim], stream);
       } // remote_write
 
@@ -1513,6 +1517,7 @@ namespace quda
             switch (pack_destination[2 * dim + dir]) {
             case Shmem: {
               bool intranode = ghost_remote_send_buffer_d[bufferIndex][dim][dir] != nullptr;
+              if (intranode) p2pWaitRemoteBufferFree(bufferIndex, dim, dir); // a gauge exchange may have left it in use
               packBuffer[2 * dim + dir] = intranode ?
                 static_cast<char *>(ghost_remote_send_buffer_d[bufferIndex][dim][dir]) + ghost_offset[dim][1 - dir] :
                 my_face_dim_dir_d[bufferIndex][dim][dir];

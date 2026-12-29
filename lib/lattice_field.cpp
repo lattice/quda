@@ -569,6 +569,10 @@ namespace quda {
             // receive from processor in forward direction
             mh_recv_p2p[b][dim][dir]
               = comm_declare_receive_relative(&buffer_recv_p2p[b][dim][dir], dim, hop, sizeof(int));
+            mh_send_p2p_free[b][dim][dir]
+              = comm_declare_send_relative(&buffer_send_p2p_free[b][dim][dir], dim, hop, sizeof(int));
+            mh_recv_p2p_free[b][dim][dir]
+              = comm_declare_receive_relative(&buffer_recv_p2p_free[b][dim][dir], dim, hop, sizeof(int));
           }
         }
       }
@@ -586,6 +590,20 @@ namespace quda {
     // synchronously so that we don't end up in an undefined state
     qudaDeviceSynchronize();
     comm_barrier();
+
+    // complete any outstanding "buffer free" signals: every rank has sent its own by now
+    for (int b = 0; b < 2; b++) {
+      for (int dim = 0; dim < QUDA_MAX_DIM; dim++) {
+        for (int dir = 0; dir < 2; dir++) {
+          if (p2p_free_send_pending[b][dim][dir]) comm_wait(mh_send_p2p_free[b][dim][dir]);
+          if (p2p_free_recv_pending[b][dim][dir]) comm_wait(mh_recv_p2p_free[b][dim][dir]);
+          p2p_free_send_pending[b][dim][dir] = false;
+          p2p_free_recv_pending[b][dim][dir] = false;
+          if (mh_send_p2p_free[b][dim][dir]) comm_free(mh_send_p2p_free[b][dim][dir]);
+          if (mh_recv_p2p_free[b][dim][dir]) comm_free(mh_recv_p2p_free[b][dim][dir]);
+        }
+      }
+    }
 
     for (int b = 0; b < 2; b++) {
 #ifndef MNNVL_COMMS
@@ -621,6 +639,31 @@ namespace quda {
     comm_barrier();
 
     initIPCComms = false;
+  }
+
+  void LatticeField::p2pWaitRemoteBufferFree(int b, int dim, int dir)
+  {
+    if (!p2p_free_recv_pending[b][dim][dir]) return;
+    comm_wait(mh_recv_p2p_free[b][dim][dir]);
+    p2p_free_recv_pending[b][dim][dir] = false;
+  }
+
+  void LatticeField::p2pExpectRemoteBufferFree(int b, int dim, int dir)
+  {
+    if (!mh_recv_p2p_free[b][dim][dir]) errorQuda("No buffer-free handle for b=%d dim=%d dir=%d", b, dim, dir);
+    comm_start(mh_recv_p2p_free[b][dim][dir]);
+    p2p_free_recv_pending[b][dim][dir] = true;
+  }
+
+  void LatticeField::p2pReleaseRecvBuffer(int b, int dim, int dir)
+  {
+    // the data sent in direction dir came from the neighbor in direction 1 - dir
+    const int from = 1 - dir;
+    if (!comm_dim_partitioned(dim) || !comm_peer2peer_enabled(from, dim)) return;
+    qudaDeviceSynchronize(); // the ghost must have been copied out of the buffer
+    if (p2p_free_send_pending[b][dim][from]) comm_wait(mh_send_p2p_free[b][dim][from]);
+    comm_start(mh_send_p2p_free[b][dim][from]);
+    p2p_free_send_pending[b][dim][from] = true;
   }
 
   bool LatticeField::ipcCopyComplete(int dir, int dim) { return qudaEventQuery(ipcCopyEvent[bufferIndex][dim][dir]); }

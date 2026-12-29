@@ -416,6 +416,25 @@ namespace quda {
     inline static array_3d<int, 2, QUDA_MAX_DIM, 2> buffer_recv_p2p = {};
 
     /**
+       A peer-to-peer send writes straight into the neighbor's receive buffer, so the neighbor has to
+       say when it has finished with what the previous write into that buffer left there.  These
+       handles carry that "buffer free" signal: mh_send_p2p_free[b][dim][dir] goes to the neighbor
+       in direction dir (the one whose peer-to-peer write into our buffer b we have finished with),
+       and mh_recv_p2p_free[b][dim][dir] comes from the neighbor in direction dir (the one whose
+       buffer b we write into).
+    */
+    inline static array_3d<MsgHandle *, 2, QUDA_MAX_DIM, 2> mh_send_p2p_free = {};
+    inline static array_3d<MsgHandle *, 2, QUDA_MAX_DIM, 2> mh_recv_p2p_free = {};
+    inline static array_3d<int, 2, QUDA_MAX_DIM, 2> buffer_send_p2p_free = {};
+    inline static array_3d<int, 2, QUDA_MAX_DIM, 2> buffer_recv_p2p_free = {};
+
+    /**
+       Whether a "buffer free" send or receive has been started and not yet waited on
+    */
+    inline static array_3d<bool, 2, QUDA_MAX_DIM, 2> p2p_free_send_pending = {};
+    inline static array_3d<bool, 2, QUDA_MAX_DIM, 2> p2p_free_recv_pending = {};
+
+    /**
        Local copy of event used for peer-to-peer synchronization
     */
     inline static array_3d<qudaEvent_t, 2, QUDA_MAX_DIM, 2> ipcCopyEvent = {};
@@ -565,6 +584,34 @@ namespace quda {
        Helper function to determine if local-to-remote (send) peer-to-peer copy is complete
     */
     inline bool ipcCopyComplete(int dir, int dim);
+
+    /**
+       @brief Wait until the neighbor in direction dir of dimension dim has finished with what our
+       previous peer-to-peer write left in its receive buffer b.  Call before writing into it again.
+       @param[in] b The buffer index
+       @param[in] dim The dimension
+       @param[in] dir The direction of the send
+    */
+    static void p2pWaitRemoteBufferFree(int b, int dim, int dir);
+
+    /**
+       @brief Post the receive of the neighbor's signal that it has finished with what we have just
+       written into its receive buffer b by peer-to-peer.  Call right after that write.
+       @param[in] b The buffer index
+       @param[in] dim The dimension
+       @param[in] dir The direction of the send
+    */
+    static void p2pExpectRemoteBufferFree(int b, int dim, int dir);
+
+    /**
+       @brief Tell the neighbors that wrote into our receive buffer b by peer-to-peer, in the
+       exchanges of dimension dim sent in direction dir, that we have finished with it.  Call once
+       the ghost has been copied out (this synchronizes the device first).
+       @param[in] b The buffer index
+       @param[in] dim The dimension
+       @param[in] dir The direction of the send whose data we received
+    */
+    static void p2pReleaseRecvBuffer(int b, int dim, int dir);
 
     /**
        Helper function to determine if local-to-remote (receive) peer-to-peer copy is complete

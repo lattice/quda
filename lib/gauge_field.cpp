@@ -458,7 +458,10 @@ namespace quda {
       void *ghost_dst
         = static_cast<char *>(ghost_remote_send_buffer_d[bufferIndex][dim][dir]) + ghost_offset[dim][(dir + 1) % 2];
 
+      // the neighbor may still be reading what the last exchange using this buffer left there
+      p2pWaitRemoteBufferFree(bufferIndex, dim, dir);
       qudaMemcpyP2PAsync(ghost_dst, my_face_dim_dir_d[bufferIndex][dim][dir], ghost_face_bytes[dim], stream);
+      p2pExpectRemoteBufferFree(bufferIndex, dim, dir);
 
 #ifndef MNNVL_COMMS
       // record the event
@@ -580,6 +583,8 @@ namespace quda {
 
         for (int dim = 0; dim < nDim; dim++)
           qudaMemcpy(ghost[dim + link_dir * nDim].data(), recv_d[dim], ghost_face_bytes[dim], qudaMemcpyDeviceToDevice);
+
+        for (int dim = 0; dim < nDim; dim++) p2pReleaseRecvBuffer(bufferIndex, dim, dir);
 
         bufferIndex = 1 - bufferIndex;
       } // link_dir
@@ -704,6 +709,8 @@ namespace quda {
         // get the links into contiguous buffers
         extractGaugeGhost(*this, recv_d, false, link_dir * nDim);
 
+        for (int dim = 0; dim < nDim; dim++) p2pReleaseRecvBuffer(bufferIndex, dim, dir);
+
         bufferIndex = 1 - bufferIndex;
       } // link_dir
 
@@ -789,6 +796,7 @@ namespace quda {
         // need to synchronize the copy streams before rejoining the compute stream - could replace with event post and wait
         qudaDeviceSynchronize();
         extractExtendedGaugeGhost(*this, dim, R, recv_d, false);
+        for (int dir = 0; dir < 2; dir++) p2pReleaseRecvBuffer(b, dim, dir);
       }
 
       bufferIndex = 1 - bufferIndex;
