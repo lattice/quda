@@ -377,9 +377,9 @@ namespace quda
       return MAX_MULTI_RHS_TILE_SINGLE;
     else if constexpr (std::is_same_v<Float, double> || is_floatfloat_v<Float>)
       return MAX_MULTI_RHS_TILE_DOUBLE;
-  }
     else
       static_assert(!sizeof(Float *), "Unsupported storage type for max_multi_rhs_tile");
+  }
 
   template <typename Float_, int nDim_, typename DDArg, int nFace_ = 1, int n_src_tile_ = 1> struct DslashArg {
 
@@ -389,29 +389,6 @@ namespace quda
     static constexpr int nFace = nFace_;
     static constexpr int n_src_tile = n_src_tile_; // largest number of RHS per thread compiled
     int src_tile = n_src_tile_;                    // RHS per thread used at run time (tuned), <= n_src_tile
-    // interior site order (see slabOrder): checkerboard sites per slab (0 = lexicographic), sites per sweep of a slab
-    // through all time slices, and sites per time slice; set at launch from the tuned slab size
-    int_fastdiv slab = 0;
-    int_fastdiv slab_sweep = 1;
-    int slab_stride = 0;
-
-    /**
-       @brief Set the interior site order
-       @param[in] nz Number of z-layers per slab, 0 or the local Lz for lexicographic order
-    */
-    void setSlab(int nz)
-    {
-      const int Lz = dc.X[2], Lt = dc.X[3];
-      const int Vs = dc.volume_4d_cb / Lt;
-      if (nz <= 0 || nz >= Lz || Lz % nz != 0) {
-        slab = 0;
-        slab_sweep = 1;
-      } else {
-        slab = nz * (Vs / Lz);
-        slab_sweep = slab * Lt;
-      }
-      slab_stride = Vs;
-    }
     static constexpr int max_regs = 0;          // by default we don't limit register count
     static constexpr bool spill_shared = false; // whether a given kernel should use shared memory spilling
     static constexpr int prefetch_distance = 0; // whether we are using prefetching in the dslash
@@ -458,6 +435,12 @@ namespace quda
     int exterior_dims = 0; // dimension to run in the exterior Dslash
     int exterior_blocks = 0;
     int block_size = 0;
+
+    // interior site order (see slabOrder): checkerboard sites per slab (0 = lexicographic), sites per sweep of a slab
+    // through all time slices, and sites per time slice; set at launch from the tuned slab size
+    int_fastdiv slab = 0;
+    int_fastdiv slab_sweep = 1;
+    int slab_stride = 0;
 
     DDArg dd_out;
     DDArg dd_in;
@@ -583,6 +566,24 @@ namespace quda
       } else {
         exterior_dims = 0;
       }
+    }
+
+    /**
+       @brief Set the interior site order
+       @param[in] nz Number of z-layers per slab, 0 or the local Lz for lexicographic order
+    */
+    void setSlab(int nz)
+    {
+      const int Lz = dc.X[2], Lt = dc.X[3];
+      const int Vs = dc.volume_4d_cb / Lt;
+      if (nz <= 0 || nz >= Lz || Lz % nz != 0) {
+        slab = 0;
+        slab_sweep = 1;
+      } else {
+        slab = nz * (Vs / Lz);
+        slab_sweep = slab * Lt;
+      }
+      slab_stride = Vs;
     }
   };
 
