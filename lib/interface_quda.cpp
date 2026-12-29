@@ -210,12 +210,20 @@ namespace quda
   static std::vector<ColorSpinorField> sourceResident;
 
   /**
-     @brief Keep a copy of a field as resident source index
+     @brief Keep a copy of a field as resident source index, at precision prec
    */
-  static void makeResidentSource(int index, const ColorSpinorField &v)
+  static void makeResidentSource(int index, const ColorSpinorField &v, QudaPrecision prec)
   {
     if (index >= static_cast<int>(sourceResident.size())) sourceResident.resize(index + 1);
-    sourceResident[index] = ColorSpinorField(v);
+    if (prec == v.Precision()) {
+      sourceResident[index] = ColorSpinorField(v);
+    } else {
+      ColorSpinorParam sParam(v);
+      sParam.setPrecision(prec, prec, true);
+      sParam.create = QUDA_NULL_FIELD_CREATE;
+      sourceResident[index] = ColorSpinorField(sParam);
+      sourceResident[index] = v;
+    }
   }
 
 }
@@ -4274,17 +4282,17 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     cudaParam.field = &h_b;
     b = ColorSpinorField(cudaParam); // Creates b and downloads h_b to it
   }
-  if (param->make_resident_source && !rational) makeResidentSource(param->resident_source_index, b);
+  // Resident sources and solutions are kept at the host precision, the one the host would otherwise have held
+  // them in, if that is lower than the solve's: a single-precision host then holds them in single
+  const QudaPrecision resident_prec = std::min(param->cpu_prec, cudaParam.Precision());
+  if (param->make_resident_source && !rational) makeResidentSource(param->resident_source_index, b, resident_prec);
 
   // Create the solution fields filled with zero
   cudaParam.create = QUDA_ZERO_FIELD_CREATE;
 
-  // Resident solutions are kept at the host precision, the one the host would otherwise have been given them
-  // in, if that is lower than the solve's: a single-precision host then holds them in single.  Solutions
-  // appended to the resident ones, or to be converted, are solved into new fields and moved or converted to
-  // the resident ones once solved; otherwise the resident solution fields are reused
+  // Solutions appended to the resident ones, or to be converted, are solved into new fields and moved or
+  // converted to the resident ones once solved; otherwise the resident solution fields are reused
   const bool append = param->make_resident_solution && param->append_resident_solution;
-  const QudaPrecision resident_prec = std::min(param->cpu_prec, cudaParam.Precision());
   const bool convert = param->make_resident_solution && resident_prec != cudaParam.Precision();
   std::vector<ColorSpinorField> x_new;
   if (append) {
@@ -4509,11 +4517,16 @@ void invertMultiShiftQuda(void **hp_x, void *hp_b, QudaInvertParam *param)
     blas::ax(param->residue[0], x[0]);
     for (int i = 1; i < param->num_offset; i++) blas::axpy(param->residue[i], x[i], x[0]);
     if (param->residue_constant != 0.0) blas::axpy(param->residue_constant * b_scale, b, x[0]);
+    if (param->make_resident_source) {
+      // kept at the resident precision, and rounded to it here too, so the action below is that of the
+      // field the trajectory then uses
+      makeResidentSource(param->resident_source_index, x[0], resident_prec);
+      if (resident_prec != x[0].Precision()) x[0] = sourceResident[param->resident_source_index];
+    }
     param->action[0] = static_cast<double>(blas::norm2(x[0]));
     param->action[1] = static_cast<double>(b_scale * blas::reDotProduct(b, x[0]));
     logQuda(QUDA_VERBOSE, "Rational function: |r(A) b|^2 = %.16e, Re(b^dagger r(A) b) = %.16e\n",
             param->action[0], param->action[1]);
-    if (param->make_resident_source) makeResidentSource(param->resident_source_index, x[0]);
     if (n_host) h_x[0] = x[0];
   }
 
