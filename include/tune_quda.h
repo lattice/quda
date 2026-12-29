@@ -239,18 +239,13 @@ namespace quda {
     static constexpr int min_resident_threads = 128;
 
     /**
-       @brief Advance the occupancy.  Each block size is first run with only the shared memory the kernel needs and
-       the smallest shared memory capacity; its warm-up launch gives the number of blocks the registers and threads
-       allow (max_active_blocks) and the static shared memory.  A kernel that uses no shared memory has no reserved
-       shared memory either, so this launch is already unthrottled with the full L1.  A kernel that does use shared
-       memory, and whose shared memory is tuned (tuneSharedBytes), next runs with the smallest capacity that holds
-       max_active_blocks blocks; then the number of resident blocks n steps down geometrically (by occupancy_step, down
-       to min_resident_threads); for each n the carve-out selects the smallest capacity that holds exactly n blocks, and
-       the dynamic shared memory is the largest that allows n.  Each block occupies its dynamic, static and reserved
-       shared memory rounded up to the allocation granularity; an n that no capacity holds exactly is skipped.  Every
-       candidate thus keeps the largest L1 its occupancy allows, so the carve-out is not a separate tuning dimension.
-       The capacities come from device::shared_capacity_carve_outs (a single one where the carve-out is not
-       configurable or not known); the sweep state is TuneParam::resident_blocks.
+       @brief Advance the occupancy (resident blocks per SM) of the launch by changing its shared memory and carve-out.
+       Each block size is first run with only the shared memory the kernel needs and the smallest shared memory
+       capacity; this launch records max_active_blocks and the static shared memory.  A kernel whose shared memory
+       is tuned (tuneSharedBytes) then steps the number of resident blocks n down geometrically (occupancy_step, down
+       to min_resident_threads), choosing for each n the smallest capacity that holds exactly n blocks.  The capacities
+       come from device::shared_capacity_carve_outs, and the sweep state is TuneParam::resident_blocks.  See the
+       target's shared_capacity_carve_outs for how the capacity and the carve-out are determined.
        @param[in,out] param The tuning parameters, whose shared memory, carve-out and sweep state are advanced
        @return Whether the occupancy advanced without wrapping around
     */
