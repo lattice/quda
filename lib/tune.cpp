@@ -733,9 +733,6 @@ namespace quda
         table += " " + std::to_string(c.first / 1024) + "KiB@" + std::to_string(c.second) + "%";
       logQuda(QUDA_VERBOSE, "Occupancy tuning: shared memory granularity %zu, reserved %zu, capacities%s\n",
               device::shared_memory_allocation_granularity(), device::reserved_shared_memory_per_block(), table.c_str());
-      for (auto env : {"QUDA_ENABLE_TUNING_SHARED_CARVE_OUT", "QUDA_ENABLE_TUNING_SHARED_CARVE_OUT_DSLASH",
-                       "QUDA_TUNING_SHARED_CARVE_OUT_STEP"})
-        if (getenv(env)) warningQuda("%s is no longer used: the carve-out now follows the occupancy", env);
       logged = true;
     }
     const auto &caps = device::shared_capacity_carve_outs();
