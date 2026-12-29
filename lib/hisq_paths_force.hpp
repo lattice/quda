@@ -492,13 +492,46 @@ namespace quda
       {
         strcat(aux, comm_dim_partitioned_string());
         if (!Arg::full) strcat(aux, ",five_seven");
+        strcat(aux, ",tile_t");
+        // both parities in a block: thread x_cb of each parity is a neighbouring site, sharing most of its loads
+        TunableKernel3D::resizeStep(2, 1);
         apply(device::get_default_stream());
+      }
+
+      // a launch takes tens of ms or more, so one timed launch per candidate is enough
+      int candidate_iter() const override { return 1; }
+
+      // the site ordering (Arg::set_tile) is tuned in aux.x
+      void initTuneParam(TuneParam &param) const override
+      {
+        TunableKernel3D::initTuneParam(param);
+        param.aux.x = 0;
+      }
+
+      void defaultTuneParam(TuneParam &param) const override
+      {
+        TunableKernel3D::defaultTuneParam(param);
+        param.aux.x = 0;
+      }
+
+      bool advanceAux(TuneParam &param) const override
+      {
+        do { param.aux.x++; } while (param.aux.x < Arg::n_tile && !arg.tile_valid(param.aux.x));
+        if (param.aux.x < Arg::n_tile) return true;
+        param.aux.x = 0;
+        return false;
+      }
+
+      std::string paramString(const TuneParam &param) const override
+      {
+        return TunableKernel3D::paramString(param) + ", tile=" + std::to_string(param.aux.x);
       }
 
       void apply(const qudaStream_t &stream) override
       {
         TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
         tp.set_max_shared_bytes = true;
+        arg.set_tile(tp.aux.x);
         launch<StaplesPerSite>(tp, stream, arg);
       }
 

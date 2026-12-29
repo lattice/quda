@@ -1066,7 +1066,44 @@ namespace quda {
       const real coeff_lepage;
       int border_parity;
 
+      // site ordering: 0 is the checkerboard order; otherwise runs of 2^tile_lw consecutive x_cb sites are
+      // paired in a warp with the same runs in the next 2^tile_lt - 1 t slices (see StaplesPerSite::coords)
+      int tile = 0;
+      int tile_lw = 0;
+      int tile_lt = 0;
+      int tile_runs = 0;      // complete runs of base sites
+      int_fastdiv tile_X0h;   // X[0] / 2
+      int_fastdiv tile_slice; // checkerboard sites in a z slice of a t slice
+      int_fastdiv tile_rem;   // base sites in the last, partial run
+
       static constexpr int overlap = 0;
+      static constexpr int n_tile = 3;
+      // log2 of the run length and of the t extent of each ordering: 32 x 1, 16 x 2 and 8 x 4 sites in (x_cb, t)
+      static constexpr int tile_lw_list[n_tile] = {0, 4, 3};
+      static constexpr int tile_lt_list[n_tile] = {0, 1, 2};
+
+      /** whether ordering t can be used on this lattice */
+      bool tile_valid(int t) const
+      {
+        if (t == 0) return true;
+        return t > 0 && t < n_tile && (this->X[0] / 2 * this->X[1]) % 2 == 0
+          && this->X[3] % (1 << tile_lt_list[t]) == 0;
+      }
+
+      void set_tile(int t)
+      {
+        if (!tile_valid(t)) errorQuda("Invalid site ordering %d", t);
+        tile = t;
+        tile_lw = tile_lw_list[t];
+        tile_lt = tile_lt_list[t];
+        if (t == 0) return;
+        tile_X0h = this->X[0] / 2;
+        tile_slice = this->X[0] / 2 * this->X[1];
+        const int n_base = this->X[0] / 2 * this->X[1] * this->X[2] * (this->X[3] >> tile_lt);
+        tile_runs = n_base >> tile_lw;
+        const int rem = n_base - (tile_runs << tile_lw);
+        tile_rem = rem > 0 ? rem : 1;
+      }
 
       StaplesPerSiteArg(GaugeField &force, const GaugeField &oProd, const GaugeField &link,
                         const PathCoefficients<real> &act_path_coeff) :
@@ -1184,10 +1221,42 @@ namespace quda {
         f.save(t);
       }
 
+      /**
+         Coordinates of checkerboard thread index x_cb.  With tiling, the base sites (t a multiple of 2^lt) are
+         taken in memory order in runs of 2^lw, and a warp holds 32 / 2^lw runs: one run and the same run in the
+         following t slices, so links reached by a t hop are mostly ones the warp loads anyway.  The checkerboard
+         size of an (x, y) plane is even, so each run starts on an even index and, with 16-byte elements, on a
+         32-byte sector.
+      */
+      __device__ __host__ __forceinline__ void coords(int x[4], int x_cb, int parity) const
+      {
+        if (arg.tile == 0) {
+          getCoords(x, x_cb, arg.X, parity);
+          return;
+        }
+        const int lw = arg.tile_lw;
+        int B, dt;
+        if (x_cb < (arg.tile_runs << 5)) {
+          B = ((x_cb >> 5) << lw) + (x_cb & ((1 << lw) - 1));
+          dt = (x_cb & 31) >> lw;
+        } else { // the last, partial run
+          const int j = x_cb - (arg.tile_runs << 5);
+          dt = j / arg.tile_rem;
+          B = (arg.tile_runs << lw) + j - dt * arg.tile_rem;
+        }
+        const int zt = B / arg.tile_slice; // index of the (z, base t) slice
+        const int L = B - zt * arg.tile_slice;
+        const int t_base = zt / arg.X[2];
+        x[1] = L / arg.tile_X0h;
+        x[2] = zt - t_base * arg.X[2];
+        x[3] = (t_base << arg.tile_lt) + dt;
+        x[0] = 2 * (L - x[1] * arg.tile_X0h) + ((x[1] + x[2] + x[3] + parity) & 1);
+      }
+
       __device__ __host__ __forceinline__ void operator()(int x_cb, int parity, int sig)
       {
         int x[4];
-        getCoords(x, x_cb, arg.X, parity);
+        coords(x, x_cb, parity);
 #pragma unroll
         for (int d = 0; d < 4; d++) x[d] += arg.border[d];
         int e_cb = linkExtendedIndexMILC(x, arg);
