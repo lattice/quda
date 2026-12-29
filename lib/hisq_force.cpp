@@ -157,7 +157,9 @@ namespace quda
       GaugeField w_link = load_link(HisqForceLink::W, linkParam(link_recon));
 
       smeared_force.exchangeExtendedGhost(R);
-      link_force.exchangeExtendedGhost(R);
+      // the per-site staple kernels read link_force only on its interior, and its border is not read
+      // again before link_force is zeroed for the fat7 staples
+      if (hisqStaplesGatherMode() != 2) link_force.exchangeExtendedGhost(R);
 
       // Compute level two term
       hisqStaplesForce(link_force, smeared_force, w_link, act_path_coeff);

@@ -85,6 +85,18 @@ namespace quda
       }
     }
 
+    int hisqStaplesGatherMode()
+    {
+      static const int mode = [] {
+        char *env = getenv("QUDA_HISQ_STAPLES_GATHER");
+        int m = env ? atoi(env) : 2;
+        if (m < 0 || m > 2) errorQuda("Invalid QUDA_HISQ_STAPLES_GATHER=%d (0, 1 or 2)", m);
+        if (m != 2) logQuda(QUDA_SUMMARIZE, "HISQ staples force: QUDA_HISQ_STAPLES_GATHER=%d\n", m);
+        return m;
+      }();
+      return mode;
+    }
+
     void hisqStaplesForce(GaugeField &newOprod, const GaugeField &oprod, const GaugeField &link,
                           const double path_coeff_array[6])
     {

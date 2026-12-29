@@ -24,6 +24,17 @@ namespace quda {
                           const double path_coeff[6]);
 
     /**
+       @brief The staple-force algorithm, set by QUDA_HISQ_STAPLES_GATHER:
+       0: the scatter kernels (eight lattice-wide temporaries)
+       1: the scatter kernels for the 1-, 3-link and Lepage terms, per-site for the 5- and 7-link terms
+       (three temporaries)
+       2: per-site for every term, no temporaries (the default).  The per-site kernels read and write
+       newOprod only on its interior, so its border need not be exchanged first.
+       @return The algorithm
+    */
+    int hisqStaplesGatherMode();
+
+    /**
        @brief Compute the long-link contribution to the fermion force
        @param[out] newOprod The computed force output
        @param[in] oprod The previously computed input force

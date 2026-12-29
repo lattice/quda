@@ -526,24 +526,6 @@ namespace quda
       }
     };
 
-    /**
-       QUDA_HISQ_STAPLES_GATHER selects the staple-force algorithm:
-       0: the scatter kernels (eight lattice-wide temporaries)
-       1: the scatter kernels for the 1-, 3-link and Lepage terms, per-site for the 5- and 7-link terms (three
-       temporaries) 2: per-site for every term, no temporaries (the default)
-    */
-    inline int staplesGatherMode()
-    {
-      static const int mode = [] {
-        char *env = getenv("QUDA_HISQ_STAPLES_GATHER");
-        int m = env ? atoi(env) : 2;
-        if (m < 0 || m > 2) errorQuda("Invalid QUDA_HISQ_STAPLES_GATHER=%d (0, 1 or 2)", m);
-        if (m != 2) logQuda(QUDA_SUMMARIZE, "HISQ staples force: QUDA_HISQ_STAPLES_GATHER=%d\n", m);
-        return m;
-      }();
-      return mode;
-    }
-
     template <typename Float, int nColor, QudaReconstructType recon, QudaStaggeredPhase phase = QUDA_STAGGERED_PHASE_NO>
     struct HisqStaplesForce {
       using real = typename mapper<Float>::type;
@@ -691,7 +673,7 @@ namespace quda
 
       using real = typename mapper<Float>::type;
       const PathCoefficients<real> act_path_coeff(path_coeff_array);
-      const int mode = staplesGatherMode();
+      const int mode = hisqStaplesGatherMode();
 
       if (mode == 2) {
         StaplesPerSiteArg<Float, 3, recon, phase> arg(newOprod, oprod, link, act_path_coeff);
