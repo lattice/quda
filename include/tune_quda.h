@@ -228,13 +228,17 @@ namespace quda {
 
     /**
        @brief Largest ratio between successive numbers of resident blocks per SM tried when throttling the occupancy
-       (see advanceSharedBytes): each level allows at most this fraction of the blocks of the previous one
+       (see advanceSharedBytes): each level allows at most this fraction of the blocks of the previous one.  The value
+       is empirical: stepping down one block at a time made the throttled candidates most of the tuning time, and 0.75
+       left the tuned dslash performance unchanged (GV100, mean -0.1%) while cutting its tuning time by a third.  Occupancy tuning matters less on newer architectures than on Volta, and to a
+       lesser extent Ampere.
     */
     static constexpr double occupancy_step = 0.75;
 
     /**
        @brief Smallest number of resident threads per SM (4 warps of 32 threads) tried when throttling the occupancy
-       (see advanceSharedBytes)
+       (see advanceSharedBytes).  Empirical: no occupancy-throttled dslash winner had fewer resident warps.  A kernel
+       whose maximum occupancy is already below this has no throttled candidates, only the unthrottled launch.
     */
     static constexpr int min_resident_threads = 128;
 
