@@ -1,3 +1,4 @@
+#include <exception>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -175,9 +176,60 @@ const char *getOmpThreadStr()
   return omp_thread_string.c_str();
 }
 
-[[noreturn]] void errorQuda_(const char *func, const char *file, int line)
+namespace quda
+{
+  static bool error_throw = false;
+  static std::terminate_handler prev_terminate_handler = nullptr;
+
+  /**
+     @brief Terminate handler installed while throw-on-error mode is
+     enabled.  If an exception escapes (e.g., a quda::error that was
+     not caught), this aborts all ranks through comm_abort, as
+     errorQuda would in its default mode, rather than terminating only
+     the local rank and leaving the others to hang.
+  */
+  [[noreturn]] static void terminate_handler()
+  {
+    if (auto eptr = std::current_exception()) {
+      try {
+        std::rethrow_exception(eptr);
+      } catch (const quda::error &e) {
+        fprintf(getOutputFile(), "%sERROR: uncaught quda::error \"%s\" from %s:%d in %s(), aborting\n",
+                getOutputPrefix(), e.what(), e.file(), e.line(), e.func());
+      } catch (const std::exception &e) {
+        fprintf(getOutputFile(), "%sERROR: uncaught exception \"%s\", aborting\n", getOutputPrefix(), e.what());
+      } catch (...) {
+        fprintf(getOutputFile(), "%sERROR: uncaught exception, aborting\n", getOutputPrefix());
+      }
+    } else {
+      fprintf(getOutputFile(), "%sERROR: std::terminate called, aborting\n", getOutputPrefix());
+    }
+    fflush(getOutputFile());
+    comm_abort(1);
+  }
+
+  void set_error_throw(bool throw_on_error)
+  {
+    if (throw_on_error && !error_throw) {
+      prev_terminate_handler = std::set_terminate(terminate_handler);
+    } else if (!throw_on_error && error_throw) {
+      std::set_terminate(prev_terminate_handler);
+      prev_terminate_handler = nullptr;
+    }
+    error_throw = throw_on_error;
+  }
+
+  bool get_error_throw() { return error_throw; }
+} // namespace quda
+
+[[noreturn]] void errorQuda_(const char *func, const char *file, int line, const char *msg)
 {
   fprintf(getOutputFile(), " (rank %d, host %s, %s:%d in %s())\n", comm_rank_global(), comm_hostname(), file, line, func);
+  if (quda::get_error_throw()) {
+    fflush(getOutputFile());
+    throw quda::error(msg, func, file, line);
+  }
+
   fprintf(getOutputFile(), "%s       last kernel called was (name=%s,volume=%s,aux=%s)\n", getOutputPrefix(),
           quda::getLastTuneKey().name, quda::getLastTuneKey().volume, quda::getLastTuneKey().aux);
 

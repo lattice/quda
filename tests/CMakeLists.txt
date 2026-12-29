@@ -190,6 +190,29 @@ if(QUDA_MULTIGRID)
   quda_checkbuildtest(multigrid_evolve_test QUDA_BUILD_ALL_TESTS)
   install(TARGETS multigrid_evolve_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  # the multigrid drivers adapt to the null-space and multi-rhs sizes, and the precisions, this build instantiates
+  set(MG_TEST_DEFINITIONS "MG_TEST_NVEC_LIST=${QUDA_MULTIGRID_NVEC_LIST}"
+                          "MG_TEST_MRHS_LIST=${QUDA_MULTIGRID_MRHS_LIST}" "MG_TEST_PRECISION=${QUDA_PRECISION}")
+
+  if(QUDA_DIRAC_WILSON
+     OR QUDA_DIRAC_CLOVER
+     OR QUDA_DIRAC_TWISTED_MASS
+     OR QUDA_DIRAC_TWISTED_CLOVER)
+    add_executable(multigrid_test multigrid_test.cpp)
+    target_link_libraries(multigrid_test ${TEST_LIBS})
+    target_compile_definitions(multigrid_test PRIVATE ${MG_TEST_DEFINITIONS})
+    quda_checkbuildtest(multigrid_test QUDA_BUILD_ALL_TESTS)
+    install(TARGETS multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+
+  if(QUDA_DIRAC_STAGGERED)
+    add_executable(staggered_multigrid_test staggered_multigrid_test.cpp)
+    target_link_libraries(staggered_multigrid_test ${TEST_LIBS})
+    target_compile_definitions(staggered_multigrid_test PRIVATE ${MG_TEST_DEFINITIONS})
+    quda_checkbuildtest(staggered_multigrid_test QUDA_BUILD_ALL_TESTS)
+    install(TARGETS staggered_multigrid_test ${QUDA_EXCLUDE_FROM_INSTALL} DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+
 endif()
 
 if(QUDA_BUILD_NATIVE_LAPACK)
@@ -1768,6 +1791,54 @@ endif()
 add_test(NAME tune_test
          COMMAND  ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:tune_test> ${MPIEXEC_POSTFLAGS}
                    --gtest_output=xml:tune_test.xml)
+
+# Multigrid tests: the default configurations use 24 null-space vectors on the aggregation levels, and need a
+# double/single precision pair, so only register them when the build instantiates those.  Single is required even
+# for a half-precision hierarchy: the multigrid setup computes in at least single (the null-space vectors, the
+# coarse operators and the Kahler-Dirac inverse), storing the result in half
+if(QUDA_MULTIGRID AND double_prec AND single_prec)
+  string(REPLACE "," ";" MG_TEST_NVEC_LIST "${QUDA_MULTIGRID_NVEC_LIST}")
+  if("24" IN_LIST MG_TEST_NVEC_LIST)
+    if(QUDA_DIRAC_WILSON)
+      add_test(NAME multigrid_test_wilson
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type wilson
+        --gtest_output=xml:multigrid_test_wilson.xml)
+    endif()
+
+    if(QUDA_DIRAC_CLOVER)
+      add_test(NAME multigrid_test_clover
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type clover
+        --gtest_output=xml:multigrid_test_clover.xml)
+    endif()
+
+    if(QUDA_DIRAC_TWISTED_MASS)
+      add_test(NAME multigrid_test_twisted_mass
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type twisted-mass
+        --gtest_output=xml:multigrid_test_twisted_mass.xml)
+    endif()
+
+    if(QUDA_DIRAC_TWISTED_CLOVER)
+      add_test(NAME multigrid_test_twisted_clover
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type twisted-clover
+        --gtest_output=xml:multigrid_test_twisted_clover.xml)
+    endif()
+
+    if(QUDA_DIRAC_STAGGERED)
+      add_test(NAME multigrid_test_staggered
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type asqtad
+        --gtest_output=xml:multigrid_test_staggered.xml)
+      add_test(NAME multigrid_test_staggered_naive
+        COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:staggered_multigrid_test> ${MPIEXEC_POSTFLAGS}
+        --dslash-type staggered
+        --gtest_output=xml:multigrid_test_staggered_naive.xml)
+    endif()
+  endif()
+endif()
 
 # P2P island emulation (QUDA_TEST_P2P_ISLANDS): ranks in different islands must not use peer-to-peer
 # communication with each other. Needs at least two ranks. Island layout and rank order are fixed at

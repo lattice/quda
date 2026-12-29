@@ -172,6 +172,27 @@ namespace quda
 
 #if defined(__CUDACC__) || defined(_NVHPC_CUDA) || (defined(__clang__) && defined(__CUDA__))
   /**
+    @brief Issue a TMA load from global memory to this CTA's shared memory.  The
+    shared::cta destination form needs PTX ISA 8.6 (CUDA 12.8); before that, use
+    the shared::cluster form, which a CTA's own shared memory address also satisfies.
+    @param smem_ptr The destination shared memory pointer
+    @param map Points to the TMA descriptor
+    @param coords The tensor coordinates of the box
+    @param bar The barrier object that is to be used for the TMA load
+   */
+  template <int N>
+  __device__ void inline tma_load(void *smem_ptr, const CUtensorMap *map, const int32_t (&coords)[N], barrier_t *bar)
+  {
+#if __cccl_ptx_isa >= 860
+    cuda::ptx::cp_async_bulk_tensor(cuda::ptx::space_shared, cuda::ptx::space_global, smem_ptr, map, coords,
+                                    reinterpret_cast<uint64_t *>(bar));
+#else
+    cuda::ptx::cp_async_bulk_tensor(cuda::ptx::space_cluster, cuda::ptx::space_global, smem_ptr, map, coords,
+                                    reinterpret_cast<uint64_t *>(bar));
+#endif
+  }
+
+  /**
     @brief Launch TMA load from a 5-d tensor in global memory to a 2-d box in shared memory.
     @param smem_ptr The destination shared memory pointer
     @param map Points to the TMA descriptor
@@ -189,8 +210,7 @@ namespace quda
     static_assert(box_a <= tma_box_limit);
     static_assert(box_b <= tma_box_limit);
     int32_t coords[5] = {offset_a, offset_b, offset_c, offset_d, offset_e};
-    cuda::ptx::cp_async_bulk_tensor(cuda::ptx::space_shared, cuda::ptx::space_global, smem_ptr, map, coords,
-                                    reinterpret_cast<uint64_t *>(bar));
+    tma_load(smem_ptr, map, coords, bar);
   }
 
   /**
@@ -210,8 +230,7 @@ namespace quda
     static_assert(box_a <= tma_box_limit);
     static_assert(box_b <= tma_box_limit);
     int32_t coords[4] = {offset_a, offset_b, offset_c, offset_d};
-    cuda::ptx::cp_async_bulk_tensor(cuda::ptx::space_shared, cuda::ptx::space_global, smem_ptr, map, coords,
-                                    reinterpret_cast<uint64_t *>(bar));
+    tma_load(smem_ptr, map, coords, bar);
   }
 #endif
 

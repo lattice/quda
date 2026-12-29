@@ -2,6 +2,7 @@
 
 #include <multigrid.h>
 #include <multigrid.hpp>
+#include <multigrid_check.h>
 #include <tune_quda.h>
 #include <random_quda.h>
 #include <vector_io.h>
@@ -726,11 +727,6 @@ namespace quda
     popLevel();
   }
 
-  bool check_deviation(real_t deviation, double tol)
-  {
-    return (deviation > tol || std::isnan(deviation) || std::isinf(deviation));
-  }
-
   /**
      Verification that the constructed multigrid operator is valid
   */
@@ -738,380 +734,118 @@ namespace quda
   {
     pushLevel(param.level);
 
-    QudaPrecision prec
-      = std::min(param.mg_global.precision_null[param.level], param.mg_global.invert_param->cuda_prec_sloppy);
-    // may want to revisit this---these were relaxed for cases where ghost_precision < precision
-    // these were set while hacking in tests of quarter precision ghosts
-    // moreover, we can improve the precision of block ortho with a tighter max than 1.0
-    double tol;
-    switch (prec) {
-    case QUDA_QUARTER_PRECISION: tol = 5e-2; break;
-    case QUDA_HALF_PRECISION: tol = 5e-2; break;
-    case QUDA_SINGLE_PRECISION: tol = 2e-3; break;
-    default: tol = 1e-8;
+    auto results = multigrid_check::check_level(param, *transfer, *diracResidual, *diracSmoother, *diracCoarseResidual,
+                                                *diracCoarseSmoother, *rng);
+    for (const auto &r : results) {
+      if (!multigrid_check::exceeds(r.deviation, r.tol)) continue;
+      if (r.required)
+        errorQuda("%s failed: %e > %e", r.name.c_str(), r.deviation, r.tol);
+      else
+        warningQuda("%s failed: %e > %e", r.name.c_str(), r.deviation, r.tol);
     }
 
-    // temporary fields used for verification
-    std::vector<ColorSpinorField> fine_tmp(param.Nvec);
+    // the remaining diagnostics are informational, and need workspace and the coarse solver
+    bool oblique = param.transfer_type == QUDA_TRANSFER_AGGREGATE && param.mg_global.run_oblique_proj_check;
+    bool low_mode = param.transfer_type == QUDA_TRANSFER_AGGREGATE && param.mg_global.run_low_mode_check;
+    if (!oblique && !low_mode) {
+      if (recursively && param.level < param.Nlevel - 2) coarse->verify(true);
+      popLevel();
+      return;
+    }
+
     ColorSpinorParam fine_param(param.B[0]);
     fine_param.setPrecision(param.mg_global.invert_param->cuda_prec_sloppy, QUDA_INVALID_PRECISION,
                             fine_param.location == QUDA_CUDA_FIELD_LOCATION ? true : false);
     fine_param.gammaBasis
       = (param.level > 0 || param.B[0].Nspin() == 1) ? QUDA_DEGRAND_ROSSI_GAMMA_BASIS : QUDA_UKQCD_GAMMA_BASIS;
-    for (auto &f : fine_tmp) f = ColorSpinorField(fine_param);
+    ColorSpinorField tmp1(fine_param);
+    ColorSpinorField tmp2(fine_param);
 
-    std::vector<ColorSpinorField> coarse_tmp(param.Nvec);
-    ColorSpinorParam coarse_param(r_coarse[0]);
-    for (auto &c : coarse_tmp) c = ColorSpinorField(coarse_param);
-
-    auto &tmp1 = fine_tmp[0];
-    auto &tmp2 = fine_tmp[1];
-    auto &tmp_coarse = coarse_tmp[0];
-
-    vector<real_t> B_norm;
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) B_norm = norm2(param.B);
-
-    // No need to check (projector) v_k for staggered case
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) {
-
-      logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P P^\\dagger) v_k for %d vectors\n", param.Nvec);
-
-      // change fine_tmp to match B basis to allow comparison
-      auto basis = fine_tmp[0].GammaBasis();
-      for (auto &f : fine_tmp) f.GammaBasis(param.B[0].GammaBasis());
-      transfer->R(coarse_tmp, param.B);
-      transfer->P(fine_tmp, coarse_tmp);
-
-      auto max_deviation = blas::max_deviation(param.B, fine_tmp);
-      auto deviation = xmyNorm(param.B, fine_tmp);
-      auto coarse_norm = norm2(coarse_tmp);
-      auto fine_norm = norm2(fine_tmp);
-      for (auto i = 0; i < param.Nvec; i++) {
-        auto l2_deviation = sqrt(deviation[i]) / B_norm[i];
-        logQuda(
-          QUDA_VERBOSE, "Vector %d: L2 norms v_k = %e P^\\dagger v_k = %e (1 - P P^\\dagger) v_k = %e; Deviations: L2 relative = %e, max = %e\n",
-          i, B_norm[i], coarse_norm[i], fine_norm[i], l2_deviation, max_deviation[i][0]);
-        if (check_deviation(l2_deviation, tol))
-          errorQuda("k=%d orthonormality failed: L2 relative deviation %e > %e", i, l2_deviation, tol);
-        if (check_deviation(max_deviation[i][0], tol))
-          errorQuda("k=%d orthonormality failed: max deviation %e > %e", i, max_deviation[i][0], tol);
+    // create coarse residual and solution vectors if not already created
+    for (auto *v : {&r_coarse, &x_coarse}) {
+      if (v->empty()) {
+        v->resize(1);
+        (*v)[0] = param.B[0].create_coarse(param.geoBlockSize, param.spinBlockSize, param.Nvec,
+                                           param.mg_global.invert_param->cuda_prec_sloppy,
+                                           param.mg_global.location[param.level + 1]);
       }
-      for (auto &f : fine_tmp) f.GammaBasis(basis); // restore basis
+    }
 
-      // the oblique check
-      if (param.mg_global.run_oblique_proj_check) {
-        sprintf(prefix, "MG level %d (%s): Null vector Oblique Projections : ", param.level + 1,
-                param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-        setOutputPrefix(prefix);
+    vector<real_t> B_norm = norm2(param.B);
 
-        // Oblique projections
-        logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for %d vectors\n", param.Nvec);
+    if (oblique) {
+      sprintf(prefix, "MG level %d (%s): Null vector Oblique Projections : ", param.level + 1,
+              param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
 
-        for (int i = 0; i < param.Nvec; i++) {
+      // Oblique projections
+      logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for %d vectors\n", param.Nvec);
+
+      for (int i = 0; i < param.Nvec; i++) {
+        transfer->R(r_coarse[0], param.B[i]);
+        (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
+        setOutputPrefix(prefix);                    // restore prefix after return from coarse grid
+        transfer->P(tmp2, x_coarse[0]);
+        (*param.matResidual)(tmp1, tmp2);
+        tmp2 = param.B[i];
+        logQuda(QUDA_SUMMARIZE, "Vector %d: norms %e %e\n", i, B_norm[i], norm2(tmp1));
+        logQuda(QUDA_SUMMARIZE, "relative residual = %e\n", sqrt(xmyNorm(tmp2, tmp1) / B_norm[i]));
+      }
+
+      sprintf(prefix, "MG level %d (%s): ", param.level + 1, param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
+    }
+
+    // Not useful for staggered op since it's a unitary transform
+    if (low_mode) {
+
+      sprintf(prefix, "MG level %d (%s): eigenvector overlap : ", param.level + 1,
+              param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+      setOutputPrefix(prefix);
+
+      // Reuse the space for the Null vectors. By this point,
+      // the coarse grid has already been constructed.
+      generateEigenVectors();
+
+      for (int i = 0; i < param.Nvec; i++) {
+
+        // Restrict Evec, place result in r_coarse
+        transfer->R(r_coarse[0], param.B[i]);
+        // Prolong r_coarse, place result in tmp2
+        transfer->P(tmp2, r_coarse[0]);
+
+        printfQuda("Vector %d: norms v_k = %e P^dag v_k = %e PP^dag v_k = %e\n", i, B_norm[i], norm2(r_coarse[0]),
+                   norm2(tmp2));
+
+        // Compare v_k and PP^dag v_k.
+        auto max_deviation = blas::max_deviation(tmp2, param.B[i]);
+        auto l2_deviation = sqrt(xmyNorm(param.B[i], tmp2) / B_norm[i]);
+        printfQuda("L2 relative deviation = %e max deviation = %e\n", l2_deviation, max_deviation[0]);
+
+        if (param.mg_global.run_oblique_proj_check) {
+
+          sprintf(prefix, "MG level %d (%s): eigenvector Oblique Projections : ", param.level + 1,
+                  param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
+          setOutputPrefix(prefix);
+
+          // Oblique projections
+          logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for vector %d\n", i);
+
           transfer->R(r_coarse[0], param.B[i]);
           (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
           setOutputPrefix(prefix);                // restore prefix after return from coarse grid
           transfer->P(tmp2, x_coarse[0]);
           (*param.matResidual)(tmp1, tmp2);
-          tmp2 = param.B[i];
-          logQuda(QUDA_SUMMARIZE, "Vector %d: norms %e %e\n", i, B_norm[i], norm2(tmp1));
-          logQuda(QUDA_SUMMARIZE, "relative residual = %e\n", sqrt(xmyNorm(tmp2, tmp1) / B_norm[i]));
+
+          logQuda(QUDA_SUMMARIZE, "Vector %d: norms v_k %e DP(P^dagDP)P^dag v_k %e\n", i, B_norm[i], norm2(tmp1));
+          max_deviation = blas::max_deviation(tmp1, param.B[i]);
+          logQuda(QUDA_SUMMARIZE, "L2 relative deviation = %e, max deviation = %e\n",
+                  sqrt(xmyNorm(param.B[i], tmp1) / B_norm[i]), max_deviation[0]);
         }
 
-        sprintf(prefix, "MG level %d (%s): ", param.level + 1, param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-        setOutputPrefix(prefix);
-      }
-    }
-
-#if 0
-    logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - D P (P^\\dagger D P) P^\\dagger v_k || / || v_k || for %d vectors\n",
-            param.Nvec);
-
-    for (int i=0; i<param.Nvec; i++) {
-      transfer->R(r_coarse, param.B[i]);
-      (*coarse)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
-      setOutputPrefix(prefix); // restore output prefix
-      transfer->P(tmp2, x_coarse[0]);
-      param.matResidual(tmp1, tmp2);
-      tmp2 = param.B[i];
-      logQuda(QUDA_SUMMARIZE, "Vector %d: norms %e %e ", i, B_norm[i], norm2(tmp1));
-      logQuda(QUDA_SUMMARIZE, "relative residual = %e\n", sqrt(xmyNorm(tmp2, tmp1) / B_norm[i]));
-    }
-#endif
-
-    // create coarse residual vector if not already created in verify()
-    if (r_coarse.empty()) {
-      r_coarse.resize(1);
-      r_coarse[0] = param.B[0].create_coarse(param.geoBlockSize, param.spinBlockSize, param.Nvec,
-                                             param.mg_global.invert_param->cuda_prec_sloppy,
-                                             param.mg_global.location[param.level + 1]);
-    }
-
-    // create coarse solution vector if not already created in verify()
-    if (x_coarse.empty()) {
-      x_coarse.resize(1);
-      x_coarse[0] = param.B[0].create_coarse(param.geoBlockSize, param.spinBlockSize, param.Nvec,
-                                             param.mg_global.invert_param->cuda_prec_sloppy,
-                                             param.mg_global.location[param.level + 1]);
-    }
-
-    {
-      logQuda(QUDA_SUMMARIZE, "Checking 0 = (1 - P^\\dagger P) eta_c\n");
-
-      spinorNoise(x_coarse[0], *rng, QUDA_NOISE_UNIFORM);
-      transfer->P(tmp2, x_coarse[0]);
-      transfer->R(r_coarse[0], tmp2);
-      auto r2 = norm2(r_coarse[0]);
-      auto max_deviation = blas::max_deviation(r_coarse[0], x_coarse[0]);
-      auto l2_deviation = sqrt(xmyNorm(x_coarse[0], r_coarse[0]) / norm2(x_coarse[0]));
-      logQuda(QUDA_VERBOSE, "L2 norms %e %e (fine tmp %e); Deviations: L2 relative = %e, max = %e\n",
-              norm2(x_coarse[0]), r2, norm2(tmp2), l2_deviation, max_deviation[0]);
-      if (check_deviation(l2_deviation, tol))
-        errorQuda("coarse span failed: L2 relative deviation = %e > %e", l2_deviation, tol);
-      if (check_deviation(max_deviation[0], tol))
-        errorQuda("coarse span failed: max deviation = %e > %e", max_deviation[0], tol);
-    }
-
-    logQuda(QUDA_SUMMARIZE, "Checking 0 = (D_c - P^\\dagger D P) (native coarse operator to emulated operator)\n");
-    zero(tmp_coarse);
-    zero(r_coarse);
-
-#if 0 // debugging trick: point source matrix elements
-    tmp_coarse.Source(QUDA_POINT_SOURCE, 0, 0, 0);
-#else
-    spinorNoise(tmp_coarse, *rng, QUDA_NOISE_UNIFORM);
-#endif
-
-    // put a non-trivial vector on the fine level as well
-    transfer->P(tmp1, tmp_coarse);
-
-    // the three-hop terms in ASQTAD can break the verification depending on how we're coarsening the operator
-    // and if the aggregate size is too small in a direction
-    bool can_verify = true;
-
-    if ((param.transfer_type == QUDA_TRANSFER_OPTIMIZED_KD || param.transfer_type == QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG)
-        && (diracSmoother->getDiracType() == QUDA_STAGGERED_DIRAC
-            || diracSmoother->getDiracType() == QUDA_STAGGEREDPC_DIRAC || diracSmoother->getDiracType() == QUDA_ASQTAD_DIRAC
-            || diracSmoother->getDiracType() == QUDA_ASQTADPC_DIRAC)) {
-      // If we're doing an optimized build with the staggered operator, we need to skip the verify on level 0
-      can_verify = false;
-      logQuda(QUDA_VERBOSE,
-              "Intentionally skipping staggered -> staggered KD verify because it's not a \"real\" coarsen\n");
-    } else if (diracSmoother->getDiracType() == QUDA_ASQTAD_DIRAC || diracSmoother->getDiracType() == QUDA_ASQTADKD_DIRAC
-               || diracSmoother->getDiracType() == QUDA_ASQTADPC_DIRAC) {
-      // If we're doing anything with the asqtad operator, the long links can make verification difficult
-
-      if (param.transfer_type == QUDA_TRANSFER_COARSE_KD || param.transfer_type == QUDA_TRANSFER_OPTIMIZED_KD_DROP_LONG) {
-        can_verify = false;
-        logQuda(QUDA_VERBOSE, "Using the naively coarsened KD operator with asqtad long links, skipping verify...\n");
-      } else if (param.transfer_type == QUDA_TRANSFER_AGGREGATE || param.transfer_type == QUDA_TRANSFER_OPTIMIZED_KD) {
-        // need to see if the aggregate is smaller than 3 in any direction
-        for (int d = 0; d < 4; d++) {
-          if (param.mg_global.geo_block_size[param.level][d] < 3) {
-            can_verify = false;
-            logQuda(QUDA_VERBOSE,
-                    "Aggregation geo_block_size[%d] = %d is less than 3, skipping verify for asqtad coarsen...\n", d,
-                    param.mg_global.geo_block_size[param.level][d]);
-          }
-        }
-      }
-    }
-
-    if (can_verify) {
-
-      if (param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE) {
-        real_t kappa = diracResidual->Kappa();
-        real_t mass = diracResidual->Mass();
-        if (param.level == 0) {
-          if (tmp1.Nspin() == 4) {
-            diracSmoother->DslashXpay(tmp2.Even(), tmp1.Odd(), QUDA_EVEN_PARITY, tmp1.Even(), -kappa);
-            diracSmoother->DslashXpay(tmp2.Odd(), tmp1.Even(), QUDA_ODD_PARITY, tmp1.Odd(), -kappa);
-          } else if (tmp1.Nspin() == 2) { // if the coarse op is on top
-            diracSmoother->DslashXpay(tmp2.Even(), tmp1.Odd(), QUDA_EVEN_PARITY, tmp1.Even(), 1.0);
-            diracSmoother->DslashXpay(tmp2.Odd(), tmp1.Even(), QUDA_ODD_PARITY, tmp1.Odd(), 1.0);
-          } else { // staggered
-            diracSmoother->DslashXpay(tmp2.Even(), tmp1.Odd(), QUDA_EVEN_PARITY, tmp1.Even(),
-                                      2.0 * mass); // stag convention
-            diracSmoother->DslashXpay(tmp2.Odd(), tmp1.Even(), QUDA_ODD_PARITY, tmp1.Odd(),
-                                      2.0 * mass); // stag convention
-          }
-        } else { // this is a hack since the coarse Dslash doesn't properly use the same xpay conventions yet
-          diracSmoother->DslashXpay(tmp2.Even(), tmp1.Odd(), QUDA_EVEN_PARITY, tmp1.Even(), 1.0);
-          diracSmoother->DslashXpay(tmp2.Odd(), tmp1.Even(), QUDA_ODD_PARITY, tmp1.Odd(), 1.0);
-        }
-      } else {
-        (*param.matResidual)(tmp2, tmp1);
-      }
-
-      transfer->R(x_coarse[0], tmp2);
-      static_cast<DiracCoarse *>(diracCoarseResidual)->M(r_coarse[0], tmp_coarse);
-
-#if 0 // enable to print out emulated and actual coarse-grid operator vectors for debugging
-      setOutputPrefix("");
-
-      for (unsigned int rank = 0; rank < comm_size(); rank++) { // this ensures that we print each rank in order
-        comm_barrier();
-        printfQuda("\nemulated\n");
-        comm_barrier();
-        for (int parity = 0; parity < 2; parity++)
-          for (unsigned int x_cb = 0; x_cb < x_coarse[0].VolumeCB(); x_cb++) x_coarse[0].PrintVector(parity, x_cb, rank);
-
-        comm_barrier();
-        printfQuda("\nactual\n");
-        comm_barrier();
-        for (int parity = 0; parity < 2; parity++)
-          for (unsigned int x_cb = 0; x_cb < r_coarse[0].VolumeCB(); x_cb++) r_coarse[0].PrintVector(parity, x_cb, rank);
-      }
-      setOutputPrefix(prefix);
-#endif
-
-      real_t r_nrm = norm2(r_coarse[0]);
-      auto max_deviation = blas::max_deviation(r_coarse[0], x_coarse[0]);
-      auto l2_deviation = sqrt(xmyNorm(x_coarse[0], r_coarse[0]) / norm2(x_coarse[0]));
-
-      if (diracResidual->Mu() != 0.0) {
-        // When the mu is shifted on the coarse level; we can compute exactly the error we introduce in the check:
-        //  it is given by 2*kappa*delta_mu || tmp_coarse ||; where tmp_coarse is the random vector generated for the test
-        double delta_factor = param.mg_global.mu_factor[param.level + 1] - param.mg_global.mu_factor[param.level];
-        if (quda::fabs(delta_factor) > tol) {
-          real_t delta_a = delta_factor * 2.0 * diracResidual->Kappa() * diracResidual->Mu()
-            * static_cast<real_t>(static_cast<int>(transfer->Vectors().TwistFlavor()));
-          l2_deviation -= quda::fabs(delta_a) * sqrt(norm2(tmp_coarse) / norm2(x_coarse[0]));
-          l2_deviation = quda::fabs(l2_deviation);
-          max_deviation[0] -= quda::fabs(delta_a);
-        }
-      }
-      logQuda(QUDA_VERBOSE, "L2 norms: Emulated = %e, Native = %e; Deviations: L2 relative = %e, max = %e\n",
-              norm2(x_coarse[0]), r_nrm, l2_deviation, max_deviation[0]);
-
-      if (check_deviation(l2_deviation, tol))
-        errorQuda("Coarse operator failed: L2 relative deviation = %e > %e", l2_deviation, tol);
-      if (check_deviation(max_deviation[0], tol))
-        warningQuda("Coarse operator failed: max deviation = %e > %e", max_deviation[0], tol);
-    }
-
-    // check the preconditioned operator construction on the lower level if applicable
-    bool coarse_was_preconditioned = (param.mg_global.coarse_grid_solution_type[param.level + 1] == QUDA_MATPC_SOLUTION
-                                      && param.mg_global.smoother_solve_type[param.level + 1] == QUDA_DIRECT_PC_SOLVE);
-    if (coarse_was_preconditioned) {
-      // check eo
-      logQuda(QUDA_SUMMARIZE, "Checking Deo of preconditioned operator 0 = \\hat{D}_c - A^{-1} D_c\n");
-      static_cast<DiracCoarse *>(diracCoarseResidual)->Dslash(r_coarse[0].Even(), tmp_coarse.Odd(), QUDA_EVEN_PARITY);
-      static_cast<DiracCoarse *>(diracCoarseResidual)->CloverInv(x_coarse[0].Even(), r_coarse[0].Even(), QUDA_EVEN_PARITY);
-      static_cast<DiracCoarsePC *>(diracCoarseSmoother)->Dslash(r_coarse[0].Even(), tmp_coarse.Odd(), QUDA_EVEN_PARITY);
-      real_t r_nrm = norm2(r_coarse[0].Even());
-      auto max_deviation = blas::max_deviation(r_coarse[0].Even(), x_coarse[0].Even());
-      auto l2_deviation = sqrt(xmyNorm(x_coarse[0].Even(), r_coarse[0].Even()) / norm2(x_coarse[0].Even()));
-      logQuda(QUDA_VERBOSE, "L2 norms: Emulated = %e, Native = %e; Deviations: L2 relative = %e, max = %e\n",
-              norm2(x_coarse[0].Even()), r_nrm, l2_deviation, max_deviation[0]);
-      if (check_deviation(l2_deviation, tol))
-        errorQuda("Preconditioned Deo failed: L2 relative deviation = %e > %e", l2_deviation, tol);
-      if (check_deviation(max_deviation[0], tol))
-        errorQuda("Preconditioned Deo failed: max deviation = %e > %e", max_deviation[0], tol);
-
-      // check Doe
-      logQuda(QUDA_SUMMARIZE, "Checking Doe of preconditioned operator 0 = \\hat{D}_c - A^{-1} D_c\n");
-      static_cast<DiracCoarse *>(diracCoarseResidual)->Dslash(r_coarse[0].Odd(), tmp_coarse.Even(), QUDA_ODD_PARITY);
-      static_cast<DiracCoarse *>(diracCoarseResidual)->CloverInv(x_coarse[0].Odd(), r_coarse[0].Odd(), QUDA_ODD_PARITY);
-      static_cast<DiracCoarsePC *>(diracCoarseSmoother)->Dslash(r_coarse[0].Odd(), tmp_coarse.Even(), QUDA_ODD_PARITY);
-      r_nrm = norm2(r_coarse[0].Odd());
-      max_deviation = blas::max_deviation(r_coarse[0].Odd(), x_coarse[0].Odd());
-      l2_deviation = sqrt(xmyNorm(x_coarse[0].Odd(), r_coarse[0].Odd()) / norm2(x_coarse[0].Odd()));
-      logQuda(QUDA_VERBOSE, "L2 norms: Emulated = %e, Native = %e; Deviations: L2 relative = %e, max = %e\n",
-              norm2(x_coarse[0].Odd()), r_nrm, l2_deviation, max_deviation[0]);
-      if (check_deviation(l2_deviation, tol))
-        errorQuda("Preconditioned Doe failed: L2 relative deviation = %e > %e", l2_deviation, tol);
-      if (check_deviation(max_deviation[0], tol))
-        errorQuda("Preconditioned Doe failed: max deviation = %e > %e", max_deviation[0], tol);
-    }
-
-    // here we check that the Hermitian conjugate operator is working
-    // as expected for both the smoother and residual Dirac operators
-    if (param.coarse_grid_solution_type == QUDA_MATPC_SOLUTION && param.smoother_solve_type == QUDA_DIRECT_PC_SOLVE) {
-      logQuda(QUDA_SUMMARIZE, "Checking normality of preconditioned operator\n");
-      if (tmp2.Nspin() == 1) { // if the outer op is the staggered op, just use M.
-        diracSmoother->M(tmp2.Even(), tmp1.Odd());
-      } else {
-        diracSmoother->MdagM(tmp2.Even(), tmp1.Odd());
-      }
-      complex_t dot = cDotProduct(tmp2.Even(), tmp1.Odd());
-      real_t deviation = quda::fabs(dot.imag()) / quda::fabs(dot.real());
-      logQuda(QUDA_VERBOSE,
-              "Smoother normal operator test (eta^dag M^dag M eta): real=%e imag=%e, relative imaginary deviation=%e\n",
-              real(dot), imag(dot), deviation);
-      if (check_deviation(deviation, tol))
-        errorQuda("Smoother operator normality failed: deviation = %e > %e", deviation, tol);
-    }
-
-    { // normal operator check for residual operator
-      logQuda(QUDA_SUMMARIZE, "Checking normality of residual operator\n");
-      if (tmp2.Nspin() != 1 || tmp2.SiteSubset() == QUDA_FULL_SITE_SUBSET) {
-        diracResidual->MdagM(tmp2, tmp1);
-      } else {
-        // staggered preconditioned op.
-        diracResidual->M(tmp2, tmp1);
-      }
-      complex_t dot = cDotProduct(tmp1, tmp2);
-      real_t deviation = quda::fabs(dot.imag()) / quda::fabs(dot.real());
-      logQuda(QUDA_VERBOSE,
-              "Normal operator test (eta^dag M^dag M eta): real=%e imag=%e, relative imaginary deviation=%e\n",
-              real(dot), imag(dot), deviation);
-      if (check_deviation(deviation, tol))
-        errorQuda("Residual operator normality failed: deviation = %e > %e", deviation, tol);
-    }
-
-    // Not useful for staggered op since it's a unitary transform
-    if (param.transfer_type == QUDA_TRANSFER_AGGREGATE) {
-      if (param.mg_global.run_low_mode_check) {
-
-        sprintf(prefix, "MG level %d (%s): eigenvector overlap : ", param.level + 1,
+        sprintf(prefix, "MG level %d (%s): ", param.level + 1,
                 param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
         setOutputPrefix(prefix);
-
-        // Reuse the space for the Null vectors. By this point,
-        // the coarse grid has already been constructed.
-        generateEigenVectors();
-
-        for (int i = 0; i < param.Nvec; i++) {
-
-          // Restrict Evec, place result in r_coarse
-          transfer->R(r_coarse[0], param.B[i]);
-          // Prolong r_coarse, place result in tmp2
-          transfer->P(tmp2, r_coarse[0]);
-
-          printfQuda("Vector %d: norms v_k = %e P^dag v_k = %e PP^dag v_k = %e\n", i, B_norm[i], norm2(r_coarse[0]),
-                     norm2(tmp2));
-
-          // Compare v_k and PP^dag v_k.
-          auto max_deviation = blas::max_deviation(tmp2, param.B[i]);
-          auto l2_deviation = sqrt(xmyNorm(param.B[i], tmp2) / B_norm[i]);
-          printfQuda("L2 relative deviation = %e max deviation = %e\n", l2_deviation, max_deviation[0]);
-
-          if (param.mg_global.run_oblique_proj_check) {
-
-            sprintf(prefix, "MG level %d (%s): eigenvector Oblique Projections : ", param.level + 1,
-                    param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-            setOutputPrefix(prefix);
-
-            // Oblique projections
-            logQuda(QUDA_SUMMARIZE, "Checking 1 > || (1 - DP(P^dagDP)P^dag) v_k || / || v_k || for vector %d\n", i);
-
-            transfer->R(r_coarse[0], param.B[i]);
-            (*coarse_solver)(x_coarse[0], r_coarse[0]); // this needs to be an exact solve to pass
-            setOutputPrefix(prefix);                // restore prefix after return from coarse grid
-            transfer->P(tmp2, x_coarse[0]);
-            (*param.matResidual)(tmp1, tmp2);
-
-            logQuda(QUDA_SUMMARIZE, "Vector %d: norms v_k %e DP(P^dagDP)P^dag v_k %e\n", i, B_norm[i], norm2(tmp1));
-            max_deviation = blas::max_deviation(tmp1, param.B[i]);
-            logQuda(QUDA_SUMMARIZE, "L2 relative deviation = %e, max deviation = %e\n",
-                    sqrt(xmyNorm(param.B[i], tmp1) / B_norm[i]), max_deviation[0]);
-          }
-
-          sprintf(prefix, "MG level %d (%s): ", param.level + 1,
-                  param.location == QUDA_CUDA_FIELD_LOCATION ? "GPU" : "CPU");
-          setOutputPrefix(prefix);
-        }
       }
     }
 

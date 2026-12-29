@@ -71,6 +71,7 @@ namespace quda {
   // forward declarations
   class MG;
   class DiracCoarse;
+  struct mg_test_access; // defined by the multigrid unit tests to inspect MG internals
 
   /**
      This struct contains all the metadata required to define the
@@ -261,6 +262,8 @@ namespace quda {
      Adaptive Multigrid solver
    */
   class MG : public Solver {
+
+    friend struct mg_test_access;
 
   private:
     /** Local copy of the multigrid metadata */

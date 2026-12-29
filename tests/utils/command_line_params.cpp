@@ -50,6 +50,8 @@ std::string latfile;
 std::string gauge_input;
 double gauge_input_width = 0.25;
 bool gauge_input_width_explicit = false;
+double gauge_heatbath_beta = 6.0;
+int gauge_heatbath_steps = 20;
 double gaussian_sigma = 0.2;
 std::string gauge_outfile;
 int Nsrc = 1;
@@ -573,9 +575,9 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
   quda_app
     ->add_option(
       "--gauge-input", gauge_input,
-      "Gauge field input mode: haar, unit, gaussian-su3, or load from the file of --load-gauge (default: the "
-      "test's own, usually haar)")
-    ->check(CLI::IsMember({"haar", "unit", "gaussian-su3", "load"}));
+      "Gauge field input mode: haar, unit, gaussian-su3, heatbath, or load from the file of --load-gauge (default: "
+      "the test's own, usually haar)")
+    ->check(CLI::IsMember({"haar", "unit", "gaussian-su3", "heatbath", "load"}));
   quda_app
     ->add_option(
       "--gauge-input-width",
@@ -591,6 +593,13 @@ std::shared_ptr<QUDAApp> make_app(std::string app_description, std::string app_n
       },
       "Gaussian width sigma for --gauge-input gaussian-su3 (default 0.25)")
     ->type_name("FLOAT");
+  quda_app->add_option("--gauge-heatbath-beta", gauge_heatbath_beta,
+                       "Wilson gauge action beta for --gauge-input heatbath (default 6.0)");
+  quda_app
+    ->add_option("--gauge-heatbath-steps", gauge_heatbath_steps,
+                 "Number of heatbath steps (each 5 heatbath and 5 overrelaxation sweeps) from a hot start for "
+                 "--gauge-input heatbath (default 20)")
+    ->check(CLI::Range(0, std::numeric_limits<int>::max()));
   quda_app->add_option("--use-split-gauge-bkup", use_split_gauge_bkup, "Use gauge split buff or not");
   quda_app->add_option("--Lsdim", Lsdim, "Set Ls dimension size(default 16)");
   quda_app->add_option("--mass", mass, "Mass of Dirac operator (default 0.1)");

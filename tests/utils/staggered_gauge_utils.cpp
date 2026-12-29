@@ -60,11 +60,12 @@ static void constructAsqtadLongLinks(void *const *longlink, GaugeInputMode mode,
 }
 
 void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, void **qdp_fatlink,
-                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu)
+                                      QudaGaugeParam &gauge_param, int argc, char **argv, bool compute_on_gpu,
+                                      GaugeInputMode default_mode)
 {
   gauge_param.reconstruct = QUDA_RECONSTRUCT_NO;
 
-  const GaugeInputMode mode = resolveGaugeInputMode(GaugeInputMode::HAAR);
+  const GaugeInputMode mode = resolveGaugeInputMode(default_mode);
 
   // without --compute-fat-long, asqtad's fat and long links are constructed directly instead of from thin links
   const bool construct_fat_long = dslash_type == QUDA_ASQTAD_DSLASH && !compute_fatlong;
@@ -86,7 +87,7 @@ void constructStaggeredHostGaugeField(void **qdp_inlink, void **qdp_longlink, vo
     // the Laplace operator takes the temporal boundary conditions but no staggered phases
     const QudaStaggeredPhase phase
       = dslash_type == QUDA_LAPLACE_DSLASH ? QUDA_STAGGERED_PHASE_NO : QUDA_STAGGERED_PHASE_MILC;
-    constructHostGaugeInputField(qdp_inlink, gauge_param, argc, argv, GaugeInputMode::HAAR, phase);
+    constructHostGaugeInputField(qdp_inlink, gauge_param, argc, argv, default_mode, phase);
   }
   if (construct_fat_long) constructAsqtadLongLinks(qdp_longlink, mode, gauge_param);
 

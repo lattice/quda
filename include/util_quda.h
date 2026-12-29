@@ -8,6 +8,8 @@
 #include <malloc_quda.h>
 #include <type_traits>
 #include <utility>
+#include <string>
+#include <stdexcept>
 #include <float128_t.h>
 
 namespace quda
@@ -17,6 +19,48 @@ namespace quda
   constexpr bool str_slant(const char *str) { return *str == '/' ? true : (*str ? str_slant(str + 1) : false); }
   constexpr const char *r_slant(const char *str) { return *str == '/' ? (str + 1) : r_slant(str - 1); }
   constexpr const char *file_name(const char *str) { return str_slant(str) ? r_slant(str_end(str)) : str; }
+
+  /**
+     @brief Exception thrown by errorQuda when throw-on-error mode is
+     enabled (see set_error_throw).  The message is the formatted
+     error message, without the location, which is available from
+     func(), file() and line().
+  */
+  class error : public std::runtime_error
+  {
+    std::string func_;
+    std::string file_;
+    int line_;
+
+  public:
+    error(const std::string &msg, const char *func, const char *file, int line) :
+      std::runtime_error(msg), func_(func), file_(file), line_(line)
+    {
+    }
+    const char *func() const { return func_.c_str(); }
+    const char *file() const { return file_.c_str(); }
+    int line() const { return line_; }
+  };
+
+  /**
+     @brief Set whether errorQuda throws a quda::error exception
+     instead of aborting.  This is intended for testing: it is only
+     safe for errors that are raised consistently on all ranks (else
+     the remaining ranks hang), the library state after an error is
+     not guaranteed to be consistent, and an error raised in a
+     destructor or other noexcept context still terminates.  While
+     enabled, a terminate handler is installed that aborts all ranks
+     (via comm_abort) if an exception escapes uncaught; the previous
+     handler is restored when disabled.  Default is false (abort).
+     @param[in] throw_on_error Whether to throw instead of abort
+  */
+  void set_error_throw(bool throw_on_error);
+
+  /**
+     @brief Query whether errorQuda throws instead of aborting
+     @return Whether throw-on-error mode is enabled
+  */
+  bool get_error_throw();
 } // namespace quda
 
 /**
@@ -89,7 +133,15 @@ char *getPrintBuffer();
 */
 const char *getOmpThreadStr();
 
-[[noreturn]] void errorQuda_(const char *func, const char *file, int line);
+/**
+   @brief Report the location of an error, and then either abort or,
+   if throw-on-error mode is enabled, throw a quda::error
+   @param[in] func Function name
+   @param[in] file File name
+   @param[in] line Line number
+   @param[in] msg The formatted error message
+*/
+[[noreturn]] void errorQuda_(const char *func, const char *file, int line, const char *msg);
 
 namespace quda
 {
@@ -165,13 +217,19 @@ namespace quda
     template <typename... Args>
     [[noreturn]] inline void errorQudaImpl(const char *func, const char *file, int line, const char *fmt, Args &&...args)
     {
-      fprintf(getOutputFile(), "%sERROR: ", getOutputPrefix());
+      // format the message once, so that it can be both printed and carried by the exception in throw mode
+      std::string msg;
       if constexpr (sizeof...(Args) == 0) {
-        fprintf(getOutputFile(), "%s", fmt);
+        msg = fmt;
       } else {
-        fprintf(getOutputFile(), fmt, printf_arg(std::forward<Args>(args))...);
+        int n = snprintf(nullptr, 0, fmt, printf_arg(args)...);
+        if (n > 0) {
+          msg.resize(n);
+          snprintf(msg.data(), n + 1, fmt, printf_arg(args)...);
+        }
       }
-      errorQuda_(func, file, line);
+      fprintf(getOutputFile(), "%sERROR: %s", getOutputPrefix(), msg.c_str());
+      errorQuda_(func, file, line, msg.c_str());
     }
 
     template <typename... Args> inline int sprintfQuda(char *buf, const char *fmt, Args &&...args)
