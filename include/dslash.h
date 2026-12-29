@@ -438,7 +438,7 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      // the first candidate of the occupancy sweep: the smallest shared memory capacity (see Tunable::advanceSharedBytes)
+      // the smallest shared memory capacity (see Tunable::advanceSharedBytes)
       param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
       param.resident_blocks = 0;
     }
@@ -456,7 +456,7 @@ namespace quda
         param.aux.x = 1;                                                        // packing blocks per direction
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
-      // the smallest shared memory capacity: the full L1 for a kernel that uses no shared memory
+      // the smallest shared memory capacity (see Tunable::advanceSharedBytes)
       param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
 
       // without tuning use the largest tile (the behaviour before the tile was tunable); set after the base call,
