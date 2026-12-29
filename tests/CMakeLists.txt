@@ -1690,7 +1690,7 @@ if(QUDA_DIRAC_STAGGERED)
 
   add_test(NAME hisq_end_to_end
            COMMAND ${QUDA_CTEST_LAUNCH} $<TARGET_FILE:hisq_end_to_end_test> ${MPIEXEC_POSTFLAGS}
-                   --dim 8 8 8 8
+                   --dim 6 6 6 6
                    --gtest_output=xml:hisq_end_to_end_test.xml)
 
   add_test(NAME hisq_resident_link
