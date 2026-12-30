@@ -185,7 +185,7 @@ namespace quda
 
     size_t shared_memory_allocation_granularity() { return 1; }
 
-    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs()
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs(bool)
     {
       // the carve-out does not apply: a single capacity, the shared memory per compute unit
       static const std::vector<std::pair<int, int>> single

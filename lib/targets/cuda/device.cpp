@@ -503,7 +503,7 @@ namespace quda
       return granularity;
     }
 
-    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs()
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs(bool limit_l1_on_small_l2)
     {
       // The shared memory capacities come from the occupancy calculator (cuda_occupancy.h), which maps a carve-out
       // percentage p to p x sharedMemPerMultiprocessor / 100 rounded up to the next capacity of the architecture.
@@ -513,13 +513,15 @@ namespace quda
       // smallest capacity uses 0.  If the calculator does not know the architecture, the single capacity is the
       // largest (carve-out 100).
       //
-      // With an L2 smaller than min_l2_for_full_l1 the single capacity is also the largest, so the L1 is not
-      // maximised: on GV100 (6 MB L2) a larger L1 at the same occupancy made the dslash up to 4% slower.  Loads that
-      // hit in a large L1 no longer refresh their lines in the L2, so lines shared between SMs are evicted from the
-      // small L2 and re-read from DRAM (asqtad half, nsrc 8: L2 hit rate 65% -> 48%, DRAM reads +9% at 128 KiB vs
-      // 32 KiB L1).  16 MB includes A30 (24 MB) and excludes sm_70, sm_75 and sm_86 parts (4-6 MB).
+      // With limit_l1_on_small_l2 and an L2 smaller than min_l2_for_full_l1 the single capacity is the largest, so
+      // the L1 is not maximised: on GV100 (6 MB L2) a larger L1 at the same occupancy made the dslash up to 4% slower.
+      // Loads that hit in a large L1 no longer refresh their lines in the L2, so lines shared between SMs are evicted
+      // from the small L2 and re-read from DRAM (asqtad half, nsrc 8: L2 hit rate 65% -> 48%, DRAM reads +9% at
+      // 128 KiB vs 32 KiB L1).  16 MB includes A30 (24 MB) and excludes sm_70, sm_75 and sm_86 parts (4-6 MB).  This
+      // was measured for the dslash only, so it is opt-in: other kernels keep the full table and the largest L1.
       constexpr size_t min_l2_for_full_l1 = 16 * 1024 * 1024;
       static std::vector<std::pair<int, int>> table;
+      static std::vector<std::pair<int, int>> largest; // the largest capacity alone
       static bool init = false;
       if (!init) {
         cudaOccDeviceProp prop(deviceProp);
@@ -534,10 +536,10 @@ namespace quda
         }
         if (!table.empty()) table.front().second = 0;
         if (table.empty()) table.push_back({static_cast<int>(deviceProp.sharedMemPerMultiprocessor), 100});
-        if (static_cast<size_t>(deviceProp.l2CacheSize) < min_l2_for_full_l1) table = {{table.back().first, 100}};
+        largest = {{table.back().first, 100}};
         init = true;
       }
-      return table;
+      return limit_l1_on_small_l2 && static_cast<size_t>(deviceProp.l2CacheSize) < min_l2_for_full_l1 ? largest : table;
     }
 
     unsigned int max_threads_per_block() { return deviceProp.maxThreadsPerBlock; }

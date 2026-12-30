@@ -735,7 +735,7 @@ namespace quda
               device::shared_memory_allocation_granularity(), device::reserved_shared_memory_per_block(), table.c_str());
       logged = true;
     }
-    const auto &caps = device::shared_capacity_carve_outs();
+    const auto &caps = sharedCapacityCarveOuts();
     const int reserved = device::reserved_shared_memory_per_block();
     const int gran = device::shared_memory_allocation_granularity();
     TuneParam base_param(param);

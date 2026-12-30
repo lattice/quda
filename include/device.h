@@ -143,11 +143,12 @@ namespace quda
     /**
        @brief The shared memory capacities per SM that the preferred shared-memory carve-out can select, in increasing
        order, each with a carve-out percentage that selects it.  A single capacity where the carve-out is not
-       configurable or not known, and the largest capacity alone (no L1 maximisation) on GPUs with an L2 below 16 MB
-       (see Tunable::advanceSharedBytes).
+       configurable or not known (see Tunable::advanceSharedBytes).
+       @param[in] limit_l1_on_small_l2 If true, return the largest capacity alone (no L1 maximisation) on GPUs with
+       an L2 below 16 MB.  Measured to help the dslash only, which opts in (see Tunable::sharedCapacityCarveOuts).
        @return Pairs of (capacity in bytes, carve-out percentage)
      */
-    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs();
+    const std::vector<std::pair<int, int>> &shared_capacity_carve_outs(bool limit_l1_on_small_l2 = false);
 
     /**
        @brief Return the maximum number of threads per block

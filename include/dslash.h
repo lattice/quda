@@ -226,6 +226,15 @@ namespace quda
 
     unsigned int maxSharedBytesPerBlock() const override { return maxDynamicSharedBytesPerBlock(); }
 
+    /**
+       @brief The dslash does not maximise the L1 on GPUs with a small L2, where that was measured to slow it down
+       (see device::shared_capacity_carve_outs)
+    */
+    const std::vector<std::pair<int, int>> &sharedCapacityCarveOuts() const override
+    {
+      return device::shared_capacity_carve_outs(true);
+    }
+
     virtual bool advanceAux(TuneParam &param) const override
     {
       if (arg.pack_threads && (arg.kernel_type == INTERIOR_KERNEL || arg.kernel_type == UBER_KERNEL)) {
@@ -439,7 +448,7 @@ namespace quda
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
       // the smallest shared memory capacity (see Tunable::advanceSharedBytes)
-      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.shared_carve_out = sharedCapacityCarveOuts().front().second;
       param.resident_blocks = 0;
     }
 
@@ -457,7 +466,7 @@ namespace quda
       if (arg.exterior_dims && arg.kernel_type == UBER_KERNEL) param.aux.y = 1; // exterior blocks
 
       // the smallest shared memory capacity (see Tunable::advanceSharedBytes)
-      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.shared_carve_out = sharedCapacityCarveOuts().front().second;
 
       // without tuning use the largest tile (the behaviour before the tile was tunable); set after the base call,
       // which goes through initTuneParam

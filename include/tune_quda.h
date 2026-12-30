@@ -248,12 +248,23 @@ namespace quda {
        capacity; this launch records max_active_blocks and the static shared memory.  A kernel whose shared memory
        is tuned (tuneSharedBytes) then steps the number of resident blocks n down geometrically (occupancy_step, down
        to min_resident_threads), choosing for each n the smallest capacity that holds exactly n blocks.  The capacities
-       come from device::shared_capacity_carve_outs, and the sweep state is TuneParam::resident_blocks.  See the
-       target's shared_capacity_carve_outs for how the capacity and the carve-out are determined.
+       come from sharedCapacityCarveOuts, and the sweep state is TuneParam::resident_blocks.  See the target's
+       device::shared_capacity_carve_outs for how the capacity and the carve-out are determined.
        @param[in,out] param The tuning parameters, whose shared memory, carve-out and sweep state are advanced
        @return Whether the occupancy advanced without wrapping around
     */
     virtual bool advanceSharedBytes(TuneParam &param) const;
+
+    /**
+       @brief The shared memory capacities, each with the carve-out that selects it, that the occupancy sweep (see
+       advanceSharedBytes) chooses from.  By default every capacity the device offers, so a launch starts from the
+       largest L1.  Override to restrict them (the dslash limits the L1 on GPUs with a small L2).
+       @return Pairs of (capacity in bytes, carve-out percentage), in increasing order of capacity
+    */
+    virtual const std::vector<std::pair<int, int>> &sharedCapacityCarveOuts() const
+    {
+      return device::shared_capacity_carve_outs();
+    }
 
     virtual bool advanceAux(TuneParam &) const { return false; }
 
@@ -331,7 +342,7 @@ namespace quda {
 	param.grid = dim3((minThreads()+param.block.x-1)/param.block.x, 1, 1);
       }
       // the first candidate of the occupancy sweep: the smallest shared memory capacity (see advanceSharedBytes)
-      param.shared_carve_out = device::shared_capacity_carve_outs().front().second;
+      param.shared_carve_out = sharedCapacityCarveOuts().front().second;
       param.resident_blocks = 0;
       setSharedBytes(param);
     }
