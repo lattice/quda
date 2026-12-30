@@ -286,13 +286,19 @@ namespace quda
     FatLinkPerSiteArg<Float, nColor, recon> arg;
     unsigned int minThreads() const { return arg.threads.x; }
 
+    const bool shared; // QUDA_HISQ_FAT7=3: shared inner staples, six more partial sums in shared memory
+
     unsigned int sharedBytesPerThread() const override
     {
-      return sizeof(Matrix<complex<typename mapper<Float>::type>, nColor>);
+      return (shared ? 7 : 1) * sizeof(Matrix<complex<typename mapper<Float>::type>, nColor>);
     }
     unsigned int maxSharedBytesPerBlock() const override { return maxDynamicSharedBytesPerBlock(); }
     // the accumulator is a fixed size per thread, and trading shared memory for occupancy never pays
     bool tuneSharedBytes() const override { return false; }
+    // the shared variant's partial sums are 7 links per thread: half-warp steps keep all four directions of a site in
+    // one block where a warp of sites would not fit (double precision on 96 KB parts)
+    int blockStep() const override { return shared ? device::warp_size() / 2 : TunableKernel3D::blockStep(); }
+    int blockMin() const override { return shared ? device::warp_size() / 2 : TunableKernel3D::blockMin(); }
 
     std::vector<std::array<int, 4>> tiles; // candidate tiles, autotuned through aux.x
 
@@ -371,8 +377,8 @@ namespace quda
     }
 
   public:
-    FatLinkPerSite(const GaugeField &u, GaugeField &fat, const double *coeff) :
-      TunableKernel3D(fat, 1, 4), arg(fat, u, coeff), tiles(tileCandidates(fat))
+    FatLinkPerSite(const GaugeField &u, GaugeField &fat, const double *coeff, bool shared = false) :
+      TunableKernel3D(fat, 1, 4), arg(fat, u, coeff), shared(shared), tiles(tileCandidates(fat))
     {
       // all four directions of a site in one block: they share most of their links, which then hit in L1, and
       // splitting them would sweep the lattice once per direction
@@ -381,6 +387,7 @@ namespace quda
       std::stringstream aux_;
       aux_ << ",c3=" << (arg.c3 != 0) << ",c5=" << (arg.c5 != 0) << ",c7=" << (arg.c7 != 0)
            << ",lepage=" << (arg.cL != 0);
+      if (shared) aux_ << ",inner=shared";
       strcat(aux, aux_.str().c_str());
       apply(device::get_default_stream());
     }
@@ -388,13 +395,21 @@ namespace quda
     void apply(const qudaStream_t &stream)
     {
       TuneParam tp = tuneLaunch(*this, getTuning(), getVerbosity());
+      tp.set_max_shared_bytes = true; // allow the shared variant's partial sums above the default per-block limit
       // the tile is read from aux.y-w rather than looked up by index, so a tuned entry stays valid if the candidates change
       const int tile[4] = {arg.X[0], tp.aux.y, tp.aux.z, tp.aux.w};
       arg.setTile(tile);
-      launch<ComputeFatLinkPerSite>(tp, stream, arg);
+      if (shared)
+        launch<ComputeFatLinkPerSiteShared>(tp, stream, arg);
+      else
+        launch<ComputeFatLinkPerSite>(tp, stream, arg);
     }
 
-    long long products() const { return fatLinkPerSiteProducts(arg.c3, arg.c5, arg.c7, arg.cL); }
+    long long products() const
+    {
+      return shared ? fatLinkPerSiteSharedProducts(arg.c3, arg.c5, arg.c7, arg.cL) :
+                      fatLinkPerSiteProducts(arg.c3, arg.c5, arg.c7, arg.cL);
+    }
     long long flops() const { return 1ll * arg.threads.x * 4 * (products() * 198 + 18); }
     // compulsory traffic: each input link read once, each fat link written once
     long long bytes() const { return 1ll * arg.threads.x * 4 * (arg.u.Bytes() + arg.fat.Bytes()); }
@@ -404,6 +419,12 @@ namespace quda
   void applyFatLinkPerSite(const GaugeField &u, GaugeField &fat, const double *coeff)
   {
     FatLinkPerSite<Float, 3, recon>(u, fat, coeff);
+  }
+
+  template <typename Float, QudaReconstructType recon>
+  void applyFatLinkPerSiteShared(const GaugeField &u, GaugeField &fat, const double *coeff)
+  {
+    FatLinkPerSite<Float, 3, recon>(u, fat, coeff, true);
   }
 
 } // namespace quda

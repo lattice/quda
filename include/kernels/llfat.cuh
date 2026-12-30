@@ -632,4 +632,142 @@ namespace quda {
       arg.fat(mu, x_cb, parity) = f;
     }
   };
+
+  template <typename Arg> struct FatLinkPerSiteSharedOps {
+    using Link = Matrix<complex<typename Arg::real>, Arg::nColor>;
+    using Ops = KernelOps<ThreadLocalCache<Link, 7>>;
+  };
+
+  /** @brief a * m * c of one staple of direction d, based at y = x + dy (upper: m sits at y + d, lower: at y - d) */
+  template <typename Arg, typename DX, typename Link>
+  __device__ __host__ inline Link fat7HalfStaple(const Arg &arg, const int x[4], int parity, int mu, const DX &dy,
+                                                 int d, bool upper, const Link &m)
+  {
+    DX da = dy;
+    if (!upper) da[d]--;
+    Link a = fat7Link(arg, d, x, parity, da);
+    if (!upper) a = conj(a);
+    Link am = a * m;
+    da[mu]++;
+    Link c = fat7Link(arg, d, x, parity, da);
+    if (upper) c = conj(c);
+    return am * c;
+  }
+
+  /**
+     @return The number of 3x3 matrix products per fat link of ComputeFatLinkPerSiteShared: as the nested
+     evaluation, but each distinct inner staple L1(a, corner) is computed once, not twice
+  */
+  template <typename real> constexpr long long fatLinkPerSiteSharedProducts(real c3, real c5, real c7, real cL)
+  {
+    if (c3 == 0 && c5 == 0 && c7 == 0 && cL == 0) return 0;
+    const bool five = c5 != 0 || c7 != 0;
+    return (five ? 12 * (c7 != 0 ? 4 : 0) + 48 : 0) + (cL != 0 ? 24 : 0) + 12;
+  }
+
+  /**
+     Per-site fat link with the shared inner staples (QUDA_HISQ_FAT7=3).  Same sum as ComputeFatLinkPerSite,
+     reorganised so that each distinct L1(a, corner) = c5 U + c7 Staple_a[U] is evaluated once and fed to both of
+     the two staple chains that end on it.  The six partial sums L2 (one per direction r != mu and sign) and the
+     fat link live in a thread-local shared-memory cache: slot 0 is the fat link, slot 1 + 2 i + s is the partial
+     sum of direction dir[i], sign s (0: upper).
+  */
+  template <typename Arg> struct ComputeFatLinkPerSiteShared : FatLinkPerSiteSharedOps<Arg>::Ops {
+    const Arg &arg;
+    using typename FatLinkPerSiteSharedOps<Arg>::Ops::KernelOpsT;
+    template <typename... OpsArgs>
+    constexpr ComputeFatLinkPerSiteShared(const Arg &arg, const OpsArgs &...ops) : KernelOpsT(ops...), arg(arg)
+    {
+    }
+    static constexpr const char *filename() { return KERNEL_FILE; }
+
+    __device__ __host__ void operator()(int idx, int, int mu)
+    {
+      using real = typename Arg::real;
+      using Link = Matrix<complex<real>, Arg::nColor>;
+      int tile = idx / arg.tileVolume;
+      int off = idx - tile * arg.tileVolume;
+      int x[4];
+#pragma unroll
+      for (int d = 0; d < 4; d++) {
+        int t = tile / arg.nTile[d];
+        int o = off / arg.B[d];
+        x[d] = (tile - t * arg.nTile[d]) * arg.B[d] + (off - o * arg.B[d]);
+        tile = t;
+        off = o;
+      }
+      const int parity = (x[0] + x[1] + x[2] + x[3]) & 1;
+      const int x_cb = (((x[3] * arg.X[2] + x[2]) * arg.X[1] + x[1]) * arg.X[0] + x[0]) >> 1;
+      for (int d = 0; d < 4; d++) x[d] += arg.border[d];
+      packed_array<int8_t, 4> dx = {};
+
+      ThreadLocalCache<Link, 7> acc {*this};
+      acc.save(arg.c1 * fat7Link(arg, mu, x, parity, dx), 0);
+
+      if (arg.c3 != 0 || arg.c5 != 0 || arg.c7 != 0 || arg.cL != 0) {
+        const bool five = arg.c5 != 0 || arg.c7 != 0;
+        auto U = [&](const auto &dz) { return fat7Link(arg, mu, x, parity, dz); };
+        auto dirOf = [&](int j) { return j + (j >= mu ? 1 : 0); }; // the j-th direction other than mu
+
+        // L2(y) = c3 U(y) + cL Staple_r[U](y) at y = +/- r, to be completed by the c5 and c7 terms
+#pragma unroll 1
+        for (int i = 0; i < 3; i++) {
+          const int r = dirOf(i);
+#pragma unroll 1
+          for (int s = 0; s < 2; s++) {
+            packed_array<int8_t, 4> dy = {};
+            dy[r] = s == 0 ? 1 : -1;
+            Link m = arg.c3 * U(dy);
+            if (arg.cL != 0)
+              fat7Staple(m, static_cast<real>(1.0), arg, x, parity, mu, dy, r,
+                         [&](const auto &dz) { return arg.cL * U(dz); });
+            acc.save(m, 1 + 2 * i + s);
+          }
+        }
+
+        // each corner +/-p +/-q with its third direction a: L1 once, then a staple in q onto L2(+/-p) and in p onto L2(+/-q)
+        if (five) {
+#pragma unroll 1
+          for (int k = 0; k < 12; k++) {
+            const int ia = k >> 2, c = k & 3;
+            const int ip = (ia + 1) % 3, iq = (ia + 2) % 3;
+            const int a = dirOf(ia), p = dirOf(ip), q = dirOf(iq);
+            const int sp = c & 1, sq = c >> 1;
+            const int8_t vp = sp == 0 ? 1 : -1, vq = sq == 0 ? 1 : -1;
+            packed_array<int8_t, 4> dz = {};
+            dz[p] = vp;
+            dz[q] = vq;
+            Link l = arg.c5 * U(dz);
+            if (arg.c7 != 0) fat7Staple(l, arg.c7, arg, x, parity, mu, dz, a, U);
+
+            packed_array<int8_t, 4> dyp = {};
+            dyp[p] = vp;
+            Link t = acc.load(1 + 2 * ip + sp);
+            t += fat7HalfStaple(arg, x, parity, mu, dyp, q, sq == 0, l);
+            acc.save(t, 1 + 2 * ip + sp);
+
+            packed_array<int8_t, 4> dyq = {};
+            dyq[q] = vq;
+            Link t2 = acc.load(1 + 2 * iq + sq);
+            t2 += fat7HalfStaple(arg, x, parity, mu, dyq, p, sp == 0, l);
+            acc.save(t2, 1 + 2 * iq + sq);
+          }
+        }
+
+        // the outer staples: fat += Staple_r[L2]
+#pragma unroll 1
+        for (int i = 0; i < 3; i++) {
+#pragma unroll 1
+          for (int s = 0; s < 2; s++) {
+            Link m = acc.load(1 + 2 * i + s);
+            Link t = acc.load(0);
+            t += fat7HalfStaple(arg, x, parity, mu, dx, dirOf(i), s == 0, m);
+            acc.save(t, 0);
+          }
+        }
+      }
+      Link f = acc.load(0);
+      arg.fat(mu, x_cb, parity) = f;
+    }
+  };
 }

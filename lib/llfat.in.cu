@@ -16,5 +16,6 @@ namespace quda
   template void applyFatLinkStaged<Float, reconstruct>(const GaugeField &, GaugeField &, GaugeField &, GaugeField &,
                                                        const double *);
   template void applyFatLinkPerSite<Float, reconstruct>(const GaugeField &, GaugeField &, const double *);
+  template void applyFatLinkPerSiteShared<Float, reconstruct>(const GaugeField &, GaugeField &, const double *);
 
 } // namespace quda

@@ -23,6 +23,8 @@ namespace quda
 
   template <typename Float, QudaReconstructType recon>
   void applyFatLinkPerSite(const GaugeField &u, GaugeField &fat, const double *coeff);
+  template <typename Float, QudaReconstructType recon>
+  void applyFatLinkPerSiteShared(const GaugeField &u, GaugeField &fat, const double *coeff);
 
   /**
      QUDA_HISQ_FAT7 selects the fat-link (fat7 + Lepage) algorithm:
@@ -30,13 +32,15 @@ namespace quda
      1: staged, the design of lattice/quda#1677: the 3- and 5-staples of one direction are stored, and
         each fat link is summed in registers and stored once (3- and 5-staple temporaries)
      2: per-site, every path of a fat link computed by one thread, no temporaries (the default)
+     3: per-site with the inner staples shared: each distinct 3-staple inside the 7-staples is computed once, and
+        the partial sums are kept in shared memory (no temporaries)
   */
   static int fat7Mode()
   {
     static const int mode = [] {
       char *env = getenv("QUDA_HISQ_FAT7");
       int m = env ? atoi(env) : 2;
-      if (m < 0 || m > 2) errorQuda("Invalid QUDA_HISQ_FAT7=%d (0, 1 or 2)", m);
+      if (m < 0 || m > 3) errorQuda("Invalid QUDA_HISQ_FAT7=%d (0, 1, 2 or 3)", m);
       if (m != 2) logQuda(QUDA_SUMMARIZE, "HISQ fat link: QUDA_HISQ_FAT7=%d\n", m);
       return m;
     }();
@@ -162,6 +166,15 @@ namespace quda
                      [&]<typename Float, QudaReconstructType recon>() { applyFatLinkPerSite<Float, recon>(u, fat, c); });
   }
 
+  /** the per-site fat-link build with shared inner staples (QUDA_HISQ_FAT7=3) */
+  static void fatKSLinkPerSiteShared(GaugeField &fat, const GaugeField &u, const double *coeff)
+  {
+    double c[6];
+    fusedFat7Coeff(c, coeff);
+    instantiateLlfat(
+      u, [&]<typename Float, QudaReconstructType recon>() { applyFatLinkPerSiteShared<Float, recon>(u, fat, c); });
+  }
+
   void longKSLink(GaugeField &lng, const GaugeField &u, const double *coeff)
   {
     if constexpr (is_enabled<QUDA_STAGGERED_DSLASH>()) {
@@ -198,6 +211,7 @@ namespace quda
       switch (fat7Mode()) {
       case 0: fatKSLinkStaples(fat, u, coeff); break;
       case 1: fatKSLinkStaged(fat, u, coeff); break;
+      case 3: fatKSLinkPerSiteShared(fat, u, coeff); break;
       default: fatKSLinkPerSite(fat, u, coeff); break;
       }
 
