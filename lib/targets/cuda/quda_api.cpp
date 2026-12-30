@@ -1,3 +1,4 @@
+#include <unordered_map>
 #include <unordered_set>
 #include <tune_quda.h>
 #include <uint_to_char.h>
@@ -139,17 +140,23 @@ namespace quda
       // if not tuning then we cache the configuration
       if (!activeTuning()) cache.insert(func);
 
-      // if either the runtime or drive is less than 12.5, we need to use the legacy path
-      if (device::get_runtime_version() < 12050 || device::get_driver_version() < 12050) {
-        qudaFuncSetAttribute(func, cudaFuncAttributePreferredSharedMemoryCarveout, tp.shared_carve_out);
-      }
-
       // if launch requests the maximum shared memory and the device supports it then opt in
       if (tp.set_max_shared_bytes && device::max_dynamic_shared_memory() > device::max_default_shared_memory()) {
         cudaFuncAttributes attributes;
         qudaFuncGetAttributes(attributes, func);
         qudaFuncSetAttribute(func, cudaFuncAttributeMaxDynamicSharedMemorySize,
                              device::max_dynamic_shared_memory() - attributes.sharedSizeBytes);
+      }
+    }
+
+    // if either the runtime or driver is less than 12.5 there is no carve-out launch attribute: set the carve-out as a
+    // function attribute whenever it changes for this kernel (the tuned carve-outs of different launches can differ)
+    if (device::get_runtime_version() < 12050 || device::get_driver_version() < 12050) {
+      static std::unordered_map<const void *, int> carve_out;
+      auto it = carve_out.find(func);
+      if (it == carve_out.end() || it->second != tp.shared_carve_out) {
+        qudaFuncSetAttribute(func, cudaFuncAttributePreferredSharedMemoryCarveout, tp.shared_carve_out);
+        carve_out[func] = tp.shared_carve_out;
       }
     }
 
@@ -166,7 +173,7 @@ namespace quda
       config.dynamicSmemBytes = tp.shared_bytes;
       config.stream = get_stream(stream);
 
-#if CUDA_VERSION > 12050
+#if CUDA_VERSION >= 12050 // the carve-out launch attribute is new in CUDA 12.5
       // Set up launch attribute for shared memory carve-out
       cudaLaunchAttribute attr = {};
       attr.id = cudaLaunchAttributePreferredSharedMemoryCarveout;
@@ -622,11 +629,27 @@ namespace quda
     set_runtime_error(error, __func__, func, file, line);
   }
 
+  int qudaFuncStaticSharedBytes(const kernel_t &kernel)
+  {
+    cudaFuncAttributes attr;
+    qudaFuncGetAttributes(attr, kernel.func);
+    return static_cast<int>(attr.sharedSizeBytes);
+  }
+
   int qudaOccupancyMaxActiveBlocks(const kernel_t &kernel, const TuneParam &tp)
   {
     int numBlocks;
+    // The occupancy calculator applies the device cache configuration (cudaFuncCachePreferL1, set in device::init),
+    // which caps every kernel at the blocks that fit the smallest shared memory capacity (8 on sm_100: the 1 KiB
+    // reserved per block).  Query with the largest capacity, so the result is the register / thread / block limit
+    // (plus tp.shared_bytes).  The kernel's own carve-out preference is restored afterwards: launches before CUDA 12.5
+    // rely on it (see qudaLaunchKernel).
+    cudaFuncAttributes attr;
+    qudaFuncGetAttributes(attr, kernel.func);
+    qudaFuncSetAttribute(kernel.func, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaError_t error = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
       &numBlocks, kernel.func, tp.block.x * tp.block.y * tp.block.z, tp.shared_bytes);
+    qudaFuncSetAttribute(kernel.func, cudaFuncAttributePreferredSharedMemoryCarveout, attr.preferredShmemCarveout);
     set_runtime_error(error, __func__, kernel.name.c_str(), __FILE__, __STRINGIFY__(__LINE__), activeTuning());
     return numBlocks;
   }

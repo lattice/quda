@@ -213,11 +213,28 @@ if(QUDA_MAX_MULTI_BLAS_N GREATER 32)
   message(SEND_ERROR "Maximum QUDA_MAX_MULTI_BLAS_N is 32.")
 endif()
 
-# For now only we only support register tiles for the staggered dslash operators
-set(QUDA_MAX_MULTI_RHS_TILE "1" CACHE STRING "maximum tile size for MRHS kernels (staggered only)")
-if(QUDA_MAX_MULTI_RHS_TILE GREATER QUDA_MAX_MULTI_RHS)
-  message(SEND_ERROR "QUDA_MAX_MULTI_RHS_TILE is greater than QUDA_MAX_MULTI_RHS")
-endif()
+# For now only we only support register tiles for the staggered dslash operators.  The tile (number of RHS per
+# thread) is autotuned at run time between 1 and the maximum set here.  QUDA_MAX_MULTI_RHS_TILE applies to all
+# precisions; QUDA_MAX_MULTI_RHS_TILE_<PRECISION>, if set, overrides it for that precision.
+set(QUDA_MAX_MULTI_RHS_TILE "1" CACHE STRING "maximum tile size for MRHS kernels (staggered only), all precisions")
+foreach(prec DOUBLE SINGLE HALF QUARTER)
+  set(QUDA_MAX_MULTI_RHS_TILE_${prec} "" CACHE STRING
+      "maximum tile size for ${prec} precision MRHS kernels (empty: use QUDA_MAX_MULTI_RHS_TILE)")
+  if(QUDA_MAX_MULTI_RHS_TILE_${prec} STREQUAL "")
+    set(QUDA_MAX_MULTI_RHS_TILE_${prec}_VALUE ${QUDA_MAX_MULTI_RHS_TILE})
+  else()
+    set(QUDA_MAX_MULTI_RHS_TILE_${prec}_VALUE ${QUDA_MAX_MULTI_RHS_TILE_${prec}})
+  endif()
+  if(NOT QUDA_MAX_MULTI_RHS_TILE_${prec}_VALUE MATCHES "^[1-9][0-9]*$")
+    message(SEND_ERROR "QUDA_MAX_MULTI_RHS_TILE_${prec} must be a positive integer")
+  elseif(QUDA_MAX_MULTI_RHS_TILE_${prec}_VALUE GREATER QUDA_MAX_MULTI_RHS)
+    message(SEND_ERROR "QUDA_MAX_MULTI_RHS_TILE_${prec} is greater than QUDA_MAX_MULTI_RHS")
+  endif()
+  mark_as_advanced(QUDA_MAX_MULTI_RHS_TILE_${prec})
+endforeach()
+message(STATUS "Maximum MRHS tile (double/single/half/quarter): ${QUDA_MAX_MULTI_RHS_TILE_DOUBLE_VALUE}/"
+               "${QUDA_MAX_MULTI_RHS_TILE_SINGLE_VALUE}/${QUDA_MAX_MULTI_RHS_TILE_HALF_VALUE}/"
+               "${QUDA_MAX_MULTI_RHS_TILE_QUARTER_VALUE}")
 
 set(QUDA_MAX_KERNEL_ARG_SIZE "4096" CACHE STRING "maximum static size of the kernel arguments in bytes passed to a kernel on the target architecture")
 if(QUDA_MAX_KERNEL_ARG_SIZE GREATER 32764)

@@ -30,6 +30,12 @@ namespace quda
   */
   int qudaOccupancyMaxActiveBlocks(const kernel_t &kernel, const TuneParam &tp);
 
+  /**
+     @brief Static shared memory used by a kernel
+     @param[in] kernel Kernel
+  */
+  int qudaFuncStaticSharedBytes(const kernel_t &kernel);
+
   class TunableKernel : public Tunable
   {
 
@@ -48,7 +54,10 @@ namespace quda
         auto tp2 = tp;
         setSharedBytes(tp2);
         // only compute max number blocks when we have no shared memory over subscription
-        if (tp.shared_bytes == tp2.shared_bytes) max_active_blocks = qudaOccupancyMaxActiveBlocks(kernel, tp);
+        if (tp.shared_bytes == tp2.shared_bytes) {
+          max_active_blocks = qudaOccupancyMaxActiveBlocks(kernel, tp);
+          static_shared_bytes = qudaFuncStaticSharedBytes(kernel);
+        }
       }
     }
 
@@ -124,7 +133,6 @@ namespace quda
     {
       strcpy(vol, field.VolString().c_str());
       strcpy(aux, compile_type_str(field, location));
-      if (tuneSharedCarveOut()) strcat(aux, getSharedCarveOutStr().c_str());
       if (this->location == QUDA_CUDA_FIELD_LOCATION) {
 #ifdef QUDA_LARGE_KERNEL_ARG
         strcat(aux, "large_kernel_arg,");
@@ -142,7 +150,6 @@ namespace quda
     {
       u64toa(vol, n_items);
       strcpy(aux, compile_type_str(location));
-      if (tuneSharedCarveOut()) strcat(aux, getSharedCarveOutStr().c_str());
       if (location == QUDA_CUDA_FIELD_LOCATION) {
 #ifdef QUDA_LARGE_KERNEL_ARG
         strcat(aux, "large_kernel_arg,");

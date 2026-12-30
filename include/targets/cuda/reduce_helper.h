@@ -216,7 +216,7 @@ namespace quda
 
           constexpr auto m = (n + device::warp_size() - 1) / device::warp_size();
 #pragma unroll
-          for (auto j = 0; j < m; j++) {
+          for (unsigned int j = 0; j < m; j++) {
 
             auto t = j * device::warp_size() + tid; // effective thread index
             atomic_t s = sum_tmp[j * device::warp_size()];
@@ -227,7 +227,7 @@ namespace quda
               for (auto i = 1; i < device::warp_size(); i++) {
                 if (j * device::warp_size() + i < n) {
                   auto si = __shfl_sync(mask, sum_tmp[j * device::warp_size() + i], 0);
-                  if (i == tid) s = si; // j * device::warp_size() cancels out on both sides
+                  if (static_cast<unsigned int>(i) == tid) s = si; // j * device::warp_size() cancels out on both sides
                 }
               }
 
@@ -316,7 +316,7 @@ namespace quda
         memcpy(aggregate_tmp, &aggregate, sizeof(aggregate));
 
 #pragma unroll
-        for (int k = 0; k < n; k++) {
+        for (unsigned int k = 0; k < n; k++) {
           new (arg.partial + (idx * target::grid_dim().x + target::block_idx().x) * n + k)
             cuda::atomic<atomic_t, cuda::thread_scope_device> {aggregate_tmp[k]};
         }
@@ -338,7 +338,7 @@ namespace quda
           atomic_t partial_tmp[n];
           T partial;
 #pragma unroll
-          for (int k = 0; k < n; k++) {
+          for (unsigned int k = 0; k < n; k++) {
             partial_tmp[k] = arg.partial[(idx * target::grid_dim().x + i) * n + k].load(cuda::std::memory_order_relaxed);
           }
           memcpy(&partial, partial_tmp, sizeof(partial));

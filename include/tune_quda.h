@@ -24,6 +24,8 @@ namespace quda {
     unsigned int shared_bytes = 0;
     bool set_max_shared_bytes = false; // whether to opt in to max shared bytes per thread block
     int shared_carve_out = 0;          // what to set the shared carve out
+    int resident_blocks = 0; // occupancy sweep state: target resident blocks per SM (0: first candidate of a block
+                             // size); see Tunable::advanceSharedBytes.  Not stored in the tune cache.
     int4 aux = {1, 1, 1, 1};           // free parameter used as an arbitrary autotuning dimension
 
     std::string comment;
@@ -97,10 +99,6 @@ namespace quda {
     virtual bool tuneAuxDim() const { return false; }
 
     virtual bool tuneSharedBytes() const;
-    virtual bool tuneSharedCarveOut() const;
-
-    virtual int sharedCarveOutStep() const;
-    virtual std::string getSharedCarveOutStr() const;
 
     virtual bool advanceGridDim(TuneParam &param) const
     {
@@ -219,6 +217,9 @@ namespace quda {
 
     mutable int max_active_blocks = 0;
 
+    /** static shared memory of the kernel last launched while tuning (recorded with max_active_blocks) */
+    mutable int static_shared_bytes = 0;
+
     /**
        @brief Return the maximum number of blocks resident per SM
        @param[in] param TuneParam containing the launch parameters
@@ -226,35 +227,44 @@ namespace quda {
     virtual int maxBlocksPerMultiprocessor(const TuneParam &) const { return max_active_blocks; }
 
     /**
-     * The goal here is to throttle the number of thread blocks per SM
-     * by over-allocating shared memory (in order to improve L2
-     * utilization, etc.).  We thus request the smallest amount of
-     * dynamic shared memory that guarantees throttling to a given
-     * number of blocks, in order to allow some extra leeway.
-     */
-    virtual bool advanceSharedBytes(TuneParam &param) const
+       @brief Largest ratio between successive numbers of resident blocks per SM tried when throttling the occupancy
+       (see advanceSharedBytes): each level allows at most this fraction of the blocks of the previous one.  The value
+       is empirical: stepping down one block at a time made the throttled candidates most of the tuning time, and 0.75
+       left the tuned dslash performance unchanged (GV100, mean -0.1%) while cutting its tuning time by a third.  Occupancy tuning matters less on newer architectures than on Volta, and to a
+       lesser extent Ampere.
+    */
+    static constexpr double occupancy_step = 0.75;
+
+    /**
+       @brief Smallest number of resident threads per SM (4 warps of 32 threads) tried when throttling the occupancy
+       (see advanceSharedBytes).  Empirical: no occupancy-throttled dslash winner had fewer resident warps.  A kernel
+       whose maximum occupancy is already below this has no throttled candidates, only the unthrottled launch.
+    */
+    static constexpr int min_resident_threads = 128;
+
+    /**
+       @brief Advance the occupancy (resident blocks per SM) of the launch by changing its shared memory and carve-out.
+       Each block size is first run with only the shared memory the kernel needs and the smallest shared memory
+       capacity; this launch records max_active_blocks and the static shared memory.  A kernel whose shared memory
+       is tuned (tuneSharedBytes) then steps the number of resident blocks n down geometrically (occupancy_step, down
+       to min_resident_threads), choosing for each n the smallest capacity that holds exactly n blocks.  The capacities
+       come from sharedCapacityCarveOuts, and the sweep state is TuneParam::resident_blocks.  See the target's
+       device::shared_capacity_carve_outs for how the capacity and the carve-out are determined.
+       @param[in,out] param The tuning parameters, whose shared memory, carve-out and sweep state are advanced
+       @return Whether the occupancy advanced without wrapping around
+    */
+    virtual bool advanceSharedBytes(TuneParam &param) const;
+
+    /**
+       @brief The shared memory capacities, each with the carve-out that selects it, that the occupancy sweep (see
+       advanceSharedBytes) chooses from.  By default every capacity the device offers, so a launch starts from the
+       largest L1.  Override to restrict them (the dslash limits the L1 on GPUs with a small L2).
+       @return Pairs of (capacity in bytes, carve-out percentage), in increasing order of capacity
+    */
+    virtual const std::vector<std::pair<int, int>> &sharedCapacityCarveOuts() const
     {
-      if (tuneSharedBytes()) {
-        const auto max_shared = maxSharedBytesPerBlock();
-        int max_blocks_per_sm = maxBlocksPerMultiprocessor(param);
-        int blocks_per_sm = max_shared / (param.shared_bytes ? param.shared_bytes : 1);
-	if (blocks_per_sm > max_blocks_per_sm) blocks_per_sm = max_blocks_per_sm;
-	param.shared_bytes = (blocks_per_sm > 0 ? max_shared / blocks_per_sm + 1 : max_shared + 1);
-
-	if (param.shared_bytes > max_shared) {
-	  TuneParam next(param);
-	  advanceBlockDim(next); // to get next blockDim
-          param.shared_bytes = setSharedBytes(next);
-          return false;
-	} else {
-	  return true;
-	}
-      } else {
-	return false;
-      }
+      return device::shared_capacity_carve_outs();
     }
-
-    virtual bool advanceSharedCarveOut(TuneParam &param) const;
 
     virtual bool advanceAux(TuneParam &) const { return false; }
 
@@ -331,7 +341,9 @@ namespace quda {
 
 	param.grid = dim3((minThreads()+param.block.x-1)/param.block.x, 1, 1);
       }
-      param.shared_carve_out = 0; // set default carve out to prefer L1 cache
+      // the first candidate of the occupancy sweep: the smallest shared memory capacity (see advanceSharedBytes)
+      param.shared_carve_out = sharedCapacityCarveOuts().front().second;
+      param.resident_blocks = 0;
       setSharedBytes(param);
     }
 
@@ -344,8 +356,7 @@ namespace quda {
 
     virtual bool advanceTuneParam(TuneParam &param) const
     {
-      return advanceSharedBytes(param) || advanceBlockDim(param) || advanceSharedCarveOut(param)
-        || advanceGridDim(param) || advanceAux(param);
+      return advanceSharedBytes(param) || advanceBlockDim(param) || advanceGridDim(param) || advanceAux(param);
     }
 
     /**

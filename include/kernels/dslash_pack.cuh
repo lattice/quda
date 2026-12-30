@@ -396,7 +396,7 @@ namespace quda
         case 2: this->operator()<2, n_src_tile>(arg, src_s_idx, parity); break;
         }
       } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<n_src_tile - 1>(arg, src_s_block, parity);
+        operator()<n_src_tile - 1>(arg, src_s_block, parity, twist_pack);
       }
     }
   };
@@ -522,16 +522,37 @@ namespace quda
 #endif
     }
 
+    /**
+       @brief Pack n consecutive sources, selecting the compiled body for n at run time
+       @tparam n_src_tile The body tried at this level of the recursion (from Arg::n_src_tile down to 1)
+       @param[in] arg Kernel argument
+       @param[in] src_idx Index of the first source
+       @param[in] parity Field parity
+       @param[in] n Number of sources, 1 <= n <= Arg::n_src_tile
+    */
     template <int n_src_tile = Arg::n_src_tile>
+    __device__ __forceinline__ void dispatch(const Arg &arg, int src_idx, int parity, int n)
+    {
+      if (n == n_src_tile) {
+        apply<n_src_tile>(arg, src_idx, parity);
+      } else if constexpr (n_src_tile - 1 > 0) {
+        dispatch<n_src_tile - 1>(arg, src_idx, parity, n);
+      }
+    }
+
+    /**
+       @brief Pack the block of arg.src_tile sources (the tuned tile) of this thread; the last block may hold fewer
+       sources
+       @param[in] arg Kernel argument
+       @param[in] src_idx_block_ Index of the block of sources
+       @param[in] parity Field parity
+    */
     __device__ __forceinline__ void operator()(const Arg &arg, int src_idx_block_, int parity, int = 0)
     {
       int src_idx_block = MAX_MULTI_RHS == 1 ? 0 : src_idx_block_;
-      int src_idx = src_idx_block * Arg::n_src_tile;
-      if (src_idx + n_src_tile <= arg.n_src) {
-        apply<n_src_tile>(arg, src_idx, parity);
-      } else if constexpr (n_src_tile - 1 > 0) {
-        operator()<n_src_tile - 1>(arg, src_idx_block, parity);
-      }
+      int src_idx = src_idx_block * arg.src_tile;
+      int n = arg.n_src - src_idx < arg.src_tile ? arg.n_src - src_idx : arg.src_tile; // the last block may be partial
+      if (n > 0) dispatch(arg, src_idx, parity, n);
     }
   };
 

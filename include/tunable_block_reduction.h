@@ -177,6 +177,7 @@ namespace quda
         } else { // we have run off the end so let's reset
           param.block.z = step_z;
           param.grid.z = (vector_length_z + param.block.z - 1) / param.block.z;
+          setSharedBytes(param); // the reset block's own shared memory (see Tunable::advanceSharedBytes)
           return false;
         }
       }
