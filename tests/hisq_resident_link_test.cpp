@@ -660,6 +660,122 @@ INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentForceTest, ::testing::Values(QUDA_REC
                            return std::string("recon") + std::to_string(info.param);
                          });
 
+// HISQ fermion force on resident multi-shift solutions of two Naik epsilons, solved with links installed for
+// epsilon 0 and then for epsilon -0.23 as MILC loads them, so the links of epsilon 0 are rebuilt by the force.  Against
+// the force on the same solutions returned to the host, with the other parity of each made by the Dslash on the links
+// installed for its epsilon, built afresh.  Each epsilon's long links have their own scale, which a reconstruct-13 field is
+// reconstructed with, so they must be rebuilt with that of their own epsilon, not that of the epsilon loaded last.
+// The rebuilt links agree with those installed to rounding only, as installed_links checks.
+class HisqResidentForceSolutionsTest : public ::testing::TestWithParam<QudaReconstructType>
+{
+};
+
+TEST_P(HisqResidentForceSolutionsTest, naik_epsilons)
+{
+  const auto recon = GetParam();
+  const double eps[2] = {0.0, -0.23};
+  const int num_offset = 2;
+  const int num = 2 * num_offset;
+  const int naik = num_offset; // the solutions of the nonzero epsilon, last
+
+  QudaGaugeParam u_param = residentUParam();
+  loadGaugeQuda(milc_sitelink, &u_param);
+  QudaGaugeParam aux_param = gauge_param;
+  aux_param.reconstruct = recon;
+  computeHisqAuxResidentQuda(&coeffs, &aux_param);
+
+  QudaGaugeParam fat_param, long_param;
+  setLinkParams(fat_param, long_param, recon, 0.0);
+  QudaInvertParam inv = multiSrcParam(fat_param, 1, 1);
+  inv.num_offset = num_offset;
+  for (int i = 0; i < num_offset; i++) {
+    inv.offset[i] = 0.06 + i * 0.1;
+    inv.tol_offset[i] = inv.tol;
+    inv.tol_hq_offset[i] = 0.0;
+  }
+  ColorSpinorParam cs_param;
+  constructStaggeredTestSpinorParam(&cs_param, &inv, &gauge_param);
+  ColorSpinorField b(cs_param);
+  auto *bd = static_cast<double *>(b.data());
+  for (size_t j = 0; j < b.Bytes() / sizeof(double); j++)
+    bd[j] = 2.0 * rand() / RAND_MAX - 1.0 + 0.001 * (comm_rank() + 1);
+
+  // full-parity host quarks: each solution on the even parity, its Dslash on the odd
+  const size_t half = b.Bytes() / sizeof(double);
+  std::vector<std::vector<double>> quarks(num, std::vector<double>(2 * half));
+  inv.make_resident_solution = 0;
+  for (int e = 0; e < 2; e++) {
+    // built afresh, so that both solves of an epsilon run on the same links
+    freeKSLinkResidentQuda();
+    setLinkParams(fat_param, long_param, recon, eps[e]);
+    loadKSLinkResidentQuda(&coeffs, eps[e], &fat_param, &long_param);
+    std::vector<ColorSpinorField> x, dx;
+    std::vector<void *> hx;
+    for (int i = 0; i < num_offset; i++) {
+      x.emplace_back(cs_param);
+      dx.emplace_back(cs_param);
+      hx.push_back(x[i].data());
+    }
+    invertMultiShiftQuda(hx.data(), b.data(), &inv);
+    for (int i = 0; i < num_offset; i++) {
+      dslashQuda(dx[i].data(), x[i].data(), &inv, QUDA_ODD_PARITY);
+      auto &q = quarks[e * num_offset + i];
+      memcpy(q.data(), x[i].data(), half * sizeof(double));
+      memcpy(q.data() + half, dx[i].data(), half * sizeof(double));
+    }
+  }
+
+  // the same solves again, their solutions kept resident (a solve that does not keep its solutions releases those
+  // resident, so these come after all the others)
+  std::vector<void *> none(num_offset, nullptr);
+  inv.make_resident_solution = 1;
+  for (int e = 0; e < 2; e++) {
+    // built afresh, so that both solves of an epsilon run on the same links
+    freeKSLinkResidentQuda();
+    setLinkParams(fat_param, long_param, recon, eps[e]);
+    loadKSLinkResidentQuda(&coeffs, eps[e], &fat_param, &long_param);
+    inv.append_resident_solution = e > 0;
+    invertMultiShiftQuda(none.data(), b.data(), &inv);
+  }
+
+  double c[num + naik][2] = {{0.625, -0.058}, {0.21, 0.013}, {-0.44, 0.087}, {0.17, -0.021}, {0.3125, -0.029},
+                             {-0.12, 0.041}};
+  double *coeff[num + naik];
+  for (int i = 0; i < num + naik; i++) coeff[i] = c[i];
+  QudaGaugeParam f = forceParam(recon);
+
+  std::vector<double> ref(4 * V * mom_site_size, 0.0), res(ref.size(), 0.0);
+  void *fermion[num];
+  for (int i = 0; i < num; i++) fermion[i] = quarks[i].data();
+  computeHISQForceResidentQuda(ref.data(), 0.37, &coeffs, fermion, num, naik, coeff, &f, nullptr);
+
+  inv.make_resident_solution = 0;
+  inv.append_resident_solution = 0;
+  inv.use_resident_solution = 1;
+  computeHISQForceResidentQuda(res.data(), 0.37, &coeffs, nullptr, num, naik, coeff, &f, &inv);
+  for (auto fld : {gaugeFatPrecise, gaugeLongPrecise}) EXPECT_EQ(fld, nullptr) << "fat and long links were not freed";
+
+  double max_diff = 0.0, max_ref = 0.0;
+  for (size_t j = 0; j < ref.size(); j++) {
+    max_diff = std::max(max_diff, std::abs(ref[j] - res[j]));
+    max_ref = std::max(max_ref, std::abs(ref[j]));
+  }
+  comm_allreduce_max(max_diff);
+  comm_allreduce_max(max_ref);
+  printfQuda("force on resident solutions, recon %2d: max |diff| / max |x| = %.3e (max |x| = %.3e)\n", recon,
+             max_diff / max_ref, max_ref);
+  EXPECT_GT(max_ref, 0.0) << "zero force";
+  EXPECT_LE(max_diff / max_ref, 1e-13) << "force on resident solutions differs from that on the host solutions";
+
+  freeGaugeQuda();
+}
+
+INSTANTIATE_TEST_SUITE_P(QUDA, HisqResidentForceSolutionsTest,
+                         ::testing::Values(QUDA_RECONSTRUCT_NO, QUDA_RECONSTRUCT_13),
+                         [](testing::TestParamInfo<QudaReconstructType> info) {
+                           return std::string("recon") + std::to_string(info.param);
+                         });
+
 // The resident gauge field changing, in the order an MD step runs it: the gauge force (which keeps an
 // extended copy of U with the staggered phases removed), the update of U, its reunitarization, then the
 // HISQ links and force rebuilt for the new U.  The installed links and the force must be bitwise those

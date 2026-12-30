@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <functional>
 #include <sys/time.h>
 
@@ -4913,12 +4914,15 @@ struct ResidentLinkBuild {
 
 /**
    The gauge parameters of the fat and long links loadKSLinkResidentQuda last built, with which they are
-   rebuilt for another Naik epsilon, e.g. for the HISQ force's Dslash on resident solutions
+   rebuilt for another Naik epsilon, e.g. for the HISQ force's Dslash on resident solutions.  The long-link
+   scale follows the Naik epsilon (a reconstruct-13 field is reconstructed with it), so the scale given with
+   each epsilon is kept too, and used when the links are rebuilt for that epsilon
  */
 static struct {
   bool set = false;
   QudaGaugeParam fat_param;
   QudaGaugeParam long_param;
+  std::map<double, double> long_scale;
 } residentKSLinkParams;
 
 void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, QudaGaugeParam *fat_param,
@@ -4957,6 +4961,7 @@ void loadKSLinkResidentQuda(const QudaHisqCoeffs *coeffs, double naik_epsilon, Q
   residentKSLinkParams.set = true;
   residentKSLinkParams.fat_param = *fat_param;
   residentKSLinkParams.long_param = *long_param;
+  residentKSLinkParams.long_scale[naik_epsilon] = long_param->scale;
 
   // the solve that follows does not read the extended U: free it whether or not X is rebuilt
   dropExtendedGaugeResident();
@@ -5637,6 +5642,12 @@ static std::vector<ColorSpinorField> hisqForceQuarksFromResidentSolutions(const 
 
     QudaGaugeParam fat_param = residentKSLinkParams.fat_param;
     QudaGaugeParam long_param = residentKSLinkParams.long_param;
+    // the long links of this epsilon take the scale they were built with for its solves, not that of the
+    // epsilon built last
+    auto scale = residentKSLinkParams.long_scale.find(e);
+    if (scale == residentKSLinkParams.long_scale.end())
+      errorQuda("No long-link scale recorded for Naik epsilon %e", e);
+    long_param.scale = scale->second;
     loadKSLinkResidentQuda(coeffs, e, &fat_param, &long_param);
 
     // The Dslash runs at the precision of the resident solutions, on links of that precision: the precise links,
