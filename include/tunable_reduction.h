@@ -388,6 +388,7 @@ namespace quda
         } else { // we have run off the end so let's reset
           param.block.z = std::max(1u, (n_batch + device::max_grid_size(2) - 1) / device::max_grid_size(2));
           param.grid.z = (n_batch + param.block.z - 1) / param.block.z;
+          setSharedBytes(param); // the reset block's own shared memory (see Tunable::advanceSharedBytes)
           return false;
         }
       }

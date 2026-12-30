@@ -784,10 +784,10 @@ namespace quda
       }
     }
 
-    // done: the next block size starts with the kernel's own shared memory and the smallest capacity
-    TuneParam next(param);
-    advanceBlockDim(next);
-    param.shared_bytes = setSharedBytes(next);
+    // done: back to the kernel's own shared memory for the current block, and the smallest capacity.  If the caller
+    // advances the block next, advanceBlockDim sets the shared memory of the block it lands on (every advance and
+    // reset path does); if it does not, this launch is the unthrottled candidate of the current block.
+    setSharedBytes(param);
     param.shared_carve_out = caps.front().second;
     param.resident_blocks = 0;
     return false;
