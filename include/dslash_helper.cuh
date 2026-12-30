@@ -388,7 +388,6 @@ namespace quda
     static constexpr int nDim = nDim_;
     static constexpr int nFace = nFace_;
     static constexpr int n_src_tile = n_src_tile_; // largest number of RHS per thread compiled
-    int src_tile = n_src_tile_;                    // RHS per thread used at run time (tuned), <= n_src_tile
     static constexpr int max_regs = 0;          // by default we don't limit register count
     static constexpr bool spill_shared = false; // whether a given kernel should use shared memory spilling
     static constexpr int prefetch_distance = 0; // whether we are using prefetching in the dslash
@@ -435,6 +434,8 @@ namespace quda
     int exterior_dims = 0; // dimension to run in the exterior Dslash
     int exterior_blocks = 0;
     int block_size = 0;
+
+    int src_tile = n_src_tile_; // RHS per thread used at run time (tuned), <= n_src_tile
 
     // interior site order (see slabOrder): checkerboard sites per slab (0 = lexicographic), sites per sweep of a slab
     // through all time slices, and sites per time slice; set at launch from the tuned slab size
