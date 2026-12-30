@@ -94,6 +94,7 @@ struct HisqStencilTestWrapper {
 
     gauge_param = newQudaGaugeParam();
     setStaggeredGaugeParam(gauge_param);
+    setLinkPhase(gauge_param);
 
     gauge_param.cuda_prec = prec;
 
@@ -107,10 +108,28 @@ struct HisqStencilTestWrapper {
     init();
   }
 
+  /**
+     @brief The input links for --recon, as hisq_paths_force_test: unphased SU(3) for 18, and for 13 a random U(1)
+     phase stored in the links (reconstruct 13 links carry their own phase)
+   */
+  static SiteLinkType siteLinkType()
+  {
+    return link_recon == QUDA_RECONSTRUCT_13 ? SiteLinkType::SITELINK_PHASE_U1 : SiteLinkType::SITELINK_PHASE_NO;
+  }
+
+  static void setLinkPhase(QudaGaugeParam &param)
+  {
+    if (link_recon != QUDA_RECONSTRUCT_13) return;
+    param.t_boundary = QUDA_ANTI_PERIODIC_T;
+    param.staggered_phase_type = QUDA_STAGGERED_PHASE_NO;
+    param.staggered_phase_applied = true;
+  }
+
   void init_test()
   {
     gauge_param = newQudaGaugeParam();
     setStaggeredGaugeParam(gauge_param);
+    setLinkPhase(gauge_param);
 
     static bool first_time = true;
     if (first_time) {
@@ -182,7 +201,7 @@ struct HisqStencilTestWrapper {
     for (int i = 0; i < 4; i++) qdp_sitelink[i] = host_pinned_malloc(V * gauge_site_size * host_gauge_data_type_size);
 
     // Note: this could be replaced with loading a gauge field
-    createSiteLinkCPU(qdp_sitelink, gauge_param.cpu_prec, SiteLinkType::SITELINK_PHASE_NO);
+    createSiteLinkCPU(qdp_sitelink, gauge_param.cpu_prec, siteLinkType());
   }
 
   /**

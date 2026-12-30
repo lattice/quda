@@ -85,8 +85,9 @@ int main(int argc, char **argv)
   if (prec == QUDA_HALF_PRECISION || prec == QUDA_QUARTER_PRECISION)
     errorQuda("Precision %d is unsupported in some link fattening routines\n", prec);
 
-  if (link_recon != QUDA_RECONSTRUCT_NO)
-    errorQuda("Reconstruct %d is unsupported in some link fattening routines\n", link_recon);
+  // the input links, U and the unitarized W, may be stored in reconstruct 13 (a U(1) phase times SU(3))
+  if (link_recon != QUDA_RECONSTRUCT_NO && link_recon != QUDA_RECONSTRUCT_13)
+    errorQuda("Reconstruct %d is unsupported for the input links (18 or 13)\n", link_recon);
 
   if (gauge_order != QUDA_MILC_GAUGE_ORDER) errorQuda("Unsupported gauge order %d", gauge_order);
 
