@@ -2,6 +2,7 @@
 #include <llfat.h>
 #include <instantiate.h>
 #include <cmath>
+#include <device.h>
 
 #define MIN_COEFF 1e-7
 
@@ -31,17 +32,20 @@ namespace quda
      0: the staple kernels, accumulating into the fat link (two lattice-wide staple temporaries)
      1: staged, the design of lattice/quda#1677: the 3- and 5-staples of one direction are stored, and
         each fat link is summed in registers and stored once (3- and 5-staple temporaries)
-     2: per-site, every path of a fat link computed by one thread, no temporaries (the default)
+     2: per-site, every path of a fat link computed by one thread, no temporaries
      3: per-site with the inner staples shared: each distinct 3-staple inside the 7-staples is computed once, and
         the partial sums are kept in shared memory (no temporaries)
+     The default is 3 where a block can have more than 128 KiB of shared memory, which leaves room for enough
+     threads per SM alongside the partial sums, and 2 otherwise.
   */
   static int fat7Mode()
   {
     static const int mode = [] {
+      const int default_mode = device::max_dynamic_shared_memory() > 128 * 1024 ? 3 : 2;
       char *env = getenv("QUDA_HISQ_FAT7");
-      int m = env ? atoi(env) : 2;
+      int m = env ? atoi(env) : default_mode;
       if (m < 0 || m > 3) errorQuda("Invalid QUDA_HISQ_FAT7=%d (0, 1, 2 or 3)", m);
-      if (m != 2) logQuda(QUDA_SUMMARIZE, "HISQ fat link: QUDA_HISQ_FAT7=%d\n", m);
+      if (m != default_mode) logQuda(QUDA_SUMMARIZE, "HISQ fat link: QUDA_HISQ_FAT7=%d\n", m);
       return m;
     }();
     return mode;
